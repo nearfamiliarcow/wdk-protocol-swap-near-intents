@@ -1,0 +1,170 @@
+# Plan audit
+
+Audit of `../update-plan.md` (Decisions, sections 1 to 7) against the code and tests, phase 4, 2026-12-08. Not published (excluded from the npm package by `files` in package.json).
+
+Status values:
+- **done**: implemented and covered by unit tests.
+- **done-not-run**: written, but needs the mainnet run (T6) or an approval step to be exercised.
+- **out of scope**: not a code item; reason given.
+
+`P` = `src/near-intents-swidge-protocol.js`. Test names are given as `file > test`. Line numbers are as of this commit.
+
+## Decisions
+
+| Item | Status | Evidence | Tests |
+|---|---|---|---|
+| D1 SwidgeProtocol base | done | `P:434` `extends SwidgeProtocol`; methods `P:594` quoteSwidge, `P:644` swidge, `P:885` getSwidgeStatus, `P:1002` getSupportedChains, `P:1031` getSupportedTokens | near-intents-swidge-protocol > extends SwidgeProtocol (A1); registration > the class is recognised as a swidge protocol |
+| D2 No code before approval | out of scope | Process. Plan approved by Tyler before phase 1. | |
+| D3 Auth modes, precedence, private key | done | `P:465` key split from config; `src/one-click-client.js:105` `#apiKey`, `:298` header; `P:1368` quoteProvider first, else client (baseUrl + key) | near-intents-swidge-protocol > auth modes (D3) and referral (D4): none / apiKey / baseUrl / quoteProvider (4 tests) / custom fetch; readme-examples > auth modes (5 tests) |
+| D4 Referral `tether-wdk` / `<appname>-tether-wdk`, normalisation, checked on return | done | `src/referral.js:49` normalizeAppName, `:78` buildReferral; `P:1401` echo check; `examples/setup.js`, `examples/app-fees.js` read `APP_NAME` | referral > buildReferral (D4) (all); near-intents-swidge-protocol > quoteProvider: a quote without our referral is refused; the referral returned by the API is checked in direct mode too; registration > registerProtocol(...) |
+| D5 Pay in USDT as docs recipe | done | `examples/pay-in-usdt.js`; README "Pay in USDT" | readme-examples > pay in USDT: exact-out to the merchant |
+| D6 Hosting, naming | done (naming) / out of scope (hosting) | package.json name `@defuse-protocol/wdk-protocol-swidge-near-intents`; default export `NearIntentsSwidgeProtocol`; registered as `'near-intents'` in README and tests. Repo move and publish: Tyler, after approval (P7). | registration > registerProtocol('near-intents') ... |
+| D7 Swidge only, no OneClickProtocol, no jwt | done | No `OneClickProtocol`, `OneClickPay`, `jwt` in `src/`, `index.js` (grep) | |
+| D8 v1 scope: exact-in, exact-out, flex, confidential default | done | `P:1288` _resolveSwapType; `P:1200-1204` confidential default; `P:1266` request field; `P:1257` ORIGIN_CHAIN path. After-v1 and not-planned items: out of scope by the plan. | v1-features > confidential by default (D8, A2) (all); swap types (D8) (all) |
+| D8 FLEX_INPUT + confidential error | done-not-run | `P:1864` maps a 4xx FLEX_INPUT confidentiality rejection to `ConfidentialSwapError` `CONFIDENTIAL_FLEX_INPUT_UNSUPPORTED`. Real rejection text unknown (U2). | v1-features > a 1Click rejection of FLEX_INPUT + confidential (%s) throws a typed error; T6 `flex-input` |
+| D8a Keyless confidential 401: basic only on an authenticated path, error, no downgrade | done | `P:538` `_authenticated`; `P:1851` _mapConfidentialRejection; fixture `tests/fixtures/error-confidential-unauthenticated.json`. **Open:** plan says "NEEDS TYLER'S CONFIRMATION" of this default. | v1-features > pure keyless mode defaults to public; an explicit confidential request without a key gets a typed error (live 401), never a public retry; an authenticated default that gets the 401 ... is not downgraded either |
+| D9 INCOMPLETE_DEPOSIT -> action-required | done | `P:921`, `P:974-989` | near-intents-swidge-protocol > INCOMPLETE_DEPOSIT (exact-in) reports the shortfall ...; (exact-out) ...; safety > M8: an incomplete deposit is action-required ... |
+| D10 Deadlines 30 min / 2 h BTC family | done | `src/chains.js:91-97`, `:160`; `P:1250` | token-registry > default deadlines follow D10; near-intents-swidge-protocol > BTC source chains get 2 hours; the deadline is overridable |
+| D11 Memos | done | `P:1558` guard; `P:1828` _checkMemoSupport; `P:1981-1989` native TON comment | safety > deposit memos (S6, D11) (all); v1-features > memo guard on TON (D11) (all) |
+| D12 Partner portal steps | done | README "Get a partner API key" | |
+| D13 Mainnet test last, needs OK | done-not-run | `tests/mainnet/` (see T6) | mainnet-guard (all) |
+| D14 M1-M8, getMaxSwidgeAmount, 1.5x, quote age 2 min | done | see S12; `P:243`, `P:246` | safety > short-deposit protections (S12) (all) |
+| D15 No default fee cap; optional caps; app fees within 500 bps | done | `P:649-652`, `P:2068` _checkFeeCaps; `src/referral.js:100` | near-intents-swidge-protocol > fee caps (D15) (all); referral > validateAppFees (K6) (all) |
+| D16 Tests every phase, docs last | done | README written in phase 4 from code; examples run in `tests/readme-examples.test.js` | readme-examples (all) |
+| D17 Start from the starter tool | done | commit f216551 "Initial commit from create-wdk-module" | |
+| D18 Gasless and smart accounts | done | `src/account-types.js:90` getAccountFeeProfile; `P:1644` _feeSource; `P:1675` _checkBalances; `P:1772` _computeMaxAmount; `P:690-708` operation ids not submitted; `P:794` reportDepositTransaction | v1-features > gasless and smart accounts (D18) (all, 24 tests); T6 `gasless-4337`, `ton-gasless`, `tron-gasfree` |
+| D19 Apache-2.0, Defuse | done | `LICENSE`, `NOTICE`, header on every file in `src/`, `index.js`, `bare.js`, `examples/`, `tests/mainnet/`. **Open:** exact registered entity name (ACT2). | |
+
+## 1. Architecture
+
+| Item | Status | Evidence | Tests |
+|---|---|---|---|
+| A1 extends SwidgeProtocol, swap/bridge from base | done | `P:434` | near-intents-swidge-protocol > extends SwidgeProtocol (A1); works through the base quoteSwap and quoteBridge wrappers; works through the base swap and bridge wrappers |
+| A2 Field mapping | done | `P:1169` _buildQuoteRequest | near-intents-swidge-protocol > quotes an exact-in swidge (A2) and returns the SwidgeQuote shape; maps the slippage decimal to basis points ...; uses explicit recipient and refund addresses; defaults to a same-chain swap when toChain is omitted |
+| A3 Result mapping | done (refund label: done-not-run) | `P:720-745` result; `P:937-946` status transactions. 1Click's status has no refund tx field; transactions are labelled `source` / `destination` by chain side only. Where the refund tx appears is checked in T6 `short-deposit` (U6). | near-intents-swidge-protocol > executes an exact-in token swidge ... (A3); maps origin and destination transactions, labelled with the quoted chains |
+| A4 Itemised fees, drop swapMaxFee | done | `P:2007` _buildFees (network, protocol = withdrawFee, affiliate). 1Click's service fee is inside the quoted rate and not itemised by the API. No swapMaxFee (grep). | near-intents-swidge-protocol > sends app fees and itemises them as affiliate fees (A4); v1-features > the fee is itemised in the token ... |
+| A5 Status mapping | done | `P:913-935` | near-intents-swidge-protocol > maps %s to %s (every status + unknown); maps PENDING_DEPOSIT past the deadline to expired |
+| A6 Source chain from the account, early ValueError | done | `P:1105` _resolveSourceChain; `src/chains.js:172` detectAccountFamily | near-intents-swidge-protocol > source chain (A6) (all) |
+| A7 Second argument = fee caps only | done | `P:644` `swidge(options, config)`, `P:649` | near-intents-swidge-protocol > the constructor caps apply when the call sets none; the call overrides them |
+| A8 Registration via wdk core | done | | registration > (all, T1) |
+| A9 Policy-wrapped accounts | done | `src/errors.js:270` isPassThroughError; no identity checks, `src/account-types.js:57` read | near-intents-swidge-protocol > policy-wrapped and disposed accounts (A9, A10) (all); v1-features > works through a policy Proxy ...; a policy-Proxy-wrapped gasless account is handled the same way |
+| A10 Disposal | done | DisposalError passes through (`src/errors.js:270`). The base protocol API has no dispose method; the module keeps no key or account in module-level state (token cache holds token data only, `src/token-registry.js:221`; deposit registry holds deposit ids only). | near-intents-swidge-protocol > a DisposalError from the account passes through unchanged |
+| A11 Source chains, live chain list, no Spark | done | `src/chains.js:149` isSourceChainFamily; `P:1002` | token-registry > source chains are EVM plus btc, sol, ton, tron, aptos (A11); near-intents-swidge-protocol > lists every chain of the live token list, flagging source chains |
+
+## 2. Auth and keys
+
+| Item | Status | Evidence | Tests |
+|---|---|---|---|
+| K1 `X-API-Key`, option `apiKey` | done | `src/one-click-client.js:298` | one-click-client > sends X-API-Key on every endpoint when set; sends no auth header without a key |
+| K2 No method requires a key | done | keyless path | near-intents-swidge-protocol > none: no key header, default base url, referral tether-wdk; readme-examples > quick start ... keyless swap |
+| K3 Auth modes per D3 | done | see D3 | see D3 |
+| K4 Key private, never serialised | done | `P:465`; `src/one-click-client.js:105`, `:435` _scrub | near-intents-swidge-protocol > never keeps the api key in _config, JSON or inspection output (K4); one-click-client > never exposes the key ...; redacts the key if a response echoes it; redacts the key from a transport error cause |
+| K5 Referral per D4 | done | see D4 | see D4 |
+| K6 appFees validation | done | `src/referral.js:100` | referral > validateAppFees (K6) (all) |
+| K7 Signing key built in, overridable | done | `src/quote-signature.js:34`; `P:560` | quote-signature > the built-in key is the 1Click SDK key; a quote signed with a configured key verifies with that key only (K7); safety > uses the built-in 1Click key by default ... |
+| K8 Partner portal docs, env name | done | README "Get a partner API key"; `.env.example` `NEAR_INTENTS_API_KEY`, `APP_NAME` | |
+
+## 3. Safety and correctness
+
+| Item | Status | Evidence | Tests |
+|---|---|---|---|
+| S1 Cross-check every quote | done | `P:1433` _verifyQuote; `P:1551` deposit address | safety > quote cross-check (S1) (all); v1-features > S1: ... (3 tests) |
+| S2 Signature on device, always on | done | `src/quote-signature.js:176`; `P:1436` | quote-signature (all); safety > quote signature (S2) (all) |
+| S3 Deadlines | done | see D10 | see D10 |
+| S4 Deposit-submit failures on the result | done | `P:689-708` | near-intents-swidge-protocol > deposit submit (S4) (all) |
+| S5 Timeouts, GET-only retries, Bare AbortSignal | done | `src/one-click-client.js:65`, `:263`; `bare.js:17` | one-click-client > retries / timeouts (all); `npm run test:bare` (tests/bare/smoke.js, Bare 1.40.0) |
+| S6 Memo guard | done | see D11 | see D11 |
+| S7 Token registry TTL, 0x-only lowercase | done | `src/token-registry.js:37`, `:234` | token-registry > lowercases 0x addresses only; caches per scope and base url until the ttl expires (S7); safety > base58 and TON addresses keep their case (S7) |
+| S8 Address and asset id validation | done | `src/addresses.js:188`, `:234`; `P:1243-1248` | addresses (all); safety > address and asset id validation (S7, S8) (all) |
+| S9 404 handling, waitForCompletion | done | `P:892`; `P:820` | near-intents-swidge-protocol > throws NoSuchElementError on 404 (S9) ...; safety > waitForCompletion (S9) (all) |
+| S10 First-time recipient fee notes; gasless | done | `P:274`; gasless see D18 | safety > Tron and TON fee estimates note the first-time recipient cost. Real cost vs estimate: T6 `usdt-tron-evm`, `ton-deposit` (U9). |
+| S11 bigint base units, decimals from registry | done | `P:309` toPositiveBigInt; decimals from `getSupportedTokens` | near-intents-swidge-protocol > accepts integer-string and number amounts; lists every token with the SwidgeSupportedToken shape |
+| S12 M1 amountIn asserted | done | `P:1976-1979` | safety > the deposit is asserted against the quote right before signing |
+| S12 M2 balance check | done | `P:1675` | safety > M2: balance check before sending (all); v1-features gasless M2 tests |
+| S12 M3 getMaxSwidgeAmount | done | `P:763`, `P:1772` | safety > M3: getMaxSwidgeAmount (all) |
+| S12 M4 requote once | done | `P:660-671` | safety > M4: requote once on drift for max sends (all) |
+| S12 M5 deadline and age | done | `P:1594` | safety > M5: stale and expired quotes (all) |
+| S12 M6 one quote, one send | done | `src/deposit-registry.js:75`; `P:682` | safety > M6: one quote, one send (all); v1-features > one quote, one send across instances (M6) (all) |
+| S12 M7 action-required | done | `P:974` | safety > M8: an incomplete deposit is action-required ...; T6 `short-deposit` |
+| S12 M8 unit tests for each | done | tests labelled M8 in `tests/safety.test.js` | |
+| S13 Fee-on-transfer tokens | done (docs) | 1Click token list has no flag (fields: assetId, decimals, blockchain, symbol, price, priceUpdatedAt, contractAddress, coingeckoId), so not detectable. README "Known limits". Not in T6: no such token is planned as a source. | |
+
+## 4. Errors
+
+| Item | Status | Evidence | Tests |
+|---|---|---|---|
+| E1 Typed errors, status/correlationId/body, clear quote errors, @throws | done | `src/errors.js` (all classes); `src/one-click-client.js:375` _httpError; `P:1887` _mapQuoteRejection; `@throws` on every public method of `P` and `src/one-click-client.js` | one-click-client > errors (all); near-intents-swidge-protocol > 1Click quote errors (E1) (all); readme-examples > errors: one message per error type ... |
+
+## 5. Packaging, repo, CI
+
+| Item | Status | Evidence | Tests |
+|---|---|---|---|
+| P1 Pin wdk-wallet exactly | done | package.json `@tetherto/wdk-wallet` `1.0.0-beta.28`; dev `@tetherto/wdk` `1.0.0-beta.24`; CI `npm ls @tetherto/wdk-wallet` | registration > the class is recognised ... by the single installed wdk-wallet copy |
+| P2 bare-wdk-runtime | done | package.json `bare-wdk-runtime` `^3.0.2`, the same range Tether declares in `wdk`, `wdk-wallet`, `wdk-wallet-evm` and `wdk-protocol-fiat-moonpay` (checked phase 4); `bare.js` | `npm run test:bare` |
+| P3 name, repository, homepage, author, license, 1.0.0-beta.1 | done | package.json | |
+| P4 CI: lint + tests on PR, tag publish with provenance, dependabot | done-not-run | `.github/workflows/build.yml` (lint, test, bare, types, single wdk-wallet copy); `.github/workflows/publish.yml` (OIDC + provenance, gated by `PUBLISH_APPROVED`); `.github/dependabot.yml`. Runs only once the repo is on GitHub (P7). | |
+| P5 Old fund-spending tests removed; T6 harness behind opt-in; no dotenv | done | No integration tests ported; no dotenv (grep). `tests/mainnet/` refuses without `NEAR_INTENTS_MAINNET_TEST=I_UNDERSTAND_THIS_SPENDS_FUNDS`, refuses `--env-file`, seed from shell env only; jest `testPathIgnorePatterns` excludes it | mainnet-guard > mainnet harness gates (P5) (all); guarded account (all) |
+| P6 AGENTS.md, CHANGELOG.md, SECURITY.md, .env.example | done | repo root | |
+| P7 Repo move and publish | out of scope | Tyler: not until approval (D6). | |
+
+## 6. Tests
+
+| Item | Status | Evidence | Tests |
+|---|---|---|---|
+| T1 Registration through wdk core | done | | registration (all) |
+| T2 One test per method and per thrown error | done | Phase 4 went through the `@throws` list of each public method. Gaps found and fixed: `reportDepositTransaction` ValueError / ProviderError from 1Click; `getMaxSwidgeAmount` InvalidTokenError, ValueError (non-source chain), ProviderError (token list). `AssertionError` (M1) cannot occur through the public API; it is tested by calling the private send. | v1-features > reportDepositTransaction: a 1Click rejection is a ValueError, an API failure a ProviderError; neither is retried; safety > M3: getMaxSwidgeAmount > errors |
+| T3 Edge cases | done | every status, mismatch, bad signature, stale/expired, timeout/429/5xx/malformed JSON, base58 case, fee-cap boundary, key not serialised, appName normalisation, referral in every auth mode, confidential default/override, FLEX_INPUT + confidential, memo guard | see A5, S1, S2, M5, S5, S7, D15, K4, D4, D8, D11 rows |
+| T4 Read-only account can quote | done | | v1-features > read-only accounts (T4) (all); near-intents-swidge-protocol > a read-only account can quote (T4) |
+| T5 Bare smoke test | done | `tests/bare/smoke.js`, `npm run test:bare`, CI step | passes on Bare 1.40.0 (macOS) |
+| T6 Mainnet test | done-not-run | `tests/mainnet/` (14 cases, see below). Execution needs Tyler's OK, wallets, funds and a budget. | mainnet-guard > one case per proposed T6 case ...; every unverified behaviour (U1-U9) is checked by a case |
+
+## 7. Docs
+
+| Item | Status | Evidence |
+|---|---|---|
+| R0 New README from the code, built around integrator jobs | done | `README.md`: install and register, first swap keyless, API key, auth mode by app type, confidentiality, swap types and max send, attribution, status and action-required, errors, pay in USDT, chains, limits |
+| R1 Section order | done | Install, Quick start (example), Configuration, Supported chains and operations, Fees and caps, Errors, Known limits, Supported WDK versions, Support |
+| R2 Fee text | done | README "Fees and caps": keyless +0.25%; partner about 20 bps, 1 bp stablecoin/same-asset; app fees on top, 500 bps total |
+| R3 Every example runs in the tests | done | `examples/` (11 files); `tests/readme-examples.test.js` runs each one and checks the README blocks are exact copies, that every JS block is an example, and that the README has no em dash |
+| R4 No frontend integration guide | done | |
+| R5 Record mainnet tx hashes | done-not-run | The harness prints a Markdown table of deposit addresses and tx hashes per run. Paste it below after T6. |
+
+## Out of scope for code
+
+| Item | Reason |
+|---|---|
+| P7 repo move and publish | Tyler: not until approval. |
+| ACT1 defuse-protocol repo and npm access | Deferred until approval. |
+| ACT2 exact Defuse entity name for NOTICE | Needs confirmation outside the build. NOTICE says "Defuse". |
+| ACT3 listing PR to tetherto/wdk-docs | After publish, with Tyler's approval. |
+| T6 execution | Needs Tyler's OK, wallets and funds. Harness is written, not run. |
+| Q1-Q8 | Tether call 12-16. Q5 (`tether-wdk` in the referral), Q6 (confidential default), Q7 (backend vs local key, gasless use) and Q8 (pay helper) may change code. |
+
+## Behaviour not verified against the live API
+
+Each has a T6 case. Run them before release and record the result here.
+
+| Id | Behaviour | What the code assumes | T6 case |
+|---|---|---|---|
+| U1 | A keyed `basic` quote echoes `confidentiality: 'basic'` | S1 requires the echo to equal the request. If 1Click echoes something else, every confidential quote fails with `QuoteVerificationError` `QUOTE_MISMATCH`. | `confidential-basic`, `keyless-vs-keyed` |
+| U2 | FLEX_INPUT + confidential `basic` | Unknown if 1Click accepts it. If it rejects with a 4xx whose message mentions confidential or flex, the module throws `ConfidentialSwapError` `CONFIDENTIAL_FLEX_INPUT_UNSUPPORTED`. The text match is a guess. | `flex-input` |
+| U3 | FLEX_INPUT amountIn rule | `amountIn == requested amount` and `minAmountIn <= amountIn`, like exact-in. Otherwise `QuoteVerificationError`. | `flex-input` |
+| U4 | ERC-4337 / Tron gas-free deposits | 1Click detects the deposit without a submit; `reportDepositTransaction` with the on-chain hash is accepted. The 4337 receipt shape (`receipt.transactionHash`) is also unverified. | `gasless-4337`, `tron-gasfree` |
+| U5 | Max send on a real wallet | The fee estimate of a full-balance send (half-balance fallback) leaves only dust after the 1.5x reserve; one requote on drift. | `btc-max-send` |
+| U6 | Refund transaction in the status | The status has no refund tx field; the module labels by chain side. Where 1Click lists the refund tx is unknown. | `short-deposit` |
+| U7 | Keyless fee | Docs use the published +25 bps. Seen live 12-07: about 12 bps total. | `keyless-vs-keyed` |
+| U8 | Custom fetch / baseUrl without a key | Counts as authenticated, so the default is `basic`, which gets the 401 and `ConfidentialSwapError`. Follows from the keyless 401 seen live 12-08, not tested through a fetch wrapper. | `keyless-vs-keyed` |
+| U9 | First transfer to a new Tron / TON deposit address | The wallet estimate may miss activation / jetton wallet deployment; the fee note says so. Real gap unmeasured. | `usdt-tron-evm`, `ton-deposit` |
+
+Also verified live before phase 4 (no T6 case needed): keyless tokens, quote, status and deposit/submit (12-07); TON quotes without memo, depositMode SIMPLE (12-08); keyless confidential quotes answer 401 (12-08); six production quote signatures verify (fixtures).
+
+## Other open points
+
+- D8a default (basic on any authenticated path, public keyless) needs Tyler's confirmation.
+- Support contact and security contact are placeholders (README "Support", SECURITY.md).
+- Exact registered entity name for NOTICE (ACT2).
+- Wallet package versions for T6: the harness loads `@tetherto/wdk-wallet-*` packages the operator installs with `--no-save`. Their configuration (RPC, paymaster, gas-free provider) is passed as JSON per wallet; see `tests/mainnet/README.md`.
+
+## T6 results (R5)
+
+Not run yet. Paste the harness summary table here.

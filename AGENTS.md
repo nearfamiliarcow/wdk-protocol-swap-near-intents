@@ -15,8 +15,15 @@ WDK swidge module for NEAR Intents (1Click API). Package `@defuse-protocol/wdk-p
 - `src/token-registry.js`: cached `/v0/tokens` snapshot and token resolution.
 - `src/chains.js`: WDK chain names, EVM chain ids and 1Click chain ids.
 - `src/referral.js`: referral tag and app-fee validation.
-- `src/errors.js`: `OneClickApiError`, `OneClickRequestError`.
-- `tests/`: unit tests; `tests/fixtures/`: recorded 1Click responses.
+- `src/quote-signature.js`: 1Click quote signature check (ported from the 1Click TS SDK, ISC).
+- `src/addresses.js`: address and asset id format checks.
+- `src/account-types.js`: gasless and smart account detection (duck-typing).
+- `src/deposit-registry.js`: process-wide one-quote-one-send registry.
+- `src/errors.js`: `OneClickApiError`, `OneClickRequestError`, `QuoteVerificationError`, `QuoteExpiredError`, `QuoteAlreadyUsedError`, `ConfidentialSwapError`.
+- `tests/`: unit tests; `tests/fixtures/`: recorded 1Click responses; `tests/bare/`: Bare smoke test.
+- `examples/`: the README code examples. The README holds exact copies; `tests/readme-examples.test.js` runs every example and checks the copies match. Change both together.
+- `tests/mainnet/`: the mainnet harness (T6). Spends real funds. Never run it without explicit approval; it refuses without `NEAR_INTENTS_MAINNET_TEST=I_UNDERSTAND_THIS_SPENDS_FUNDS`. Not part of `npm test`.
+- `PLAN-AUDIT.md`: plan items, evidence and open points. Not published.
 
 ## Rules
 - Every source file starts with the Apache-2.0 header, `Copyright 2026 Defuse`.

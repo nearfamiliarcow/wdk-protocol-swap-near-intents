@@ -28,3 +28,6 @@ Record every release. For each breaking change, add the steps callers need to mi
 - Deposit memos attached as the TON text comment for native TON deposits; refused elsewhere before sending.
 - `waitForCompletion(id, options)` polling helper with interval, timeout, abort signal and a grace period for deposits 1Click has not seen yet.
 - Network fee notes for first transfers to new Tron and TON addresses.
+- README written from the finished code; every code example lives in `examples/` and runs in the unit tests.
+- Mainnet test harness (`npm run test:mainnet`, not run by `npm test`): opt-in flag, per-run USD cap, seed from the shell only, tx hashes printed for the docs.
+- The npm package ships only `index.js`, `bare.js`, `src/`, `types/` and the license and changelog files (`files` in package.json).

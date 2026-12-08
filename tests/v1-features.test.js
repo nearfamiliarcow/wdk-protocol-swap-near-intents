@@ -487,6 +487,19 @@ describe('gasless and smart accounts (D18)', () => {
       await expect(protocol.reportDepositTransaction('', '0x1')).rejects.toBeInstanceOf(ValueError)
     })
 
+    test('reportDepositTransaction: a 1Click rejection is a ValueError, an API failure a ProviderError; neither is retried', async () => {
+      const rejected = setup({ api: { submit: () => httpError(400, { message: 'deposit not found' }) } })
+      const rejection = await rejected.protocol.reportDepositTransaction(DEPOSIT_ADDRESS, '0xbundle').catch(e => e)
+      expect(rejection).toBeInstanceOf(ValueError)
+      expect(rejection).toMatchObject({ status: 400, apiMessage: 'deposit not found' })
+
+      const failing = setup({ api: { submit: () => httpError(503, { message: 'down' }) } })
+      const failure = await failing.protocol.reportDepositTransaction(DEPOSIT_ADDRESS, '0xbundle').catch(e => e)
+      expect(failure).toBeInstanceOf(OneClickApiError)
+      expect(failure.status).toBe(503)
+      expect(failing.fetch.callsTo('submit')).toHaveLength(1)
+    })
+
     test('the fee cap prices the token fee', async () => {
       const { protocol } = setup({ account: erc4337Account({ fee: 30_000n }) })
       // 30000 / 5e6 = 60 bps.

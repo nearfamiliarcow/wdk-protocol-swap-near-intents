@@ -442,6 +442,12 @@ describe('short-deposit protections (S12)', () => {
       delete noBalance.getTokenBalance
       await expect(setup({ account: noBalance }).protocol.getMaxSwidgeAmount({ fromToken: 'native' })).rejects.toBeInstanceOf(AccountRequiredError)
       await expect(setup({ account: noBalance }).protocol.getMaxSwidgeAmount({ fromToken: BASE_USDC })).rejects.toBeInstanceOf(AccountRequiredError)
+
+      await expect(protocol.getMaxSwidgeAmount({ fromToken: '0x0000000000000000000000000000000000000001' })).rejects.toMatchObject({ name: 'InvalidTokenError' })
+      await expect(protocol.getMaxSwidgeAmount({ fromToken: 'native', fromChain: 'near' })).rejects.toBeInstanceOf(ValueError)
+
+      const noTokens = setup({ api: { tokens: () => httpError(404, { message: 'gone' }) } })
+      await expect(noTokens.protocol.getMaxSwidgeAmount({ fromToken: 'native' })).rejects.toMatchObject({ name: 'OneClickApiError', status: 404 })
     })
 
     test('useMaxAmount quotes and swidges the max', async () => {

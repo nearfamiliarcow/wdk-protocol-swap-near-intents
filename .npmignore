@@ -6,7 +6,8 @@ tsconfig.json
 .claude
 CLAUDE.md
 AGENTS.md
-NOTES-FOR-DOCS.md
+PLAN-AUDIT.md
+examples
 .editorconfig
 .env
 .env.*

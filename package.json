@@ -26,13 +26,23 @@
   "main": "index.js",
   "type": "module",
   "types": "./types",
+  "files": [
+    "index.js",
+    "bare.js",
+    "src/",
+    "types/",
+    "NOTICE",
+    "CHANGELOG.md",
+    "SECURITY.md"
+  ],
   "scripts": {
     "build:types": "tsc",
     "lint": "standard",
     "lint:fix": "standard --fix",
     "test": "cross-env NODE_OPTIONS=--experimental-vm-modules jest",
     "test:bare": "bare tests/bare/smoke.js",
-    "test:coverage":"cross-env NODE_OPTIONS=--experimental-vm-modules jest --coverage"
+    "test:coverage": "cross-env NODE_OPTIONS=--experimental-vm-modules jest --coverage",
+    "test:mainnet": "node tests/mainnet/run.js"
   },
   "dependencies": {
     "@noble/curves": "2.5.0",
@@ -62,7 +72,20 @@
   "jest": {
     "setupFilesAfterEnv": [
       "<rootDir>/tests/setup.js"
-    ]
+    ],
+    "testPathIgnorePatterns": [
+      "/node_modules/",
+      "<rootDir>/tests/mainnet/"
+    ],
+    "coveragePathIgnorePatterns": [
+      "/node_modules/",
+      "<rootDir>/tests/",
+      "<rootDir>/examples/"
+    ],
+    "moduleNameMapper": {
+      "^@defuse-protocol/wdk-protocol-swidge-near-intents$": "<rootDir>/tests/readme/package.js",
+      "^@tetherto/wdk-wallet-evm$": "<rootDir>/tests/readme/wallet-evm.js"
+    }
   },
   "standard": {
     "ignore": [
