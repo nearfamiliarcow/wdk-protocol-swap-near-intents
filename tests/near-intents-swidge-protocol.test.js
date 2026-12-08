@@ -19,6 +19,7 @@ import { DisposalError } from '@tetherto/wdk-wallet'
 
 import NearIntentsSwidgeProtocol, { OneClickApiError, OneClickRequestError } from '../index.js'
 import { decodeSwidgeId, encodeSwidgeId } from '../src/near-intents-swidge-protocol.js'
+import { clearUsedDeposits } from '../src/deposit-registry.js'
 
 import {
   ARB_USDC,
@@ -715,7 +716,8 @@ describe('NearIntentsSwidgeProtocol', () => {
       expect(swap.hash).toBe(DEPOSIT_ADDRESS)
       expect(swap.tokenInAmount).toBe(5_000_000n)
 
-      // M6: a second deposit needs a new quote (new deposit address), so use a fresh instance.
+      // M6: the fake API reuses the fixture deposit address; a real second quote has a new one.
+      clearUsedDeposits()
       const bridge = await setup().protocol.bridge({ token: BASE_USDC, targetChain: 'arbitrum', recipient: EVM_ADDRESS, amount: 5_000_000n })
       expect(bridge.hash).toBe(DEPOSIT_ADDRESS)
       expect(bridge.fee).toBe(2_000_000_000_000n)
@@ -843,6 +845,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         const tokens = loadFixture('tokens.json').map(t => t.assetId === ARB_USDC_ASSET || t.assetId === BASE_USDC_ASSET ? { ...t, price: 1 } : t)
         const exact = setup({ api: { tokens: () => tokens, quote: (r) => echoQuote('quote-live-base-usdc-arb-usdc.json', r, { quote: { withdrawFee: '5000' } }) } })
         await expect(exact.protocol.swidge(EXACT_IN, { maxProtocolFeeBps: 10 })).resolves.toBeDefined()
+        clearUsedDeposits()
         await expect(equal.protocol.swidge(EXACT_IN, { maxProtocolFeeBps: 10n })).resolves.toBeDefined()
       })
 
@@ -853,6 +856,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         // 5e6 / 5e9 = 10 bps exactly.
         await expect(make().swidge(options, { maxNetworkFeeBps: 10 })).resolves.toBeDefined()
+        clearUsedDeposits()
         await expect(make().swidge(options, { maxNetworkFeeBps: 9.99 })).rejects.toBeInstanceOf(MaximumFeeExceededError)
       })
 

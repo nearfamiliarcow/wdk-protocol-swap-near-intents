@@ -47,11 +47,14 @@
 /** @typedef {import('./src/near-intents-swidge-protocol.js').QuoteProvider} QuoteProvider */
 /** @typedef {import('./src/near-intents-swidge-protocol.js').MaxSwidgeAmountOptions} MaxSwidgeAmountOptions */
 /** @typedef {import('./src/near-intents-swidge-protocol.js').WaitForCompletionOptions} WaitForCompletionOptions */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').NetworkFeeMode} NetworkFeeMode */
 /** @typedef {import('./src/referral.js').AppFee} AppFee */
 
 export { default } from './src/near-intents-swidge-protocol.js'
 
 export {
+  ConfidentialSwapError,
+  ConfidentialSwapErrorReason,
   OneClickApiError,
   OneClickRequestError,
   QuoteAlreadyUsedError,

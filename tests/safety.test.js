@@ -24,6 +24,7 @@ import {
   loadFixture,
   signQuote
 } from './helpers.js'
+import { clearUsedDeposits } from '../src/deposit-registry.js'
 
 const LIVE = 'quote-live-base-usdc-arb-usdc.json'
 const TON_LIVE = 'quote-live-ton-native-arb-usdc.json'
@@ -326,6 +327,7 @@ describe('short-deposit protections (S12)', () => {
       await enough.protocol.swidge({ ...NATIVE, fromTokenAmount: amount })
       expect(enough.account.sendTransaction).toHaveBeenCalledWith({ to: DEPOSIT_ADDRESS, value: amount })
 
+      clearUsedDeposits()
       const short = setup({ account: createAccount({ balance: amount + FEE - 1n }) })
       const error = await short.protocol.swidge({ ...NATIVE, fromTokenAmount: amount }).catch(e => e)
       expect(error).toBeInstanceOf(SwidgeError)

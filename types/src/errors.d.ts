@@ -127,8 +127,8 @@ export class QuoteExpiredError extends ProviderError {
     correlationId: string | undefined;
 }
 /**
- * Thrown when a quote's deposit address was already used for a deposit by this protocol
- * instance (M6: one quote, one send). Nothing was sent.
+ * Thrown when a quote's deposit address was already used for a deposit in this process, by
+ * any protocol instance (M6: one quote, one send). Nothing was sent.
  */
 export class QuoteAlreadyUsedError extends ProviderError {
     /**
@@ -140,6 +140,43 @@ export class QuoteAlreadyUsedError extends ProviderError {
     });
     /** @type {string | undefined} */
     correlationId: string | undefined;
+}
+/**
+ * Reasons of {@link ConfidentialSwapError}.
+ */
+export type ConfidentialSwapErrorReason = string;
+export namespace ConfidentialSwapErrorReason {
+    let AUTHENTICATION_REQUIRED: string;
+    let FLEX_INPUT_UNSUPPORTED: string;
+}
+/**
+ * Thrown when 1Click refuses a confidential quote (D8): confidential swaps need a partner API
+ * key (or a proxy / quoteProvider that adds one), or 1Click rejected confidentiality for the
+ * requested swap type. The module never downgrades a confidential request to public on its
+ * own; turn confidentiality off explicitly ('confidential: false') to swap publicly. Nothing
+ * was sent. Carries the HTTP status, correlation id and 1Click message of the rejection.
+ */
+export class ConfidentialSwapError extends ProviderError {
+    /**
+     * @param {string} message - The error's message.
+     * @param {{ reason: string, cause?: unknown }} options - The error's details.
+     */
+    constructor(message: string, options: {
+        reason: string;
+        cause?: unknown;
+    });
+    /** @type {string | undefined} */
+    method: string | undefined;
+    /** @type {string | undefined} */
+    path: string | undefined;
+    /** @type {number | undefined} */
+    status: number | undefined;
+    /** @type {string | undefined} */
+    correlationId: string | undefined;
+    /** @type {string | undefined} */
+    body: string | undefined;
+    /** @type {string | undefined} */
+    apiMessage: string | undefined;
 }
 export type OneClickErrorDetails = {
     /**

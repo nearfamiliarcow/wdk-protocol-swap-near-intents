@@ -32,6 +32,7 @@ export type NearIntentsSupportedToken = import("./src/near-intents-swidge-protoc
 export type QuoteProvider = import("./src/near-intents-swidge-protocol.js").QuoteProvider;
 export type MaxSwidgeAmountOptions = import("./src/near-intents-swidge-protocol.js").MaxSwidgeAmountOptions;
 export type WaitForCompletionOptions = import("./src/near-intents-swidge-protocol.js").WaitForCompletionOptions;
+export type NetworkFeeMode = import("./src/near-intents-swidge-protocol.js").NetworkFeeMode;
 export type AppFee = import("./src/referral.js").AppFee;
-export { OneClickApiError, OneClickRequestError, QuoteAlreadyUsedError, QuoteExpiredError, QuoteVerificationError, QuoteVerificationErrorReason } from "./src/errors.js";
+export { ConfidentialSwapError, ConfidentialSwapErrorReason, OneClickApiError, OneClickRequestError, QuoteAlreadyUsedError, QuoteExpiredError, QuoteVerificationError, QuoteVerificationErrorReason } from "./src/errors.js";
 export { DEFAULT_QUOTE_SIGNING_PUBLIC_KEY, verifyQuoteSignature } from "./src/quote-signature.js";

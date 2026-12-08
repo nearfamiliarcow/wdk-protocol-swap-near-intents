@@ -31,6 +31,8 @@ import { AssertionError, ProviderErrorReason, TimeoutError } from '@tetherto/wdk
 
 import OneClickClient from './one-click-client.js'
 import {
+  ConfidentialSwapError,
+  ConfidentialSwapErrorReason,
   OneClickApiError,
   OneClickRequestError,
   QuoteAlreadyUsedError,
@@ -43,6 +45,8 @@ import {
 import { buildReferral, validateAppFees } from './referral.js'
 import { DEFAULT_QUOTE_SIGNING_PUBLIC_KEY, isValidPublicKey, verifyQuoteSignature } from './quote-signature.js'
 import { isValidAddress, sameAddress } from './addresses.js'
+import { isDepositUsed, markDepositUsed } from './deposit-registry.js'
+import { getAccountFeeProfile, sameToken } from './account-types.js'
 import { DEFAULT_TOKEN_CACHE_TTL_MS, getTokenSnapshot, isNativeToken } from './token-registry.js'
 import {
   detectAccountFamily,
@@ -94,7 +98,8 @@ import {
  * @property {number} [defaultSlippage] - The default slippage tolerance as a decimal (default: 0.01 for 1%).
  * @property {number} [deadlineMs] - How long a quote's deposit address stays valid, in ms (default: 30 minutes, 2 hours for BTC-family source chains).
  * @property {number} [quoteWaitingTimeMs] - How long 1Click waits for solver quotes, in ms (default: the API default).
- * @property {boolean} [confidential] - Request confidential (basic) handling of quotes (default: true).
+ * @property {boolean} [confidential] - Request confidential ('basic') handling of swaps. Default: true when an authenticated path is configured ('apiKey', 'baseUrl', 'quoteProvider' or 'fetch'), false in pure keyless mode (1Click requires authentication for confidential quotes). Confidentiality covers the swap settlement, not the origin deposit or the destination payout, which stay public.
+ * @property {'EXACT_INPUT' | 'FLEX_INPUT'} [swapType] - The swap type of exact-in swaps (default: 'EXACT_INPUT'). 'FLEX_INPUT' accepts any deposit from 'minAmountIn' (the amount minus slippage) up. Exact-out swaps ('toTokenAmount') are always 'EXACT_OUTPUT'.
  * @property {number} [timeoutMs] - The timeout of every 1Click request, in ms (default: 15000).
  * @property {number} [retries] - The max. number of retries of failed GET requests (default: 2). Quotes and deposit-submits are never retried.
  * @property {number} [retryDelayMs] - The base delay of the retry backoff, in ms (default: 300).
@@ -109,8 +114,8 @@ import {
 /**
  * @typedef {Object} NearIntentsSwidgeExtraOptions
  * @property {string | number} [fromChain] - Overrides the configured or detected source chain.
- * @property {'FLEX_INPUT'} [swapType] - Request a FLEX_INPUT swap (exact-in amount, partial deposits accepted). Requires 'fromTokenAmount'.
- * @property {boolean} [confidential] - Overrides the 'confidential' configuration for this call.
+ * @property {'EXACT_INPUT' | 'EXACT_OUTPUT' | 'FLEX_INPUT'} [swapType] - 'FLEX_INPUT' requests a flexible-input swap (needs 'fromTokenAmount'; deposits from 'minAmountIn' up are swapped, smaller ones refunded). 'EXACT_INPUT' / 'EXACT_OUTPUT' may be passed if they match the amount option (they override a 'FLEX_INPUT' configuration). 'ANY_INPUT' is not supported.
+ * @property {boolean} [confidential] - Overrides the 'confidential' configuration (and its default) for this call.
  * @property {boolean} [useMaxAmount] - Spend the max. amount of 'fromToken' (see getMaxSwidgeAmount) instead of 'fromTokenAmount'. On swidge, if the balance or gas no longer covers the quote, the module requotes once with the new max. and reports it ('requoted').
  */
 
@@ -140,7 +145,18 @@ import {
  * @typedef {Object} NearIntentsSwidgeQuoteExtras
  * @property {bigint} minAmountIn - The minimum input 1Click accepts (differs from fromTokenAmount for exact-out quotes).
  * @property {'EXACT_INPUT' | 'EXACT_OUTPUT' | 'FLEX_INPUT'} swapType - The 1Click swap type.
+ * @property {boolean} confidential - True if the swap is confidential ('basic'); false if public.
+ * @property {'basic' | 'public'} confidentiality - The 1Click confidentiality mode of the quote.
+ * @property {NetworkFeeMode} networkFeeMode - How the account pays the deposit's network fee.
  * @property {string} [correlationId] - The 1Click correlation id, for support requests.
+ */
+
+/**
+ * How the account pays the deposit's network fee (D18): 'native' (the chain's gas token),
+ * 'token' (gasless accounts that pay in a token, e.g. an ERC-4337 paymaster token, a Tron
+ * gas-free or TON gasless relay fee), or 'sponsored' (a sponsor pays, nothing is deducted).
+ *
+ * @typedef {'native' | 'token' | 'sponsored'} NetworkFeeMode
  */
 
 /**
@@ -151,6 +167,12 @@ import {
  * @typedef {Object} NearIntentsSwidgeResultExtras
  * @property {string} depositAddress - The 1Click deposit address the funds were sent to.
  * @property {string} [depositMemo] - The deposit memo, if any.
+ * @property {'EXACT_INPUT' | 'EXACT_OUTPUT' | 'FLEX_INPUT'} swapType - The 1Click swap type.
+ * @property {bigint} minAmountIn - The minimum input 1Click accepts; a smaller deposit is refunded.
+ * @property {boolean} confidential - True if the swap is confidential ('basic'); false if public.
+ * @property {'basic' | 'public'} confidentiality - The 1Click confidentiality mode of the quote.
+ * @property {NetworkFeeMode} networkFeeMode - How the account paid the deposit's network fee.
+ * @property {'transaction' | 'user-operation' | 'gasfree-transfer'} hashType - What 'hash' identifies: an on-chain transaction, an ERC-4337 UserOperation, or a Tron gas-free relay transfer. Only on-chain hashes are reported to 1Click and listed in 'transactions'.
  * @property {boolean} depositSubmitted - True if the deposit hash was reported to 1Click (POST /v0/deposit/submit). False is not fatal: 1Click also detects deposits on its own.
  * @property {Error} [depositSubmitError] - The error of the deposit report, if it failed.
  * @property {string} [correlationId] - The 1Click correlation id, for support requests.
@@ -182,8 +204,11 @@ import {
  * @property {string} rawStatus - The raw 1Click status.
  * @property {string} [updatedAt] - When 1Click last updated the status.
  * @property {string} [correlationId] - The 1Click correlation id.
+ * @property {'EXACT_INPUT' | 'EXACT_OUTPUT' | 'FLEX_INPUT'} [swapType] - The 1Click swap type, if 1Click returned the quote.
+ * @property {bigint} [minAmountIn] - The minimum input of the quote; for FLEX_INPUT, smaller deposits are refunded.
+ * @property {bigint} [depositedAmount] - The amount 1Click received at the deposit address, if reported.
  * @property {bigint} [refundedAmount] - The amount refunded to the refund address.
- * @property {string} [refundReason] - The 1Click refund reason.
+ * @property {string} [refundReason] - The 1Click refund reason. For a FLEX_INPUT refund of a deposit below 'minAmountIn' without a 1Click reason: 'DEPOSIT_BELOW_MIN_AMOUNT_IN'.
  * @property {NearIntentsActionRequired} [actionRequired] - Set when the status is 'action-required'.
  */
 
@@ -207,6 +232,7 @@ import {
  * @property {OneClickToken} destinationToken - The destination token.
  * @property {bigint} amount - The requested amount.
  * @property {'EXACT_INPUT' | 'EXACT_OUTPUT' | 'FLEX_INPUT'} swapType - The swap type.
+ * @property {boolean} confidential - True if the quote requests confidentiality 'basic'.
  * @property {string | undefined} address - The account address, if an account is bound.
  * @property {TokenSnapshot} snapshot - The token list snapshot.
  */
@@ -496,6 +522,22 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       throw new ValueError("The 'confidential' option must be a boolean.")
     }
 
+    if (config.swapType !== undefined && config.swapType !== 'EXACT_INPUT' && config.swapType !== 'FLEX_INPUT') {
+      throw new ValueError(config.swapType === 'ANY_INPUT'
+        ? "The 'ANY_INPUT' swap type is not supported."
+        : "The 'swapType' configuration only accepts 'EXACT_INPUT' or 'FLEX_INPUT'.")
+    }
+
+    /**
+     * True if the integrator configured an authenticated path to 1Click (an API key, a proxy
+     * base url, a quote provider or a custom fetch). Sets the confidentiality default (D8).
+     *
+     * @private
+     * @type {boolean}
+     */
+    this._authenticated = (typeof apiKey === 'string' && apiKey !== '') ||
+      config.baseUrl !== undefined || config.quoteProvider !== undefined || config.fetch !== undefined
+
     toFeeCap(config.maxNetworkFeeBps, 'maxNetworkFeeBps')
     toFeeCap(config.maxProtocolFeeBps, 'maxProtocolFeeBps')
 
@@ -516,14 +558,6 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
      * @type {string}
      */
     this._quoteSigningPublicKey = config.quoteSigningPublicKey ?? DEFAULT_QUOTE_SIGNING_PUBLIC_KEY
-
-    /**
-     * Swidge ids (deposit address + memo) this instance has sent a deposit to (M6).
-     *
-     * @private
-     * @type {Set<string>}
-     */
-    this._usedDeposits = new Set()
 
     /**
      * The token cache scope (the fetch function in use).
@@ -578,6 +612,9 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       expiry: toUnixSeconds(response.quote.deadline ?? request.deadline),
       minAmountIn: isIntegerString(response.quote.minAmountIn) ? BigInt(response.quote.minAmountIn) : amountIn,
       swapType: context.swapType,
+      confidential: context.confidential,
+      confidentiality: request.confidentiality,
+      networkFeeMode: getAccountFeeProfile(this._account).feeMode,
       correlationId: response.correlationId
     }
   }
@@ -639,19 +676,26 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     // M5: checked again right before sending; balance and fee checks take time.
     this._checkQuoteFreshness(response, receivedAt)
 
-    // M6: one quote, one send. Checked and recorded synchronously, right before the send.
+    // M6: one quote, one send, across every protocol instance of the process. Checked and
+    // recorded synchronously, right before the send.
     const depositId = encodeSwidgeId(depositAddress, depositMemo)
-    if (this._usedDeposits.has(depositId)) throw this._alreadyUsedError(depositAddress, response)
-    this._usedDeposits.add(depositId)
+    if (!markDepositUsed(depositId, Date.parse(quote.deadline))) throw this._alreadyUsedError(depositAddress, response)
 
+    const profile = getAccountFeeProfile(this._account)
     const deposit = await this._sendDeposit(context, response, depositAddress, depositMemo, amountIn)
     const hash = typeof deposit?.hash === 'string' && deposit.hash !== '' ? deposit.hash : undefined
+    const chainHash = profile.hashType === 'transaction' ? hash : undefined
 
     // S4: a failed deposit report never fails the swidge, and never loses the hash or address.
     let depositSubmitted = false
     let depositSubmitError
     if (hash === undefined) {
       depositSubmitError = new ProviderError('The wallet returned no transaction hash; the deposit could not be reported to 1Click.', { reason: 'MISSING_TX_HASH' })
+    } else if (chainHash === undefined) {
+      // ERC-4337 accounts return a UserOperation hash, Tron gas-free accounts a relay transfer
+      // id: neither is the on-chain hash 1Click expects. 1Click still detects the deposit at
+      // the deposit address; the integrator can report the real hash with reportDepositTransaction.
+      depositSubmitError = new ProviderError(`The wallet returned a ${profile.hashType === 'user-operation' ? 'UserOperation hash' : 'gas-free transfer id'}, not an on-chain transaction hash, so the deposit was not reported to 1Click. 1Click detects it at the deposit address on its own; to speed this up, report the on-chain hash with reportDepositTransaction().`, { reason: 'NOT_A_CHAIN_TX_HASH' })
     } else {
       try {
         const submit = { txHash: hash, depositAddress }
@@ -667,20 +711,28 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       const network = fees.find(fee => fee.type === 'network')
       if (network) {
         network.amount = deposit.fee
-        network.description = 'Gas paid for the deposit transaction on the source chain.'
+        network.description = profile.feeMode === 'native'
+          ? 'Gas paid for the deposit transaction on the source chain.'
+          : network.description.replace(/^Estimated n/, 'N')
       }
     }
 
     return {
       id: depositId,
       hash,
+      hashType: profile.hashType,
       fees,
-      transactions: hash === undefined ? [] : [{ hash, chain: context.sourceChain, type: 'source' }],
+      transactions: chainHash === undefined ? [] : [{ hash: chainHash, chain: context.sourceChain, type: 'source' }],
       fromTokenAmount: amountIn,
       toTokenAmount: BigInt(quote.amountOut),
       toTokenAmountMin: BigInt(quote.minAmountOut),
       depositAddress,
       depositMemo,
+      swapType: context.swapType,
+      minAmountIn: isIntegerString(quote.minAmountIn) ? BigInt(quote.minAmountIn) : amountIn,
+      confidential: context.confidential,
+      confidentiality: response.quoteRequest.confidentiality ?? 'public',
+      networkFeeMode: profile.feeMode,
       depositSubmitted,
       depositSubmitError,
       correlationId: response.correlationId,
@@ -694,9 +746,11 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
   }
 
   /**
-   * Computes the max. amount of a token the bound account can swidge (M3): the full token
-   * balance for tokens; for the native token, the balance minus the network fee estimate times
-   * 'maxAmountFeeMultiplier' (default 1.5), never negative. Pass the result as
+   * Computes the max. amount of a token the bound account can swidge (M3): the balance minus
+   * the network fee estimate times 'maxAmountFeeMultiplier' (default 1.5), never negative, when
+   * the fee is paid from that token (native gas on a native send, or a gasless account paying
+   * its fee in the same token); otherwise the full balance (token deposits with native gas,
+   * sponsored accounts, gasless fees paid in another token). Works with read-only accounts. Pass the result as
    * 'fromTokenAmount', or use the 'useMaxAmount' swidge option to also requote on drift (M4).
    *
    * @param {MaxSwidgeAmountOptions} options - The options.
@@ -720,8 +774,32 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     const snapshot = await this._getSnapshot()
     const sourceChain = await this._resolveSourceChain(snapshot, options.fromChain)
     const originToken = snapshot.resolve(sourceChain, options.fromToken)
+    this._checkAccountCanDeposit(originToken)
 
     return this._computeMaxAmount({ sourceChain, originToken, snapshot }, undefined, multiplier)
+  }
+
+  /**
+   * Reports a deposit's on-chain transaction hash to 1Click (POST /v0/deposit/submit). swidge
+   * does this itself; use it when swidge could not, e.g. for ERC-4337 or Tron gas-free accounts
+   * whose wallet returns an operation id instead of the on-chain hash ('hashType'). Optional:
+   * 1Click also detects deposits on its own.
+   *
+   * @param {string} id - The swidge id returned by swidge.
+   * @param {string} txHash - The on-chain hash of the deposit transaction.
+   * @returns {Promise<void>}
+   * @throws {ValueError} If the id or hash is not valid, or 1Click rejects the report.
+   * @throws {ProviderError} If the 1Click API fails.
+   */
+  async reportDepositTransaction (id, txHash) {
+    const { depositAddress, depositMemo } = decodeSwidgeId(id)
+    if (typeof txHash !== 'string' || txHash.trim() === '') {
+      throw new ValueError('The transaction hash must be a non-empty string.')
+    }
+
+    const submit = { txHash: txHash.trim(), depositAddress }
+    if (depositMemo !== undefined) submit.memo = depositMemo
+    await this._client.submitDepositTx(submit)
   }
 
   /**
@@ -867,6 +945,12 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       if (typeof tx?.hash === 'string') transactions.push({ hash: tx.hash, chain: chains.to, type: 'destination' })
     }
 
+    const swapType = ['EXACT_INPUT', 'EXACT_OUTPUT', 'FLEX_INPUT'].includes(quoteResponse.quoteRequest?.swapType)
+      ? quoteResponse.quoteRequest.swapType
+      : undefined
+    const minAmountIn = isIntegerString(quote.minAmountIn) ? BigInt(quote.minAmountIn) : undefined
+    const deposited = isIntegerString(details.depositedAmount) ? BigInt(details.depositedAmount) : undefined
+
     /** @type {NearIntentsSwidgeStatusResult} */
     const result = {
       status,
@@ -874,15 +958,24 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       rawStatus,
       updatedAt: response.updatedAt,
       correlationId: response.correlationId,
+      swapType,
+      minAmountIn,
+      depositedAmount: deposited,
       refundedAmount: isIntegerString(details.refundedAmount) ? BigInt(details.refundedAmount) : undefined,
       refundReason: typeof details.refundReason === 'string' ? details.refundReason : undefined
     }
 
+    // FLEX_INPUT: deposits from minAmountIn up are swapped; a total below it is refunded.
+    if (status === 'refunded' && swapType === 'FLEX_INPUT' && result.refundReason === undefined &&
+      minAmountIn !== undefined && deposited !== undefined && deposited < minAmountIn) {
+      result.refundReason = 'DEPOSIT_BELOW_MIN_AMOUNT_IN'
+    }
+
     if (status === 'action-required') {
-      const swapType = quoteResponse.quoteRequest?.swapType
+      // EXACT_INPUT needs the full amountIn; EXACT_OUTPUT and FLEX_INPUT need minAmountIn.
       const required = swapType === 'EXACT_INPUT' || !isIntegerString(quote.minAmountIn) ? quote.amountIn : quote.minAmountIn
       const requiredAmount = isIntegerString(required) ? BigInt(required) : 0n
-      const depositedAmount = isIntegerString(details.depositedAmount) ? BigInt(details.depositedAmount) : 0n
+      const depositedAmount = deposited ?? 0n
 
       result.actionRequired = {
         reason: 'INCOMPLETE_DEPOSIT',
@@ -1088,15 +1181,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       throw new ValueError("Set 'fromTokenAmount' (exact-in) or 'toTokenAmount' (exact-out).")
     }
 
-    /** @type {'EXACT_INPUT' | 'EXACT_OUTPUT' | 'FLEX_INPUT'} */
-    let swapType = hasIn ? 'EXACT_INPUT' : 'EXACT_OUTPUT'
-    if (options.swapType !== undefined) {
-      if (options.swapType !== 'FLEX_INPUT') {
-        throw new ValueError("The 'swapType' option only accepts 'FLEX_INPUT' (exact-in and exact-out follow from the amount option).")
-      }
-      if (!hasIn) throw new ValueError("A FLEX_INPUT swap needs 'fromTokenAmount'.")
-      swapType = 'FLEX_INPUT'
-    }
+    const swapType = this._resolveSwapType(options.swapType, hasIn)
 
     const amount = hasIn
       ? toPositiveBigInt(options.fromTokenAmount, 'fromTokenAmount')
@@ -1109,10 +1194,14 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     const slippageBps = this._toSlippageBps(options.slippage ?? this._config.defaultSlippage ?? DEFAULT_SLIPPAGE,
       options.slippage !== undefined ? 'slippage' : 'defaultSlippage')
 
-    const confidential = options.confidential ?? this._config.confidential ?? true
-    if (typeof confidential !== 'boolean') {
+    // D8: an explicit choice (call, then config) wins; otherwise confidential whenever an
+    // authenticated path is configured, public in pure keyless mode (1Click answers keyless
+    // confidential quotes with 401).
+    const confidentialOption = options.confidential ?? this._config.confidential
+    if (confidentialOption !== undefined && typeof confidentialOption !== 'boolean') {
       throw new ValueError("The 'confidential' option must be a boolean.")
     }
+    const confidential = confidentialOption ?? this._authenticated
 
     const snapshot = await this._getSnapshot()
     const sourceChain = await this._resolveSourceChain(snapshot, options.fromChain)
@@ -1121,6 +1210,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       : this._resolveListedChain(snapshot, options.toChain, 'toChain')
 
     const originToken = snapshot.resolve(sourceChain, options.fromToken)
+    this._checkAccountCanDeposit(originToken)
     const destinationToken = this._resolveDestinationToken(snapshot, options, originToken, sourceChain, destinationChain)
 
     if (originToken.assetId === destinationToken.assetId) {
@@ -1181,7 +1271,60 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
 
     return {
       request,
-      context: { sourceChain, destinationChain, originToken, destinationToken, amount, swapType, address, snapshot }
+      context: { sourceChain, destinationChain, originToken, destinationToken, amount, swapType, confidential, address, snapshot }
+    }
+  }
+
+  /**
+   * Resolves the 1Click swap type (D8): EXACT_INPUT / EXACT_OUTPUT follow from the amount
+   * option; FLEX_INPUT is opt-in, per call or by configuration (exact-in amounts only).
+   *
+   * @private
+   * @param {unknown} requested - The 'swapType' option.
+   * @param {boolean} hasIn - True if 'fromTokenAmount' is set.
+   * @returns {'EXACT_INPUT' | 'EXACT_OUTPUT' | 'FLEX_INPUT'} The swap type.
+   * @throws {ValueError} If the swap type is not supported or does not match the amount option.
+   */
+  _resolveSwapType (requested, hasIn) {
+    const implied = hasIn ? 'EXACT_INPUT' : 'EXACT_OUTPUT'
+
+    if (requested === undefined || requested === null) {
+      return hasIn && this._config.swapType === 'FLEX_INPUT' ? 'FLEX_INPUT' : implied
+    }
+
+    if (requested === 'ANY_INPUT') {
+      throw new ValueError("The 'ANY_INPUT' swap type is not supported.")
+    }
+
+    if (requested === 'FLEX_INPUT') {
+      if (!hasIn) throw new ValueError("A FLEX_INPUT swap needs 'fromTokenAmount'.")
+      return 'FLEX_INPUT'
+    }
+
+    if (requested === 'EXACT_INPUT' || requested === 'EXACT_OUTPUT') {
+      if (requested !== implied) {
+        throw new ValueError(`The swap type '${requested}' does not match the amount option: use '${requested === 'EXACT_INPUT' ? 'fromTokenAmount' : 'toTokenAmount'}'.`)
+      }
+      return implied
+    }
+
+    throw new ValueError("The 'swapType' option must be 'EXACT_INPUT', 'EXACT_OUTPUT' or 'FLEX_INPUT'.")
+  }
+
+  /**
+   * Refuses native deposits from accounts that can only send tokens (TON gasless, Tron
+   * gas-free), before any quote is requested.
+   *
+   * @private
+   * @param {OneClickToken} originToken - The source token.
+   * @throws {ValueError} If the account cannot send the native token.
+   */
+  _checkAccountCanDeposit (originToken) {
+    if (!this._account || !isNativeToken(originToken)) return
+
+    const profile = getAccountFeeProfile(this._account)
+    if (!profile.nativeSends) {
+      throw new ValueError(`This ${profile.kind} account can only send tokens, not the native ${originToken.symbol}; swidge a token instead.`)
     }
   }
 
@@ -1226,6 +1369,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       try {
         response = await this._config.quoteProvider(JSON.parse(JSON.stringify(request)))
       } catch (error) {
+        const confidentialError = this._mapConfidentialRejection(error, request)
+        if (confidentialError) throw confidentialError
         if (error instanceof WdkError || isPassThroughError(error)) throw error
         throw new ProviderError(`The quoteProvider failed: ${/** @type {any} */ (error)?.message ?? String(error)}`, {
           reason: 'QUOTE_PROVIDER_ERROR', cause: error
@@ -1235,6 +1380,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       try {
         response = await this._client.getQuote(request)
       } catch (error) {
+        const confidentialError = this._mapConfidentialRejection(error, request)
+        if (confidentialError) throw confidentialError
         if (error instanceof OneClickRequestError) throw this._mapQuoteRejection(error, request, context)
         throw error
       }
@@ -1335,6 +1482,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       }
     } else if (amountIn !== amount) {
       throw this._quoteError(`the quoted input ${amountIn} differs from the requested ${amount}`, QUOTE_MISMATCH, response)
+    } else if (request.swapType === 'FLEX_INPUT' && isIntegerString(quote.minAmountIn) && BigInt(quote.minAmountIn) > amountIn) {
+      throw this._quoteError(`the quoted min. input ${quote.minAmountIn} exceeds the input ${amountIn}`, QUOTE_MISMATCH, response)
     }
 
     if (minAmountOut > amountOut) {
@@ -1413,7 +1562,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     }
     this._checkQuoteFreshness(response, receivedAt)
 
-    if (this._usedDeposits.has(encodeSwidgeId(depositAddress, depositMemo))) {
+    if (isDepositUsed(encodeSwidgeId(depositAddress, depositMemo))) {
       throw this._alreadyUsedError(depositAddress, response)
     }
 
@@ -1473,21 +1622,49 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
 
   /**
    * Tells whether the account pays the deposit's network fee in the source chain's native
-   * token. Gasless and smart accounts (D18) pay it in the token or through a sponsor; they are
-   * handled in a later version through this hook.
+   * token. Gasless and smart accounts (D18) pay it in a token or through a sponsor.
    *
    * @protected
    * @param {QuoteContext | { sourceChain: string, originToken: OneClickToken }} context - The quote context.
    * @returns {boolean} True if the fee is paid in the native token.
    */
   _paysNetworkFeeInNative (context) { // eslint-disable-line no-unused-vars
-    return true
+    return getAccountFeeProfile(this._account).feeMode === 'native'
   }
 
   /**
-   * Checks that the balances cover the deposit (M2): native deposits need balance >= amount +
-   * fee; token deposits need token balance >= amount and native balance >= fee. Checks the
-   * account cannot run (no getBalance/getTokenBalance) are skipped. Account errors pass through.
+   * Works out where the deposit's network fee is paid from (D18).
+   *
+   * @private
+   * @param {{ originToken: OneClickToken }} context - The quote context.
+   * @returns {{ profile: import('./account-types.js').AccountFeeProfile, inSource: boolean, feeToken?: string }}
+   *   The account's fee profile; 'inSource' if the fee comes out of the source token's balance;
+   *   'feeToken' the contract address of a separate fee token ('token' mode), if known.
+   */
+  _feeSource (context) {
+    const profile = getAccountFeeProfile(this._account)
+    const native = isNativeToken(context.originToken)
+
+    if (profile.feeMode === 'native') return { profile, inSource: native }
+    if (profile.feeMode === 'sponsored') return { profile, inSource: false }
+
+    const feeToken = profile.feeToken === 'source-token'
+      ? (native ? undefined : context.originToken.contractAddress)
+      : profile.feeToken
+
+    if (!native && sameToken(feeToken, context.originToken.contractAddress)) return { profile, inSource: true }
+    return { profile, inSource: false, feeToken }
+  }
+
+  /**
+   * Checks that the balances cover the deposit (M2, D18):
+   * - native gas: a native deposit needs balance >= amount + fee; a token deposit needs token
+   *   balance >= amount and native balance >= fee;
+   * - fee paid in a token (gasless): if it is the source token, token balance >= amount + fee;
+   *   otherwise source balance >= amount and fee token balance >= fee;
+   * - sponsored: source balance >= amount; no gas needed.
+   * Checks the account cannot run (no balance methods, unknown fee token) are skipped. Account
+   * errors pass through.
    *
    * @private
    * @param {QuoteContext} context - The quote context.
@@ -1497,40 +1674,89 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    */
   async _checkBalances (context, amountIn, networkFee) {
     const account = /** @type {any} */ (this._account)
-    const fee = this._paysNetworkFeeInNative(context) ? networkFee ?? 0n : 0n
+    const fee = networkFee ?? 0n
+    const native = isNativeToken(context.originToken)
     const symbol = context.originToken.symbol
     const nativeSymbol = getChainInfo(context.sourceChain).nativeToken ?? 'native token'
+    const { profile, inSource, feeToken } = this._feeSource(context)
 
-    if (isNativeToken(context.originToken)) {
-      if (typeof account.getBalance !== 'function') return undefined
-      const balance = BigInt(await account.getBalance())
-      if (balance < amountIn + fee) {
-        return new SwidgeError(`Insufficient ${symbol} balance: ${balance} < ${amountIn} (input) + ${fee} (estimated gas). Nothing was sent.`, {
+    const required = inSource ? amountIn + fee : amountIn
+    const balance = await this._readBalance(account, native ? undefined : context.originToken.contractAddress)
+
+    if (balance !== undefined && balance < required) {
+      const feeText = !inSource
+        ? ''
+        : profile.feeMode === 'native'
+          ? ` + ${fee} (estimated gas)`
+          : ` + ${fee} (network fee paid in ${symbol})`
+      return new SwidgeError(`Insufficient ${symbol} balance: ${balance} < ${amountIn}${feeText ? ' (input)' : ''}${feeText}. Nothing was sent.`, {
+        reason: native ? SwidgeErrorReason.INSUFFICIENT_BALANCE : SwidgeErrorReason.INSUFFICIENT_TOKEN_BALANCE
+      })
+    }
+
+    if (inSource || fee <= 0n || profile.feeMode === 'sponsored') return undefined
+
+    if (profile.feeMode === 'native') {
+      const nativeBalance = await this._readBalance(account, undefined)
+      if (nativeBalance !== undefined && nativeBalance < fee) {
+        return new SwidgeError(`Insufficient ${nativeSymbol} for gas: ${nativeBalance} < ${fee} (estimated gas of the ${symbol} deposit). Nothing was sent.`, {
           reason: SwidgeErrorReason.INSUFFICIENT_BALANCE
         })
       }
       return undefined
     }
 
-    if (typeof account.getTokenBalance === 'function') {
-      const balance = BigInt(await account.getTokenBalance(context.originToken.contractAddress))
-      if (balance < amountIn) {
-        return new SwidgeError(`Insufficient ${symbol} balance: ${balance} < ${amountIn}. Nothing was sent.`, {
-          reason: SwidgeErrorReason.INSUFFICIENT_TOKEN_BALANCE
-        })
-      }
-    }
+    if (feeToken === undefined) return undefined
 
-    if (fee > 0n && typeof account.getBalance === 'function') {
-      const native = BigInt(await account.getBalance())
-      if (native < fee) {
-        return new SwidgeError(`Insufficient ${nativeSymbol} for gas: ${native} < ${fee} (estimated gas of the ${symbol} deposit). Nothing was sent.`, {
-          reason: SwidgeErrorReason.INSUFFICIENT_BALANCE
-        })
-      }
+    const feeBalance = profile.feeToken === feeToken && typeof account.getPaymasterTokenBalance === 'function'
+      ? BigInt(await account.getPaymasterTokenBalance())
+      : await this._readBalance(account, feeToken)
+
+    if (feeBalance !== undefined && feeBalance < fee) {
+      const feeSymbol = this._tokenSymbol(context, feeToken)
+      return new SwidgeError(`Insufficient ${feeSymbol} for the gasless network fee: ${feeBalance} < ${fee} (fee of the ${symbol} deposit, paid in ${feeSymbol}). Nothing was sent.`, {
+        reason: SwidgeErrorReason.INSUFFICIENT_TOKEN_BALANCE
+      })
     }
 
     return undefined
+  }
+
+  /**
+   * @private
+   * @param {any} account - The account.
+   * @param {string | undefined} token - A token contract address, or undefined for the native token.
+   * @returns {Promise<bigint | undefined>} The balance, or undefined if the account cannot read it.
+   */
+  async _readBalance (account, token) {
+    if (token === undefined) {
+      return typeof account.getBalance === 'function' ? BigInt(await account.getBalance()) : undefined
+    }
+    return typeof account.getTokenBalance === 'function' ? BigInt(await account.getTokenBalance(token)) : undefined
+  }
+
+  /**
+   * @private
+   * @param {{ sourceChain: string, snapshot?: TokenSnapshot }} context - The quote context.
+   * @param {string} address - A token contract address on the source chain.
+   * @returns {OneClickToken | undefined} The 1Click token, if listed.
+   */
+  _findSourceToken (context, address) {
+    try {
+      return context.snapshot?.resolve(context.sourceChain, address)
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * @private
+   * @param {{ sourceChain: string, snapshot?: TokenSnapshot }} context - The quote context.
+   * @param {string} address - A token contract address on the source chain.
+   * @returns {string} The token's symbol, or its address.
+   */
+  _tokenSymbol (context, address) {
+    return this._findSourceToken(context, address)?.symbol ?? address
   }
 
   /**
@@ -1545,23 +1771,22 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    */
   async _computeMaxAmount (context, knownFee, multiplier) {
     const account = /** @type {any} */ (this._account)
+    const native = isNativeToken(context.originToken)
 
-    if (!isNativeToken(context.originToken)) {
-      if (typeof account.getTokenBalance !== 'function') {
-        throw new AccountRequiredError('The max. amount of a token requires an account that supports getTokenBalance().')
-      }
-      return BigInt(await account.getTokenBalance(context.originToken.contractAddress))
+    const balance = await this._readBalance(account, native ? undefined : context.originToken.contractAddress)
+    if (balance === undefined) {
+      throw new AccountRequiredError(native
+        ? 'The max. amount requires an account that supports getBalance().'
+        : 'The max. amount of a token requires an account that supports getTokenBalance().')
     }
 
-    if (typeof account.getBalance !== 'function') {
-      throw new AccountRequiredError('The max. amount requires an account that supports getBalance().')
-    }
+    // The fee is reserved only when it comes out of the source token: native gas on a native
+    // send, or a gasless fee paid in the source token itself (D18).
+    if (balance <= 0n || !this._feeSource(context).inSource) return balance > 0n ? balance : 0n
 
-    const balance = BigInt(await account.getBalance())
-    if (balance <= 0n || !this._paysNetworkFeeInNative(context)) return balance > 0n ? balance : 0n
-
-    if (typeof account.quoteSendTransaction !== 'function') {
-      throw new AccountRequiredError('The max. native amount requires an account that supports quoteSendTransaction() to reserve gas.')
+    const estimator = native ? 'quoteSendTransaction' : 'quoteTransfer'
+    if (typeof account[estimator] !== 'function') {
+      throw new AccountRequiredError(`The max. amount requires an account that supports ${estimator}() to reserve the network fee.`)
     }
 
     const self = await account.getAddress()
@@ -1610,6 +1835,44 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     if (!/^[\x20-\x7e]+$/.test(memo) || memo.length > MAX_TON_COMMENT_LENGTH || TON_BOC_PREFIXES.some(prefix => memo.startsWith(prefix))) {
       throw new ValueError(`The 1Click deposit memo '${memo.slice(0, 40)}' cannot be sent safely as a TON text comment. Nothing was sent.`)
     }
+  }
+
+  /**
+   * Maps a 1Click rejection of a confidential quote to a {@link ConfidentialSwapError} (D8):
+   * HTTP 401/403 (or an authentication message) about confidential quotes means a partner key
+   * is needed; any other confidentiality rejection of a FLEX_INPUT quote means 1Click does not
+   * accept that combination. The request is never retried as public.
+   *
+   * @private
+   * @param {unknown} error - The error of the API or the quote provider.
+   * @param {any} request - The quote request.
+   * @returns {ConfidentialSwapError | undefined} The mapped error, or undefined if unrelated.
+   */
+  _mapConfidentialRejection (error, request) {
+    if (request.confidentiality !== 'basic' || error === null || typeof error !== 'object') return undefined
+
+    const source = /** @type {any} */ (error)
+    const message = typeof source.apiMessage === 'string' ? source.apiMessage : typeof source.message === 'string' ? source.message : ''
+    const status = typeof source.status === 'number' ? source.status : undefined
+    const correlation = typeof source.correlationId === 'string' ? ` (correlationId: ${source.correlationId})` : ''
+
+    let mapped
+    if (/confidential/i.test(message) && (status === 401 || status === 403 || /authenticat|unauthori[sz]ed|api key/i.test(message))) {
+      mapped = new ConfidentialSwapError(
+        `1Click requires partner authentication for confidential swaps (${message})${correlation}. Configure a partner API key ('apiKey'), or a proxy ('baseUrl') or 'quoteProvider' that adds one; or set 'confidential: false' to swap publicly. Nothing was sent.`,
+        { reason: ConfidentialSwapErrorReason.AUTHENTICATION_REQUIRED, cause: error })
+    } else if (request.swapType === 'FLEX_INPUT' && /confidential|flex/i.test(message) && status !== undefined && status >= 400 && status < 500) {
+      mapped = new ConfidentialSwapError(
+        `1Click rejected a confidential FLEX_INPUT swap (${message})${correlation}. Use an exact-in swap, or set 'confidential: false' for this FLEX_INPUT swap. Nothing was sent.`,
+        { reason: ConfidentialSwapErrorReason.FLEX_INPUT_UNSUPPORTED, cause: error })
+    } else {
+      return undefined
+    }
+
+    for (const key of ['method', 'path', 'status', 'correlationId', 'body', 'apiMessage']) {
+      if (source[key] !== undefined) mapped[key] = source[key]
+    }
+    return mapped
   }
 
   /**
@@ -1746,14 +2009,23 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     const fees = []
 
     if (networkFee !== undefined) {
-      fees.push({
-        type: 'network',
-        amount: networkFee,
-        token: context.snapshot.getNative(context.sourceChain)?.assetId ?? 'native',
-        chain: context.sourceChain,
-        included: false,
-        description: `Estimated gas of the deposit transaction on the source chain.${FIRST_TIME_RECIPIENT_NOTES[context.sourceChain] ?? ''}`
-      })
+      const { profile, inSource, feeToken } = this._feeSource(context)
+      const nativeAsset = context.snapshot.getNative(context.sourceChain)?.assetId ?? 'native'
+      const note = FIRST_TIME_RECIPIENT_NOTES[context.sourceChain] ?? ''
+
+      let token = nativeAsset
+      let description = `Estimated gas of the deposit transaction on the source chain.${note}`
+
+      if (profile.feeMode === 'sponsored') {
+        description = `Estimated network fee of the deposit; sponsored by the ${profile.kind} account's paymaster, so nothing is deducted from the account.`
+      } else if (profile.feeMode === 'token') {
+        const address = inSource ? context.originToken.contractAddress : feeToken
+        const listed = address === undefined ? undefined : this._findSourceToken(context, address)
+        token = listed?.assetId ?? address ?? 'unknown'
+        description = `Estimated network fee of the deposit, paid by the ${profile.kind} account in ${listed?.symbol ?? address ?? 'its fee token'} (not in ${getChainInfo(context.sourceChain).nativeToken ?? 'the native token'}).${note}`
+      }
+
+      fees.push({ type: 'network', amount: networkFee, token, chain: context.sourceChain, included: false, description })
     }
 
     if (isIntegerString(response.quote.withdrawFee)) {
@@ -1822,6 +2094,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @returns {number | undefined} The fee in bps of the input, or undefined if it cannot be priced.
    */
   _feeBps (fee, context, amountIn) {
+    if (fee.amount === 0n) return 0
+
     if (fee.token === context.originToken.assetId) {
       return Number(fee.amount * 100_000_000n / amountIn) / 10_000
     }

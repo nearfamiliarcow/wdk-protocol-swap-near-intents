@@ -169,8 +169,8 @@ export class QuoteExpiredError extends ProviderError {
 }
 
 /**
- * Thrown when a quote's deposit address was already used for a deposit by this protocol
- * instance (M6: one quote, one send). Nothing was sent.
+ * Thrown when a quote's deposit address was already used for a deposit in this process, by
+ * any protocol instance (M6: one quote, one send). Nothing was sent.
  */
 export class QuoteAlreadyUsedError extends ProviderError {
   /**
@@ -184,6 +184,51 @@ export class QuoteAlreadyUsedError extends ProviderError {
 
     /** @type {string | undefined} */
     this.correlationId = options.correlationId
+  }
+}
+
+/**
+ * Reasons of {@link ConfidentialSwapError}.
+ *
+ * @readonly
+ * @enum {string}
+ */
+export const ConfidentialSwapErrorReason = {
+  /** 1Click only quotes confidential swaps for authenticated partners (HTTP 401 without a key). */
+  AUTHENTICATION_REQUIRED: 'CONFIDENTIAL_AUTHENTICATION_REQUIRED',
+  /** 1Click rejected a confidential FLEX_INPUT swap. */
+  FLEX_INPUT_UNSUPPORTED: 'CONFIDENTIAL_FLEX_INPUT_UNSUPPORTED'
+}
+
+/**
+ * Thrown when 1Click refuses a confidential quote (D8): confidential swaps need a partner API
+ * key (or a proxy / quoteProvider that adds one), or 1Click rejected confidentiality for the
+ * requested swap type. The module never downgrades a confidential request to public on its
+ * own; turn confidentiality off explicitly ('confidential: false') to swap publicly. Nothing
+ * was sent. Carries the HTTP status, correlation id and 1Click message of the rejection.
+ */
+export class ConfidentialSwapError extends ProviderError {
+  /**
+   * @param {string} message - The error's message.
+   * @param {{ reason: string, cause?: unknown }} options - The error's details.
+   */
+  constructor (message, options) {
+    super(message, { reason: options.reason, cause: options.cause })
+
+    this.name = 'ConfidentialSwapError'
+
+    /** @type {string | undefined} */
+    this.method = undefined
+    /** @type {string | undefined} */
+    this.path = undefined
+    /** @type {number | undefined} */
+    this.status = undefined
+    /** @type {string | undefined} */
+    this.correlationId = undefined
+    /** @type {string | undefined} */
+    this.body = undefined
+    /** @type {string | undefined} */
+    this.apiMessage = undefined
   }
 }
 

@@ -78,19 +78,20 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
      */
     protected _appFees: AppFee[] | undefined;
     /**
+     * True if the integrator configured an authenticated path to 1Click (an API key, a proxy
+     * base url, a quote provider or a custom fetch). Sets the confidentiality default (D8).
+     *
+     * @private
+     * @type {boolean}
+     */
+    private _authenticated;
+    /**
      * The 1Click quote signing public key (K7).
      *
      * @protected
      * @type {string}
      */
     protected _quoteSigningPublicKey: string;
-    /**
-     * Swidge ids (deposit address + memo) this instance has sent a deposit to (M6).
-     *
-     * @private
-     * @type {Set<string>}
-     */
-    private _usedDeposits;
     /**
      * The token cache scope (the fetch function in use).
      *
@@ -145,9 +146,11 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
      */
     swidge(options: NearIntentsSwidgeOptions, config?: SwidgeProtocolConfig): Promise<NearIntentsSwidgeResult>;
     /**
-     * Computes the max. amount of a token the bound account can swidge (M3): the full token
-     * balance for tokens; for the native token, the balance minus the network fee estimate times
-     * 'maxAmountFeeMultiplier' (default 1.5), never negative. Pass the result as
+     * Computes the max. amount of a token the bound account can swidge (M3): the balance minus
+     * the network fee estimate times 'maxAmountFeeMultiplier' (default 1.5), never negative, when
+     * the fee is paid from that token (native gas on a native send, or a gasless account paying
+     * its fee in the same token); otherwise the full balance (token deposits with native gas,
+     * sponsored accounts, gasless fees paid in another token). Works with read-only accounts. Pass the result as
      * 'fromTokenAmount', or use the 'useMaxAmount' swidge option to also requote on drift (M4).
      *
      * @param {MaxSwidgeAmountOptions} options - The options.
@@ -158,6 +161,19 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
      * @throws {ProviderError} If the 1Click token list cannot be fetched.
      */
     getMaxSwidgeAmount(options: MaxSwidgeAmountOptions): Promise<bigint>;
+    /**
+     * Reports a deposit's on-chain transaction hash to 1Click (POST /v0/deposit/submit). swidge
+     * does this itself; use it when swidge could not, e.g. for ERC-4337 or Tron gas-free accounts
+     * whose wallet returns an operation id instead of the on-chain hash ('hashType'). Optional:
+     * 1Click also detects deposits on its own.
+     *
+     * @param {string} id - The swidge id returned by swidge.
+     * @param {string} txHash - The on-chain hash of the deposit transaction.
+     * @returns {Promise<void>}
+     * @throws {ValueError} If the id or hash is not valid, or 1Click rejects the report.
+     * @throws {ProviderError} If the 1Click API fails.
+     */
+    reportDepositTransaction(id: string, txHash: string): Promise<void>;
     /**
      * Polls the status of a swidge until it is final ('completed', 'refunded', 'failed',
      * 'expired', 'cancelled') or, by default, 'action-required' (S9). A 404 counts as pending
@@ -256,6 +272,26 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
      */
     private _buildQuoteRequest;
     /**
+     * Resolves the 1Click swap type (D8): EXACT_INPUT / EXACT_OUTPUT follow from the amount
+     * option; FLEX_INPUT is opt-in, per call or by configuration (exact-in amounts only).
+     *
+     * @private
+     * @param {unknown} requested - The 'swapType' option.
+     * @param {boolean} hasIn - True if 'fromTokenAmount' is set.
+     * @returns {'EXACT_INPUT' | 'EXACT_OUTPUT' | 'FLEX_INPUT'} The swap type.
+     * @throws {ValueError} If the swap type is not supported or does not match the amount option.
+     */
+    private _resolveSwapType;
+    /**
+     * Refuses native deposits from accounts that can only send tokens (TON gasless, Tron
+     * gas-free), before any quote is requested.
+     *
+     * @private
+     * @param {OneClickToken} originToken - The source token.
+     * @throws {ValueError} If the account cannot send the native token.
+     */
+    private _checkAccountCanDeposit;
+    /**
      * Resolves the destination token. When the caller names the same token for both sides on
      * different chains (as the base `bridge()` does) and that reference is not valid on the
      * destination chain, the same asset on the destination chain is used.
@@ -343,8 +379,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     private _alreadyUsedError;
     /**
      * Tells whether the account pays the deposit's network fee in the source chain's native
-     * token. Gasless and smart accounts (D18) pay it in the token or through a sponsor; they are
-     * handled in a later version through this hook.
+     * token. Gasless and smart accounts (D18) pay it in a token or through a sponsor.
      *
      * @protected
      * @param {QuoteContext | { sourceChain: string, originToken: OneClickToken }} context - The quote context.
@@ -355,9 +390,24 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
         originToken: OneClickToken;
     }): boolean;
     /**
-     * Checks that the balances cover the deposit (M2): native deposits need balance >= amount +
-     * fee; token deposits need token balance >= amount and native balance >= fee. Checks the
-     * account cannot run (no getBalance/getTokenBalance) are skipped. Account errors pass through.
+     * Works out where the deposit's network fee is paid from (D18).
+     *
+     * @private
+     * @param {{ originToken: OneClickToken }} context - The quote context.
+     * @returns {{ profile: import('./account-types.js').AccountFeeProfile, inSource: boolean, feeToken?: string }}
+     *   The account's fee profile; 'inSource' if the fee comes out of the source token's balance;
+     *   'feeToken' the contract address of a separate fee token ('token' mode), if known.
+     */
+    private _feeSource;
+    /**
+     * Checks that the balances cover the deposit (M2, D18):
+     * - native gas: a native deposit needs balance >= amount + fee; a token deposit needs token
+     *   balance >= amount and native balance >= fee;
+     * - fee paid in a token (gasless): if it is the source token, token balance >= amount + fee;
+     *   otherwise source balance >= amount and fee token balance >= fee;
+     * - sponsored: source balance >= amount; no gas needed.
+     * Checks the account cannot run (no balance methods, unknown fee token) are skipped. Account
+     * errors pass through.
      *
      * @private
      * @param {QuoteContext} context - The quote context.
@@ -366,6 +416,27 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
      * @returns {Promise<SwidgeError | undefined>} The balance error, if the balances do not cover the deposit.
      */
     private _checkBalances;
+    /**
+     * @private
+     * @param {any} account - The account.
+     * @param {string | undefined} token - A token contract address, or undefined for the native token.
+     * @returns {Promise<bigint | undefined>} The balance, or undefined if the account cannot read it.
+     */
+    private _readBalance;
+    /**
+     * @private
+     * @param {{ sourceChain: string, snapshot?: TokenSnapshot }} context - The quote context.
+     * @param {string} address - A token contract address on the source chain.
+     * @returns {OneClickToken | undefined} The 1Click token, if listed.
+     */
+    private _findSourceToken;
+    /**
+     * @private
+     * @param {{ sourceChain: string, snapshot?: TokenSnapshot }} context - The quote context.
+     * @param {string} address - A token contract address on the source chain.
+     * @returns {string} The token's symbol, or its address.
+     */
+    private _tokenSymbol;
     /**
      * Computes the max. input amount (M3).
      *
@@ -387,6 +458,18 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
      * @throws {ValueError} If the memo cannot be attached.
      */
     private _checkMemoSupport;
+    /**
+     * Maps a 1Click rejection of a confidential quote to a {@link ConfidentialSwapError} (D8):
+     * HTTP 401/403 (or an authentication message) about confidential quotes means a partner key
+     * is needed; any other confidentiality rejection of a FLEX_INPUT quote means 1Click does not
+     * accept that combination. The request is never retried as public.
+     *
+     * @private
+     * @param {unknown} error - The error of the API or the quote provider.
+     * @param {any} request - The quote request.
+     * @returns {ConfidentialSwapError | undefined} The mapped error, or undefined if unrelated.
+     */
+    private _mapConfidentialRejection;
     /**
      * Maps a 1Click quote rejection (HTTP 400) to a clear message (E1).
      *
@@ -539,9 +622,13 @@ export type NearIntentsSwidgeProtocolConfig = {
      */
     quoteWaitingTimeMs?: number;
     /**
-     * - Request confidential (basic) handling of quotes (default: true).
+     * - Request confidential ('basic') handling of swaps. Default: true when an authenticated path is configured ('apiKey', 'baseUrl', 'quoteProvider' or 'fetch'), false in pure keyless mode (1Click requires authentication for confidential quotes). Confidentiality covers the swap settlement, not the origin deposit or the destination payout, which stay public.
      */
     confidential?: boolean;
+    /**
+     * - The swap type of exact-in swaps (default: 'EXACT_INPUT'). 'FLEX_INPUT' accepts any deposit from 'minAmountIn' (the amount minus slippage) up. Exact-out swaps ('toTokenAmount') are always 'EXACT_OUTPUT'.
+     */
+    swapType?: "EXACT_INPUT" | "FLEX_INPUT";
     /**
      * - The timeout of every 1Click request, in ms (default: 15000).
      */
@@ -585,11 +672,11 @@ export type NearIntentsSwidgeExtraOptions = {
      */
     fromChain?: string | number;
     /**
-     * - Request a FLEX_INPUT swap (exact-in amount, partial deposits accepted). Requires 'fromTokenAmount'.
+     * - 'FLEX_INPUT' requests a flexible-input swap (needs 'fromTokenAmount'; deposits from 'minAmountIn' up are swapped, smaller ones refunded). 'EXACT_INPUT' / 'EXACT_OUTPUT' may be passed if they match the amount option (they override a 'FLEX_INPUT' configuration). 'ANY_INPUT' is not supported.
      */
-    swapType?: "FLEX_INPUT";
+    swapType?: "EXACT_INPUT" | "EXACT_OUTPUT" | "FLEX_INPUT";
     /**
-     * - Overrides the 'confidential' configuration for this call.
+     * - Overrides the 'confidential' configuration (and its default) for this call.
      */
     confidential?: boolean;
     /**
@@ -652,10 +739,28 @@ export type NearIntentsSwidgeQuoteExtras = {
      */
     swapType: "EXACT_INPUT" | "EXACT_OUTPUT" | "FLEX_INPUT";
     /**
+     * - True if the swap is confidential ('basic'); false if public.
+     */
+    confidential: boolean;
+    /**
+     * - The 1Click confidentiality mode of the quote.
+     */
+    confidentiality: "basic" | "public";
+    /**
+     * - How the account pays the deposit's network fee.
+     */
+    networkFeeMode: NetworkFeeMode;
+    /**
      * - The 1Click correlation id, for support requests.
      */
     correlationId?: string;
 };
+/**
+ * How the account pays the deposit's network fee (D18): 'native' (the chain's gas token),
+ * 'token' (gasless accounts that pay in a token, e.g. an ERC-4337 paymaster token, a Tron
+ * gas-free or TON gasless relay fee), or 'sponsored' (a sponsor pays, nothing is deducted).
+ */
+export type NetworkFeeMode = "native" | "token" | "sponsored";
 export type NearIntentsSwidgeQuote = SwidgeQuote & NearIntentsSwidgeQuoteExtras;
 export type NearIntentsSwidgeResultExtras = {
     /**
@@ -666,6 +771,30 @@ export type NearIntentsSwidgeResultExtras = {
      * - The deposit memo, if any.
      */
     depositMemo?: string;
+    /**
+     * - The 1Click swap type.
+     */
+    swapType: "EXACT_INPUT" | "EXACT_OUTPUT" | "FLEX_INPUT";
+    /**
+     * - The minimum input 1Click accepts; a smaller deposit is refunded.
+     */
+    minAmountIn: bigint;
+    /**
+     * - True if the swap is confidential ('basic'); false if public.
+     */
+    confidential: boolean;
+    /**
+     * - The 1Click confidentiality mode of the quote.
+     */
+    confidentiality: "basic" | "public";
+    /**
+     * - How the account paid the deposit's network fee.
+     */
+    networkFeeMode: NetworkFeeMode;
+    /**
+     * - What 'hash' identifies: an on-chain transaction, an ERC-4337 UserOperation, or a Tron gas-free relay transfer. Only on-chain hashes are reported to 1Click and listed in 'transactions'.
+     */
+    hashType: "transaction" | "user-operation" | "gasfree-transfer";
     /**
      * - True if the deposit hash was reported to 1Click (POST /v0/deposit/submit). False is not fatal: 1Click also detects deposits on its own.
      */
@@ -748,11 +877,23 @@ export type NearIntentsSwidgeStatusExtras = {
      */
     correlationId?: string;
     /**
+     * - The 1Click swap type, if 1Click returned the quote.
+     */
+    swapType?: "EXACT_INPUT" | "EXACT_OUTPUT" | "FLEX_INPUT";
+    /**
+     * - The minimum input of the quote; for FLEX_INPUT, smaller deposits are refunded.
+     */
+    minAmountIn?: bigint;
+    /**
+     * - The amount 1Click received at the deposit address, if reported.
+     */
+    depositedAmount?: bigint;
+    /**
      * - The amount refunded to the refund address.
      */
     refundedAmount?: bigint;
     /**
-     * - The 1Click refund reason.
+     * - The 1Click refund reason. For a FLEX_INPUT refund of a deposit below 'minAmountIn' without a 1Click reason: 'DEPOSIT_BELOW_MIN_AMOUNT_IN'.
      */
     refundReason?: string;
     /**
@@ -793,6 +934,10 @@ export type QuoteContext = {
      * - The swap type.
      */
     swapType: "EXACT_INPUT" | "EXACT_OUTPUT" | "FLEX_INPUT";
+    /**
+     * - True if the quote requests confidentiality 'basic'.
+     */
+    confidential: boolean;
     /**
      * - The account address, if an account is bound.
      */
