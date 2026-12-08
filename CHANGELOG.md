@@ -6,6 +6,10 @@ Record every release. For each breaking change, add the steps callers need to mi
 
 ## [Unreleased]
 
+### Verified
+
+- Keyed live dry quotes (2026-12-08): confidential `basic` quotes are accepted and echo `confidentiality: 'basic'` for exact-in, exact-out and FLEX_INPUT, with valid production signatures. FLEX_INPUT works with confidentiality; `amountIn` equals the requested amount. The responses are unit-test fixtures (`tests/live-keyed.test.js`). `CONFIDENTIAL_FLEX_INPUT_UNSUPPORTED` stays as a defensive fallback only.
+
 ### Added
 
 - `NearIntentsSwidgeProtocol` (default export), a `SwidgeProtocol` for the NEAR Intents 1Click API: `quoteSwidge`, `swidge`, `getSwidgeStatus`, `getSupportedChains`, `getSupportedTokens`, plus `swap`/`bridge` from the base class.

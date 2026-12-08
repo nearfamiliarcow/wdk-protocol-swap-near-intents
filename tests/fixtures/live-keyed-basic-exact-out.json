@@ -1,0 +1,57 @@
+{
+  "request": {
+    "dry": true,
+    "swapType": "EXACT_OUTPUT",
+    "slippageTolerance": 100,
+    "originAsset": "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near",
+    "depositType": "ORIGIN_CHAIN",
+    "destinationAsset": "nep141:arb-0xaf88d065e77c8cc2239327c5edb3a432268e5831.omft.near",
+    "amount": "4900000",
+    "refundTo": "0x4838B106FCe9647Bdf1E7877BF73cE8B0BAD5f97",
+    "refundType": "ORIGIN_CHAIN",
+    "recipient": "0x4838B106FCe9647Bdf1E7877BF73cE8B0BAD5f97",
+    "recipientType": "DESTINATION_CHAIN",
+    "deadline": "2026-12-08T19:50:18.025Z",
+    "referral": "tether-wdk",
+    "confidentiality": "basic"
+  },
+  "status": 201,
+  "json": {
+    "quote": {
+      "amountIn": "4956347",
+      "amountInFormatted": "4.956347",
+      "amountInUsd": "4.954998873616",
+      "minAmountIn": "4906783",
+      "amountOut": "4900000",
+      "amountOutFormatted": "4.9",
+      "amountOutUsd": "4.898667200000",
+      "minAmountOut": "4900000",
+      "timeEstimate": 36,
+      "refundFee": "2400",
+      "withdrawFee": "5300"
+    },
+    "quoteRequest": {
+      "dry": true,
+      "depositMode": "SIMPLE",
+      "swapType": "EXACT_OUTPUT",
+      "slippageTolerance": 100,
+      "originAsset": "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near",
+      "depositType": "ORIGIN_CHAIN",
+      "destinationAsset": "nep141:arb-0xaf88d065e77c8cc2239327c5edb3a432268e5831.omft.near",
+      "amount": "4900000",
+      "refundTo": "0x4838B106FCe9647Bdf1E7877BF73cE8B0BAD5f97",
+      "refundType": "ORIGIN_CHAIN",
+      "recipient": "0x4838B106FCe9647Bdf1E7877BF73cE8B0BAD5f97",
+      "recipientType": "DESTINATION_CHAIN",
+      "deadline": "2026-12-08T19:50:18.025Z",
+      "confidentiality": "basic",
+      "referral": "tether-wdk",
+      "quoteWaitingTimeMs": 0,
+      "insured": false,
+      "appFees": []
+    },
+    "signature": "ed25519:3UcZqbX8RX18ah8nYJcAnU2ijZKVr9aRc5vNfcRKW6gZM6DFFxAdh4BquAa21ggHnaQy4fgecxscXjWKssscjgcZ",
+    "timestamp": "2026-12-08T19:20:18.928Z",
+    "correlationId": "02f4be03-0b07-469d-9e73-33aa5750fb1b"
+  }
+}

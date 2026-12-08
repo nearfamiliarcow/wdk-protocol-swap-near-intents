@@ -1,6 +1,6 @@
 # Plan audit
 
-Audit of `../update-plan.md` (Decisions, sections 1 to 7) against the code and tests, phase 4, 2026-12-08. Updated in phase 5 (docs conformance fixes, same day): see "Phase 5" below; rows touched are marked. Not published (excluded from the npm package by `files` in package.json).
+Audit of `../update-plan.md` (Decisions, sections 1 to 7) against the code and tests, phase 4, 2026-12-08. Updated in phase 5 (docs conformance fixes, same day): see "Phase 5" below; rows touched are marked. Updated in phase 7 (keyed live verification, same day): U1-U3 and D8, see "Phase 7". Not published (excluded from the npm package by `files` in package.json).
 
 Status values:
 - **done**: implemented and covered by unit tests.
@@ -21,7 +21,7 @@ Status values:
 | D6 Hosting, naming | done (naming) / out of scope (hosting) | package.json name `@defuse-protocol/wdk-protocol-swidge-near-intents`; default export `NearIntentsSwidgeProtocol`; registered as `'near-intents'` in README and tests. Repo move and publish: Tyler, after approval (P7). | registration > registerProtocol('near-intents') ... |
 | D7 Swidge only, no OneClickProtocol, no jwt | done | No `OneClickProtocol`, `OneClickPay`, `jwt` in `src/`, `index.js` (grep) | |
 | D8 v1 scope: exact-in, exact-out, flex, confidential default | done | `P:1288` _resolveSwapType; `P:1200-1204` confidential default; `P:1266` request field; `P:1257` ORIGIN_CHAIN path. After-v1 and not-planned items: out of scope by the plan. | v1-features > confidential by default (D8, A2) (all); swap types (D8) (all) |
-| D8 FLEX_INPUT + confidential error | done-not-run | `P:1864` maps a 4xx FLEX_INPUT confidentiality rejection to `ConfidentialSwapError` `CONFIDENTIAL_FLEX_INPUT_UNSUPPORTED`. Real rejection text unknown (U2). | v1-features > a 1Click rejection of FLEX_INPUT + confidential (%s) throws a typed error; T6 `flex-input` |
+| D8 FLEX_INPUT + confidential error | done (phase 7) | 1Click accepted FLEX_INPUT + `basic` on 2026-12-08 (U2 verified). `P:1867` still maps a 4xx FLEX_INPUT confidentiality rejection to `ConfidentialSwapError` `CONFIDENTIAL_FLEX_INPUT_UNSUPPORTED`, as a defensive fallback only. | live-keyed > U1: keyed basic live-keyed-basic-flex.json (FLEX_INPUT) ...; U2/U3: FLEX_INPUT + basic is accepted ...; v1-features > a 1Click rejection of FLEX_INPUT + confidential (%s) throws a typed error; T6 `flex-input` |
 | D8a Keyless confidential 401: basic only on an authenticated path, error, no downgrade | done | `P:538` `_authenticated`; `P:1851` _mapConfidentialRejection; fixture `tests/fixtures/error-confidential-unauthenticated.json`. **Open:** plan says "NEEDS TYLER'S CONFIRMATION" of this default. | v1-features > pure keyless mode defaults to public; an explicit confidential request without a key gets a typed error (live 401), never a public retry; an authenticated default that gets the 401 ... is not downgraded either |
 | D9 INCOMPLETE_DEPOSIT -> action-required | done | `P:921`, `P:974-989` | near-intents-swidge-protocol > INCOMPLETE_DEPOSIT (exact-in) reports the shortfall ...; (exact-out) ...; safety > M8: an incomplete deposit is action-required ... |
 | D10 Deadlines 30 min / 2 h BTC family | done | `src/chains.js:91-97`, `:160`; `P:1250` | token-registry > default deadlines follow D10; near-intents-swidge-protocol > BTC source chains get 2 hours; the deadline is overridable |
@@ -145,6 +145,15 @@ From the docs-vs-implementation review of 2026-12-08 (docs snapshot docs1208, re
 | README: deposit reuse guard per process | 12 | done | "Checks before every deposit" and Known limits; top-ups are the app's own send. | |
 | Not changed | 1, 2, 6, 7, 11, 13, 14 | open / none | 1 and 2 stay UNVERIFIED (U1, U2) until a keyed quote is run. 15 (plan D8 wording, depositType ORIGIN_CHAIN / recipientType DESTINATION_CHAIN) is in `../update-plan.md`, outside this repo: not edited. | |
 
+## Phase 7: keyed live verification (2026-12-08)
+
+Dry quotes with a partner key (`X-API-Key`; Bearer not needed), no funds. Raw responses copied to `tests/fixtures/live-keyed-basic-exact-in.json`, `live-keyed-basic-exact-out.json`, `live-keyed-basic-flex.json`, `live-keyed-public.json`, `live-keyed-default-omitted.json`, `live-keyless-public.json` (no key in the files).
+
+- U1, U2, U3: VERIFIED (see the table below). Review findings 1 and 2 (phase 5 "Not changed") are resolved by this.
+- The real `quoteSwidge` passed end to end for keyed default (basic), keyed exact-out, keyed flex + confidential, keyed `confidential: false`, keyless default (public). Keyless `confidential: true` threw `ConfidentialSwapError` `CONFIDENTIAL_AUTHENTICATION_REQUIRED` from the real 401.
+- Tests: `tests/live-keyed.test.js` (production signatures, S1 echo, tampered echo and amounts).
+- Fee seen: the protocol fee (`withdrawFee`) on one 5 USDC Base to Arbitrum route was the same keyed and keyless. One sample; the README keeps the published fee text (U7 unchanged).
+
 ## Out of scope for code
 
 | Item | Reason |
@@ -162,9 +171,9 @@ Each has a T6 case. Run them before release and record the result here.
 
 | Id | Behaviour | What the code assumes | T6 case |
 |---|---|---|---|
-| U1 | A keyed `basic` quote echoes `confidentiality: 'basic'` | S1 requires the echo to equal the request. If 1Click echoes something else, every confidential quote fails with `QuoteVerificationError` `QUOTE_MISMATCH`. | `confidential-basic`, `keyless-vs-keyed` |
-| U2 | FLEX_INPUT + confidential `basic` | Unknown if 1Click accepts it. If it rejects with a 4xx whose message mentions confidential or flex, the module throws `ConfidentialSwapError` `CONFIDENTIAL_FLEX_INPUT_UNSUPPORTED`. The text match is a guess. | `flex-input` |
-| U3 | FLEX_INPUT amountIn rule | `amountIn == requested amount` and `minAmountIn <= amountIn`, like exact-in. Otherwise `QuoteVerificationError`. | `flex-input` |
+| U1 | A keyed `basic` quote echoes `confidentiality: 'basic'` | **VERIFIED 2026-12-08** (keyed dry quotes, `X-API-Key`): 201 with `quoteRequest.confidentiality: "basic"` for EXACT_INPUT, EXACT_OUTPUT and FLEX_INPUT; production signatures verify; the real `quoteSwidge` (signature + strict S1 echo) passed end to end. A keyed request without `confidentiality` echoes `public`, so the module's explicit field is required. Fixtures `tests/fixtures/live-keyed-*.json`, `live-keyless-public.json`. | `confidential-basic`, `keyless-vs-keyed` (live swap still to run) |
+| U2 | FLEX_INPUT + confidential `basic` | **VERIFIED 2026-12-08**: 1Click accepts it (201, echo `basic`, fixture `live-keyed-basic-flex.json`); the real `quoteSwidge` passed for keyed flex + confidential. FLEX_INPUT stays confidential by default on authenticated paths. The `CONFIDENTIAL_FLEX_INPUT_UNSUPPORTED` mapping is kept only as a defensive fallback. | `flex-input` (live swap still to run) |
+| U3 | FLEX_INPUT amountIn rule | **VERIFIED 2026-12-08**: `amountIn` 5000000 equals the requested 5000000; `minAmountIn` 4950000 (1% slippage) <= `amountIn` (fixture `live-keyed-basic-flex.json`). | `flex-input` |
 | U4 | ERC-4337 / Tron gas-free deposits | 1Click detects the deposit without a submit; `reportDepositTransaction` with the on-chain hash is accepted. The 4337 receipt shape (`receipt.transactionHash`) is also unverified. | `gasless-4337`, `tron-gasfree` |
 | U5 | Max send on a real wallet | The fee estimate of a full-balance send (half-balance fallback) leaves only dust after the 1.5x reserve; one requote on drift. | `btc-max-send` |
 | U6 | Refund transaction in the status | The status has no refund tx field; the module labels by chain side. Where 1Click lists the refund tx is unknown. | `short-deposit` |

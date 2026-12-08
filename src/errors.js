@@ -196,7 +196,10 @@ export class QuoteAlreadyUsedError extends ProviderError {
 export const ConfidentialSwapErrorReason = {
   /** 1Click only quotes confidential swaps for authenticated partners (HTTP 401 without a key). */
   AUTHENTICATION_REQUIRED: 'CONFIDENTIAL_AUTHENTICATION_REQUIRED',
-  /** 1Click rejected a confidential FLEX_INPUT swap. */
+  /**
+   * 1Click rejected a confidential FLEX_INPUT swap. Defensive fallback only: 1Click accepted
+   * FLEX_INPUT + confidential 'basic' in keyed quotes on 2026-12-08.
+   */
   FLEX_INPUT_UNSUPPORTED: 'CONFIDENTIAL_FLEX_INPUT_UNSUPPORTED'
 }
 

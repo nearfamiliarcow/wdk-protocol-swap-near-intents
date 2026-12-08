@@ -1854,8 +1854,10 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
   /**
    * Maps a 1Click rejection of a confidential quote to a {@link ConfidentialSwapError} (D8):
    * HTTP 401/403 (or an authentication message) about confidential quotes means a partner key
-   * is needed; any other confidentiality rejection of a FLEX_INPUT quote means 1Click does not
-   * accept that combination. The request is never retried as public.
+   * is needed. 1Click accepted FLEX_INPUT + confidential 'basic' in keyed dry quotes on
+   * 2026-12-08, so FLEX_INPUT stays confidential by default on authenticated paths; the
+   * FLEX_INPUT branch below is only a defensive fallback in case 1Click later rejects that
+   * combination (a 4xx naming confidentiality or flex). The request is never retried as public.
    *
    * @private
    * @param {unknown} error - The error of the API or the quote provider.

@@ -266,7 +266,7 @@ Also exported: the error classes below, `verifyQuoteSignature(response, publicKe
 
 - Exact-in: set `fromTokenAmount`. 1Click quotes the output.
 - Exact-out: set `toTokenAmount`. 1Click quotes the input. The module sends exactly the quoted input.
-- FLEX_INPUT: set `swapType: 'FLEX_INPUT'` with `fromTokenAmount`. Slippage applies to both sides. 1Click swaps any total deposit from `minAmountIn` up and refunds a smaller one after the deadline. The module still sends the full amount.
+- FLEX_INPUT: set `swapType: 'FLEX_INPUT'` with `fromTokenAmount`. Slippage applies to both sides. 1Click swaps any total deposit from `minAmountIn` up and refunds a smaller one after the deadline. The module still sends the full amount. FLEX_INPUT works with confidentiality: it is confidential (`basic`) by default on an authenticated path, like the other swap types.
 - `ANY_INPUT` is not supported.
 
 <!-- example: examples/flex-input.js -->
@@ -501,9 +501,6 @@ export function explain (error) {
 ## Known limits
 
 - Not yet checked against the live API. These run in the mainnet test before release:
-  - That a keyed `basic` quote echoes `confidentiality: 'basic'`. If 1Click echoes something else, every confidential quote fails with `QuoteVerificationError`.
-  - Whether 1Click accepts FLEX_INPUT with confidentiality `basic`. If it refuses, the module throws `ConfidentialSwapError` with reason `CONFIDENTIAL_FLEX_INPUT_UNSUPPORTED`. It detects this from the error text, which is not confirmed yet. Use `confidential: false` for FLEX_INPUT if you see an unexpected error.
-  - That FLEX_INPUT quotes return `amountIn` equal to the requested amount. The module refuses them otherwise.
   - That 1Click accepts `reportDepositTransaction` for ERC-4337 and Tron gas-free deposits.
   - How 1Click lists the refund transaction in the status. The module labels transactions by chain side only: `source` or `destination`.
 - Fee-on-transfer tokens: the 1Click token list does not mark them, so the module cannot detect them. Such a token delivers less than `amountIn`. For exact-in and exact-out that is an incomplete deposit, then a refund. Do not use them as the source token.
