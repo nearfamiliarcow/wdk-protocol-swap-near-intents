@@ -1,0 +1,7 @@
+NEAR Intents for WDK (@defuse-protocol/wdk-protocol-swidge-near-intents)
+Copyright 2026 Defuse
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It builds on the WDK base classes from @tetherto/wdk-wallet
+(Copyright Tether Operations Limited, Apache License 2.0).

@@ -8,4 +8,14 @@ Record every release. For each breaking change, add the steps callers need to mi
 
 ### Added
 
-- Initial implementation.
+- `NearIntentsSwidgeProtocol` (default export), a `SwidgeProtocol` for the NEAR Intents 1Click API: `quoteSwidge`, `swidge`, `getSwidgeStatus`, `getSupportedChains`, `getSupportedTokens`, plus `swap`/`bridge` from the base class.
+- Exact-in, exact-out and FLEX_INPUT swaps; confidential (`basic`) quotes by default, with a per-call and config override.
+- Auth modes: keyless, `apiKey` (`X-API-Key`), `baseUrl` proxy, `quoteProvider` backend, custom `fetch`. The key is held in a private field.
+- Referral tag `tether-wdk` or `<appname>-tether-wdk`, set on every quote and checked on the returned quote.
+- App fees with validation (integer bps, non-empty recipient, total at most 500 bps).
+- Live token list with a 10-minute cache; WDK chain names, EVM chain ids and 1Click chain ids accepted.
+- Source chains: EVM chains listed by 1Click, Bitcoin, Solana, TON, Tron, Aptos.
+- Status mapping, including `action-required` with shortfall and deadline for incomplete deposits and `expired` for deposits never made.
+- Itemised fees (network, protocol, affiliate) and the optional `maxNetworkFeeBps` / `maxProtocolFeeBps` caps.
+- Request timeouts, bounded GET retries with backoff, and typed errors (`OneClickApiError`, `OneClickRequestError`) with HTTP status, correlation id and a truncated body.
+- Deposit-submit failures reported on the result (`depositSubmitted`, `depositSubmitError`) without losing the transaction hash or deposit address.

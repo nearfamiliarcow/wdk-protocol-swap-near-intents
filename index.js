@@ -1,4 +1,4 @@
-// Copyright 2026 Your Name <Your E-Mail>
+// Copyright 2026 Defuse
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -35,6 +35,18 @@
 /** @typedef {import('@tetherto/wdk-wallet/protocols').SwidgeSupportedToken} SwidgeSupportedToken */
 /** @typedef {import('@tetherto/wdk-wallet/protocols').SwidgeSupportedTokensOptions} SwidgeSupportedTokensOptions */
 
-/** @typedef {import('./src/near-intents-protocol.js').NearIntentsProtocolConfig} NearIntentsProtocolConfig */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').NearIntentsSwidgeProtocolConfig} NearIntentsSwidgeProtocolConfig */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').NearIntentsSwidgeOptions} NearIntentsSwidgeOptions */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').NearIntentsSwidgeExtraOptions} NearIntentsSwidgeExtraOptions */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').NearIntentsSwidgeQuote} NearIntentsSwidgeQuote */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').NearIntentsSwidgeResult} NearIntentsSwidgeResult */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').NearIntentsSwidgeStatusResult} NearIntentsSwidgeStatusResult */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').NearIntentsActionRequired} NearIntentsActionRequired */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').NearIntentsSupportedChain} NearIntentsSupportedChain */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').NearIntentsSupportedToken} NearIntentsSupportedToken */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').QuoteProvider} QuoteProvider */
+/** @typedef {import('./src/referral.js').AppFee} AppFee */
 
-export { default } from './src/near-intents-protocol.js'
+export { default } from './src/near-intents-swidge-protocol.js'
+
+export { OneClickApiError, OneClickRequestError } from './src/errors.js'

@@ -6,24 +6,36 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
+
       - name: Set up Node 22.22.0
         uses: actions/setup-node@v4
         with:
           node-version: '22.22.0'
           cache: npm
-          registry-url: 'https://registry.npmjs.org'
 
       - name: Install dependencies
         run: npm clean-install
 
+      - name: Check a single copy of @tetherto/wdk-wallet
+        run: npm ls @tetherto/wdk-wallet
+
       - name: Lint code with standard
         run: npm run lint
 
-      - name: Run tests
+      - name: Run unit tests
         run: npm test
+
+      - name: Build types
+        run: npm run build:types
+
+      - name: Check committed types are up to date
+        run: git diff --exit-code -- types

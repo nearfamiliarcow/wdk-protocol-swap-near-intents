@@ -1,4 +1,4 @@
-export { default } from "./src/near-intents-protocol.js";
+export { default } from "./src/near-intents-swidge-protocol.js";
 export type SwapOptions = import("@tetherto/wdk-wallet/protocols").SwapOptions;
 export type SwapResult = import("@tetherto/wdk-wallet/protocols").SwapResult;
 export type BridgeOptions = import("@tetherto/wdk-wallet/protocols").BridgeOptions;
@@ -19,4 +19,15 @@ export type SwidgeStatusResult = import("@tetherto/wdk-wallet/protocols").Swidge
 export type SwidgeSupportedChain = import("@tetherto/wdk-wallet/protocols").SwidgeSupportedChain;
 export type SwidgeSupportedToken = import("@tetherto/wdk-wallet/protocols").SwidgeSupportedToken;
 export type SwidgeSupportedTokensOptions = import("@tetherto/wdk-wallet/protocols").SwidgeSupportedTokensOptions;
-export type NearIntentsProtocolConfig = import("./src/near-intents-protocol.js").NearIntentsProtocolConfig;
+export type NearIntentsSwidgeProtocolConfig = import("./src/near-intents-swidge-protocol.js").NearIntentsSwidgeProtocolConfig;
+export type NearIntentsSwidgeOptions = import("./src/near-intents-swidge-protocol.js").NearIntentsSwidgeOptions;
+export type NearIntentsSwidgeExtraOptions = import("./src/near-intents-swidge-protocol.js").NearIntentsSwidgeExtraOptions;
+export type NearIntentsSwidgeQuote = import("./src/near-intents-swidge-protocol.js").NearIntentsSwidgeQuote;
+export type NearIntentsSwidgeResult = import("./src/near-intents-swidge-protocol.js").NearIntentsSwidgeResult;
+export type NearIntentsSwidgeStatusResult = import("./src/near-intents-swidge-protocol.js").NearIntentsSwidgeStatusResult;
+export type NearIntentsActionRequired = import("./src/near-intents-swidge-protocol.js").NearIntentsActionRequired;
+export type NearIntentsSupportedChain = import("./src/near-intents-swidge-protocol.js").NearIntentsSupportedChain;
+export type NearIntentsSupportedToken = import("./src/near-intents-swidge-protocol.js").NearIntentsSupportedToken;
+export type QuoteProvider = import("./src/near-intents-swidge-protocol.js").QuoteProvider;
+export type AppFee = import("./src/referral.js").AppFee;
+export { OneClickApiError, OneClickRequestError } from "./src/errors.js";

@@ -1,0 +1,153 @@
+// Copyright 2026 Defuse
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+'use strict'
+
+import { ProviderError, ValueError } from '@tetherto/wdk-wallet/protocols'
+
+/** Maximum number of characters of a response body kept on an error. */
+export const MAX_ERROR_BODY_LENGTH = 500
+
+/**
+ * @typedef {Object} OneClickErrorDetails
+ * @property {string} method - The HTTP method of the failed request.
+ * @property {string} path - The API path of the failed request (no query string, no host).
+ * @property {number} [status] - The HTTP status code, if a response was received.
+ * @property {string} [correlationId] - The 1Click correlation id, if the response had one.
+ * @property {string} [body] - The response body, truncated to 500 characters.
+ * @property {string} [apiMessage] - The 'message' field of the 1Click error response, if any.
+ */
+
+/**
+ * Copies the request details onto an error.
+ *
+ * @param {Error} error - The error.
+ * @param {OneClickErrorDetails} details - The details.
+ */
+function assignDetails (error, details) {
+  error.method = details.method
+  error.path = details.path
+  error.status = details.status
+  error.correlationId = details.correlationId
+  error.body = details.body
+  error.apiMessage = details.apiMessage
+}
+
+/**
+ * Thrown when the 1Click API cannot be reached, times out, answers with an unexpected HTTP
+ * status, or returns a malformed body. Carries the HTTP status, the 1Click correlation id and
+ * a truncated response body. Never carries the API key.
+ */
+export class OneClickApiError extends ProviderError {
+  /**
+   * Creates a new 1Click api error.
+   *
+   * @param {string} message - The error's message.
+   * @param {OneClickErrorDetails & { reason: string, cause?: unknown }} options - The error's details.
+   */
+  constructor (message, options) {
+    super(message, { reason: options.reason, cause: options.cause })
+
+    this.name = 'OneClickApiError'
+
+    /** @type {string} */
+    this.method = undefined
+    /** @type {string} */
+    this.path = undefined
+    /** @type {number | undefined} */
+    this.status = undefined
+    /** @type {string | undefined} */
+    this.correlationId = undefined
+    /** @type {string | undefined} */
+    this.body = undefined
+    /** @type {string | undefined} */
+    this.apiMessage = undefined
+
+    assignDetails(this, options)
+  }
+}
+
+/**
+ * Thrown when the 1Click API rejects a request as invalid (HTTP 400 or 422), for example an
+ * unsupported pair, an amount that is too low or a recipient in the wrong format. Carries the
+ * HTTP status, the 1Click correlation id and a truncated response body.
+ */
+export class OneClickRequestError extends ValueError {
+  /**
+   * Creates a new 1Click request error.
+   *
+   * @param {string} message - The error's message.
+   * @param {OneClickErrorDetails & { cause?: unknown }} options - The error's details.
+   */
+  constructor (message, options) {
+    super(message, { cause: options.cause })
+
+    this.name = 'OneClickRequestError'
+
+    /** @type {string} */
+    this.method = undefined
+    /** @type {string} */
+    this.path = undefined
+    /** @type {number | undefined} */
+    this.status = undefined
+    /** @type {string | undefined} */
+    this.correlationId = undefined
+    /** @type {string | undefined} */
+    this.body = undefined
+    /** @type {string | undefined} */
+    this.apiMessage = undefined
+
+    assignDetails(this, options)
+  }
+}
+
+/**
+ * Copies the 1Click request details (status, correlation id, body) from one error onto another.
+ *
+ * @template {Error} E
+ * @param {E} target - The error to enrich.
+ * @param {unknown} source - The original error.
+ * @returns {E} The enriched error.
+ */
+export function copyApiDetails (target, source) {
+  if (source instanceof OneClickApiError || source instanceof OneClickRequestError) {
+    assignDetails(target, source)
+  }
+
+  return target
+}
+
+/**
+ * Truncates a response body for inclusion in an error.
+ *
+ * @param {string} body - The body.
+ * @returns {string} The truncated body.
+ */
+export function truncateBody (body) {
+  if (body.length <= MAX_ERROR_BODY_LENGTH) return body
+  return body.slice(0, MAX_ERROR_BODY_LENGTH) + '…[truncated]'
+}
+
+/**
+ * Tells whether an error must cross this module untouched (A9, A10): policy violations from
+ * `@tetherto/wdk-policies` and disposal errors from the wallet. Matched by name, so that a
+ * second copy of either package does not break the check.
+ *
+ * @param {unknown} error - The error.
+ * @returns {boolean} True if the error must be rethrown as-is.
+ */
+export function isPassThroughError (error) {
+  const name = /** @type {any} */ (error)?.name
+  return name === 'PolicyViolationError' || name === 'DisposalError'
+}

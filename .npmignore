@@ -3,3 +3,9 @@ coverage
 tests
 tsconfig.json
 .github
+.claude
+CLAUDE.md
+AGENTS.md
+.editorconfig
+.env
+.env.*

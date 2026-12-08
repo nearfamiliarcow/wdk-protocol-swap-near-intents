@@ -1,24 +1,36 @@
+# DO NOT RUN UNTIL APPROVED.
+#
+# Publishing is blocked until the module is approved and the defuse-protocol repo and npm
+# publish access exist (plan D6, ACT1). The publish job only runs when the repository variable
+# PUBLISH_APPROVED is set to 'true' by a defuse-protocol admin. Do not set it, and do not add
+# secrets, before that approval.
+#
+# When approved: publishing uses npm trusted publishing (OIDC, `id-token: write`) with
+# provenance, so no NPM_TOKEN secret is needed. Configure the trusted publisher for this repo
+# and workflow on npmjs.com first.
+
 name: publish
 
 on:
-  release:
-    types: [published]
+  push:
+    tags:
+      - 'v*'
 
 permissions:
   contents: read
 
 jobs:
   test:
+    if: ${{ vars.PUBLISH_APPROVED == 'true' }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
 
       - name: Set up Node 22.22.0
         uses: actions/setup-node@v4
         with:
           node-version: '22.22.0'
           cache: npm
-          registry-url: 'https://registry.npmjs.org'
 
       - name: Install dependencies
         run: npm clean-install
@@ -26,11 +38,15 @@ jobs:
       - name: Lint code with standard
         run: npm run lint
 
-      - name: Run tests
+      - name: Run unit tests
         run: npm test
+
+      - name: Check committed types are up to date
+        run: npm run build:types && git diff --exit-code -- types
 
   publish:
     needs: test
+    if: ${{ vars.PUBLISH_APPROVED == 'true' }}
     runs-on: ubuntu-latest
     environment: npm-publish
     permissions:
@@ -38,7 +54,7 @@ jobs:
       id-token: write
 
     steps:
-      - uses: actions/checkout@v3
+      - uses: actions/checkout@v4
 
       - name: Set up Node 24
         uses: actions/setup-node@v4
@@ -46,8 +62,11 @@ jobs:
           node-version: '24'
           registry-url: 'https://registry.npmjs.org'
 
+      - name: Check the tag matches package.json
+        run: test "v$(node -p "require('./package.json').version")" = "${GITHUB_REF_NAME}"
+
       - name: Install dependencies
         run: npm clean-install
 
-      - name: Publish to npm
-        run: npm publish --tag latest
+      - name: Publish to npm with provenance
+        run: npm publish --provenance --access public --tag "$(node -p "require('./package.json').version.includes('-') ? 'beta' : 'latest'")"
