@@ -1,0 +1,56 @@
+{
+  "request": {
+    "dry": true,
+    "swapType": "EXACT_INPUT",
+    "slippageTolerance": 100,
+    "originAsset": "nep245:v2_1.omni.hot.tg:137_11111111111111111111",
+    "depositType": "ORIGIN_CHAIN",
+    "destinationAsset": "nep141:arb-0xaf88d065e77c8cc2239327c5edb3a432268e5831.omft.near",
+    "amount": "487511578399987007488",
+    "refundTo": "0x4838B106FCe9647Bdf1E7877BF73cE8B0BAD5f97",
+    "refundType": "ORIGIN_CHAIN",
+    "recipient": "0x4838B106FCe9647Bdf1E7877BF73cE8B0BAD5f97",
+    "recipientType": "DESTINATION_CHAIN",
+    "deadline": "2026-12-08T21:09:30.528Z",
+    "referral": "tether-wdk"
+  },
+  "status": 201,
+  "json": {
+    "quote": {
+      "amountIn": "487511578399987007488",
+      "amountInFormatted": "487.511578399987007488",
+      "amountInUsd": "30.000000000000",
+      "minAmountIn": "487511578399987007488",
+      "amountOut": "29912077",
+      "amountOutFormatted": "29.912077",
+      "amountOutUsd": "29.903402497670",
+      "minAmountOut": "29612956",
+      "timeEstimate": 36,
+      "refundFee": "162503859500695550",
+      "withdrawFee": "5300"
+    },
+    "quoteRequest": {
+      "dry": true,
+      "depositMode": "SIMPLE",
+      "swapType": "EXACT_INPUT",
+      "slippageTolerance": 100,
+      "originAsset": "nep245:v2_1.omni.hot.tg:137_11111111111111111111",
+      "depositType": "ORIGIN_CHAIN",
+      "destinationAsset": "nep141:arb-0xaf88d065e77c8cc2239327c5edb3a432268e5831.omft.near",
+      "amount": "487511578399987007488",
+      "refundTo": "0x4838B106FCe9647Bdf1E7877BF73cE8B0BAD5f97",
+      "refundType": "ORIGIN_CHAIN",
+      "recipient": "0x4838B106FCe9647Bdf1E7877BF73cE8B0BAD5f97",
+      "recipientType": "DESTINATION_CHAIN",
+      "deadline": "2026-12-08T21:09:30.528Z",
+      "confidentiality": "public",
+      "referral": "tether-wdk",
+      "quoteWaitingTimeMs": 0,
+      "insured": false,
+      "appFees": []
+    },
+    "signature": "ed25519:568dT3YPiNbdQBjrA3RGQLV2xe5QfNP88Rx81eHUSXXUzxwbqyZkuX6UCXBZ6KHH3oyTY5GSzV5SzydL45bP2CrR",
+    "timestamp": "2026-12-08T20:39:30.642Z",
+    "correlationId": "efa5440b-37af-4fa3-9448-a6872ed18eda"
+  }
+}

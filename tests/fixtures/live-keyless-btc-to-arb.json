@@ -1,0 +1,56 @@
+{
+  "request": {
+    "dry": true,
+    "swapType": "EXACT_INPUT",
+    "slippageTolerance": 100,
+    "originAsset": "nep141:btc.omft.near",
+    "depositType": "ORIGIN_CHAIN",
+    "destinationAsset": "nep141:arb-0xaf88d065e77c8cc2239327c5edb3a432268e5831.omft.near",
+    "amount": "62950",
+    "refundTo": "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq",
+    "refundType": "ORIGIN_CHAIN",
+    "recipient": "0x4838B106FCe9647Bdf1E7877BF73cE8B0BAD5f97",
+    "recipientType": "DESTINATION_CHAIN",
+    "deadline": "2026-12-08T21:09:25.694Z",
+    "referral": "tether-wdk"
+  },
+  "status": 201,
+  "json": {
+    "quote": {
+      "amountIn": "62950",
+      "amountInFormatted": "0.0006295",
+      "amountInUsd": "30.000081500000",
+      "minAmountIn": "62950",
+      "amountOut": "29922896",
+      "amountOutFormatted": "29.922896",
+      "amountOutUsd": "29.914218360160",
+      "minAmountOut": "29623667",
+      "timeEstimate": 804,
+      "refundFee": "1900",
+      "withdrawFee": "5300"
+    },
+    "quoteRequest": {
+      "dry": true,
+      "depositMode": "SIMPLE",
+      "swapType": "EXACT_INPUT",
+      "slippageTolerance": 100,
+      "originAsset": "nep141:btc.omft.near",
+      "depositType": "ORIGIN_CHAIN",
+      "destinationAsset": "nep141:arb-0xaf88d065e77c8cc2239327c5edb3a432268e5831.omft.near",
+      "amount": "62950",
+      "refundTo": "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq",
+      "refundType": "ORIGIN_CHAIN",
+      "recipient": "0x4838B106FCe9647Bdf1E7877BF73cE8B0BAD5f97",
+      "recipientType": "DESTINATION_CHAIN",
+      "deadline": "2026-12-08T21:09:25.694Z",
+      "confidentiality": "public",
+      "referral": "tether-wdk",
+      "quoteWaitingTimeMs": 0,
+      "insured": false,
+      "appFees": []
+    },
+    "signature": "ed25519:2gu4ifBFAsywv62qg2dGdwzc2Qn2fG2mmQSxvAX2p2oEEWNVb4YpvePaVb5a3Vfd3MDr4JtDTdNmkxvjcTXu7S3g",
+    "timestamp": "2026-12-08T20:39:25.747Z",
+    "correlationId": "31964c99-1155-42f7-bc19-2123c4d1797e"
+  }
+}

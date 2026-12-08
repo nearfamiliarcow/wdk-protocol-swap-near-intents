@@ -62,6 +62,9 @@ import {
   toOneClickChainId
 } from './chains.js'
 
+/** The 1Click asset id of native Bitcoin (W2: its quotes do not verify, either side). */
+const BTC_ASSET_ID = 'nep141:btc.omft.near'
+
 /** @typedef {import('@tetherto/wdk-wallet').IWalletAccount} IWalletAccount */
 /** @typedef {import('@tetherto/wdk-wallet').IWalletAccountReadOnly} IWalletAccountReadOnly */
 
@@ -1422,9 +1425,37 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       throw this._quoteError(`the quote's referral '${response.quoteRequest.referral}' is not '${request.referral}'`, 'QUOTE_MISMATCH', response)
     }
 
-    this._verifyQuote(request, response)
+    this._verifyQuote(request, response, context)
 
     return response
+  }
+
+  /**
+   * Explains a known cause of a failed quote signature, if there is one: Bitcoin on either
+   * side (W2) or a '(DEPRECATED)' 1Click asset (phase 9 sweep, 2026-12-08).
+   *
+   * @private
+   * @param {any} request - The quote request.
+   * @param {Partial<QuoteContext>} [context] - The quote context.
+   * @returns {string} The hint, starting with a space, or ''.
+   */
+  _signatureFailureHint (request, context) {
+    const assets = [request?.originAsset, request?.destinationAsset]
+    const snapshot = context?.snapshot
+
+    if (assets.includes(BTC_ASSET_ID) || assets.some(id => snapshot?.byAssetId.get(id)?.blockchain === 'btc')) {
+      return ' Known 1Click issue: quotes with Bitcoin as the source or the destination currently fail signature verification, so Bitcoin is blocked until 1Click fixes it.'
+    }
+
+    for (const id of assets) {
+      const token = snapshot?.byAssetId.get(id)
+      if (!snapshot || !token || !token.symbol.toUpperCase().includes('DEPRECATED')) continue
+      const replacement = isNativeToken(token) ? snapshot.getNative(token.blockchain) : snapshot.findEquivalent(token, token.blockchain)
+      const suggestion = replacement && replacement.assetId !== id ? ` Use the current asset '${replacement.assetId}' instead.` : ''
+      return ` The asset '${id}' is marked deprecated by 1Click, and quotes for deprecated assets fail signature verification.${suggestion}`
+    }
+
+    return ''
   }
 
   /**
@@ -1448,19 +1479,21 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @private
    * @param {any} request - The quote request.
    * @param {any} response - The quote response.
+   * @param {Partial<QuoteContext>} [context] - The quote context (for a hint on signature failures).
    * @throws {QuoteVerificationError} If the signature is invalid or anything does not match.
    */
-  _verifyQuote (request, response) {
+  _verifyQuote (request, response, context) {
     const { INVALID_SIGNATURE, QUOTE_MISMATCH } = QuoteVerificationErrorReason
 
     if (!verifyQuoteSignature(response, this._quoteSigningPublicKey)) {
-      // W2: live Bitcoin-origin quotes currently fail here (cause on 1Click's side, unknown).
-      // Fail closed: an unverified quote is never used.
+      // W2: live quotes with Bitcoin on either side, and quotes for '(DEPRECATED)' assets,
+      // currently fail here (cause on 1Click's side). Fail closed: an unverified quote is never used.
       const correlationId = typeof response?.correlationId === 'string' ? response.correlationId : undefined
       const problem = typeof response.signature === 'string'
         ? 'its 1Click signature did not verify'
         : 'it is not signed'
-      throw new QuoteVerificationError(`The 1Click quote was refused because ${problem}. No funds were sent.${correlationId ? ` (correlationId: ${correlationId})` : ''}`, {
+      const hint = typeof response.signature === 'string' ? this._signatureFailureHint(request, context) : ''
+      throw new QuoteVerificationError(`The 1Click quote was refused because ${problem}. No funds were sent.${hint}${correlationId ? ` (correlationId: ${correlationId})` : ''}`, {
         reason: INVALID_SIGNATURE, correlationId
       })
     }

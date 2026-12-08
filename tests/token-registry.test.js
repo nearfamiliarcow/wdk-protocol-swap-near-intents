@@ -59,6 +59,34 @@ describe('TokenSnapshot', () => {
     expect(snapshot.resolve('ton', 'native').assetId).toBe('nep245:v2_1.omni.hot.tg:1117_')
   })
 
+  // Phase 9 sweep (2026-12-08): the '(DEPRECATED)' HOT-bridge natives fail 1Click's quote
+  // signature; their current nep141 replacements verify.
+  test.each([
+    ['bsc', 'nep141:bnb.omdep.near', 'nep245:v2_1.omni.hot.tg:56_11111111111111111111'],
+    ['pol', 'nep141:pol.omdep.near', 'nep245:v2_1.omni.hot.tg:137_11111111111111111111'],
+    ['avax', 'nep141:avax.omdep.near', 'nep245:v2_1.omni.hot.tg:43114_11111111111111111111'],
+    ['plasma', 'nep141:plasma.omft.near', 'nep245:v2_1.omni.hot.tg:9745_11111111111111111111']
+  ])("'native' on %s resolves to the current %s, never the deprecated %s", (chain, current, deprecated) => {
+    expect(snapshot.byAssetId.get(deprecated).symbol).toMatch(/DEPRECATED/)
+    expect(snapshot.resolve(chain, 'native').assetId).toBe(current)
+  })
+
+  test('never selects a (DEPRECATED) asset when a current one exists (whole live token list)', () => {
+    for (const chain of snapshot.chains) {
+      const natives = snapshot.tokens.filter(t => t.blockchain === chain && !t.contractAddress)
+      if (natives.some(t => !t.symbol.includes('DEPRECATED'))) {
+        expect(snapshot.resolve(chain, 'native').symbol).not.toMatch(/DEPRECATED/)
+      }
+    }
+    for (const token of snapshot.tokens.filter(t => t.contractAddress)) {
+      const sameContract = snapshot.tokens.filter(t => t.blockchain === token.blockchain && t.contractAddress &&
+        normalizeAddress(t.contractAddress) === normalizeAddress(token.contractAddress))
+      if (sameContract.some(t => !t.symbol.includes('DEPRECATED'))) {
+        expect(snapshot.resolve(token.blockchain, token.contractAddress).symbol).not.toMatch(/DEPRECATED/)
+      }
+    }
+  })
+
   test('throws InvalidTokenError for unknown tokens and chains without a native token', () => {
     expect(() => snapshot.resolve('base', '0x0000000000000000000000000000000000000001')).toThrow(InvalidTokenError)
     expect(() => snapshot.resolve('hypercore', 'native')).toThrow(InvalidTokenError)

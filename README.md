@@ -244,7 +244,9 @@ Quotes and results have `appFeesEchoed`: the app fees as 1Click repeated them in
 
 - Destinations: every chain in the live 1Click token list.
 - Sources: the chains Tether ships a WDK wallet for and 1Click lists: EVM chains (Ethereum, Base, Arbitrum, Optimism, Polygon, BNB Chain, Avalanche and others the module knows), Bitcoin, Solana, TON, Tron and Aptos.
-- Bitcoin as a source is listed but blocked for now: the signatures of 1Click's Bitcoin-origin quotes do not verify (seen on every BTC quote, keyless and keyed, on 2026-12-08). The module refuses those quotes with `QuoteVerificationError` (`INVALID_SIGNATURE`) and sends nothing. Bitcoin as a destination works. Solana, TON and EVM origin quotes verify.
+- Bitcoin is listed but blocked as a source and as a destination until 1Click fixes its Bitcoin quote signatures. Every 1Click quote with BTC on either side fails signature verification (seen on 2026-12-08, keyless and keyed: BTC to Arbitrum USDC, Solana and ETH, and Solana and Base USDC to BTC). The module refuses those quotes with `QuoteVerificationError` (`INVALID_SIGNATURE`) before sending anything, so no funds move. The error message names the Bitcoin issue.
+- Verified on the same day: EVM natives (Base, Ethereum, Arbitrum, Optimism, Scroll, Robinhood, Gnosis, Berachain, Monad, X Layer, ADI), Solana, TON, Aptos and EVM USDC routes.
+- `'native'` always resolves to the current 1Click asset. The legacy `(DEPRECATED)` HOT-bridge natives (for example `nep245:v2_1.omni.hot.tg:56_...` on BNB Chain, also Polygon, Avalanche and Plasma) fail signature verification; their replacements (`nep141:bnb.omdep.near`, `pol.omdep.near`, `avax.omdep.near`) verify. If you pass a deprecated asset id yourself, the quote is refused and the error names the current asset id to use.
 - `getSupportedChains()` reads the live list. Each chain has `sourceSupported`. An EVM chain the module does not know yet is a destination only.
 - Not supported as source: Spark (not in the 1Click list), XRP and Stellar (no WDK wallet). XRP and Stellar work as destinations with plain addresses.
 - The source chain comes from the account: the wallet class for Bitcoin, Solana, TON, Tron and Aptos, the provider's chain id for EVM. Set `fromChain` if it cannot be detected.
@@ -461,7 +463,7 @@ There is no fee cap by default. `maxNetworkFeeBps` and `maxProtocolFeeBps` (conf
 | `ReadOnlyAccountRequiredError` | Quote without account and without `refundAddress` | Pass `refundAddress` |
 | `SwidgeError` | `INSUFFICIENT_BALANCE`, `INSUFFICIENT_TOKEN_BALANCE`, `COULD_NOT_MET_THRESHOLD` | Lower the amount or `minAmountOut` |
 | `MaximumFeeExceededError` | Fee above a cap | Retry later or raise the cap |
-| `QuoteVerificationError` | Bad signature (today: every Bitcoin-origin quote), mismatch, bad deposit address | Do not retry blindly. Report the `correlationId`. |
+| `QuoteVerificationError` | Bad signature (today: every quote with Bitcoin on either side, and `(DEPRECATED)` assets), mismatch, bad deposit address | Do not retry blindly. Report the `correlationId`. |
 | `QuoteExpiredError` | `QUOTE_EXPIRED` or `QUOTE_STALE` | Get a new quote |
 | `QuoteAlreadyUsedError` | Second send to one deposit address | Get a new quote |
 | `ConfidentialSwapError` | 1Click refused a confidential quote | Add a key, or ask the user and use `confidential: false` |
@@ -519,7 +521,7 @@ export function explain (error) {
 
 ## Known limits
 
-- Bitcoin as a source: blocked while 1Click's Bitcoin-origin quote signatures do not verify (see "Chains").
+- Bitcoin as a source or a destination: blocked while 1Click's Bitcoin quote signatures do not verify (see "Chains"). No funds move.
 - Untested against live 1Click:
   - That 1Click accepts `reportDepositTransaction` for ERC-4337 and Tron gas-free deposits.
   - How 1Click lists the refund transaction in the status. The module labels transactions by chain side only: `source` or `destination`.

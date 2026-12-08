@@ -16,7 +16,9 @@ import { describe, expect, test } from '@jest/globals'
 
 import NearIntentsSwidgeProtocol, { QuoteVerificationError, verifyQuoteSignature } from '../index.js'
 
-import { SECRET_KEY, createAccount, loadFixture } from './helpers.js'
+import { TokenSnapshot } from '../src/token-registry.js'
+
+import { SECRET_KEY, TOKENS, createAccount, loadFixture } from './helpers.js'
 
 // Dry quotes captured from the live 1Click API on 2026-12-08 (keyless unless the name says
 // keyed; no key in the files, no funds). Each file holds the sent `request`, the HTTP `status`
@@ -155,5 +157,69 @@ describe('W2: origin chains (live, 2026-12-08)', () => {
     expect(error.reason).toBe('INVALID_SIGNATURE')
     expect(error.message).toMatch(/^The 1Click quote was refused because its 1Click signature did not verify\. No funds were sent\./)
     expect(error.correlationId).toBe(json.correlationId)
+  })
+})
+
+describe('Phase 9 sweep: Bitcoin either side, deprecated assets (live, 2026-12-08)', () => {
+  const BITCOIN_HINT = /Known 1Click issue: quotes with Bitcoin as the source or the destination currently fail signature verification/
+  const withSnapshot = () => ({ snapshot: new TokenSnapshot(TOKENS, 0) })
+
+  // Known 1Click issue (W2, widened): Bitcoin as the DESTINATION fails too, not only as the
+  // source. The module refuses before anything is sent.
+  test.each([
+    ['live-keyless-dest-btc.json', 'destinationAsset'],
+    ['live-keyless-btc-to-arb.json', 'originAsset']
+  ])('%s (BTC as %s) does not verify, is refused and names the Bitcoin issue', async (name, side) => {
+    const { status, json } = loadFixture(name)
+    expect(status).toBe(201)
+    expect(json.quoteRequest[side]).toBe('nep141:btc.omft.near')
+    expect(verifyQuoteSignature(json)).toBe(false)
+
+    for (const context of [{}, withSnapshot()]) {
+      const { request } = loadFixture(name)
+      const protocol = keylessProtocol()
+      protocol._client.getQuote = async () => clone(json)
+      const error = await protocol._requestQuote({ confidentiality: 'public', ...request }, /** @type {any} */ (context)).catch(e => e)
+      expect(error).toBeInstanceOf(QuoteVerificationError)
+      expect(error.reason).toBe('INVALID_SIGNATURE')
+      expect(error.message).toMatch(/^The 1Click quote was refused because its 1Click signature did not verify\. No funds were sent\./)
+      expect(error.message).toMatch(BITCOIN_HINT)
+      expect(error.correlationId).toBe(json.correlationId)
+    }
+  })
+
+  test.each([
+    ['live-keyless-bsc-deprecated.json', 'nep141:bnb.omdep.near'],
+    ['live-keyless-pol-deprecated.json', 'nep141:pol.omdep.near']
+  ])('%s (raw deprecated asset id) is refused with a hint naming %s', async (name, current) => {
+    const { request, json } = loadFixture(name)
+    expect(verifyQuoteSignature(json)).toBe(false)
+
+    const protocol = keylessProtocol()
+    protocol._client.getQuote = async () => clone(json)
+    const error = await protocol._requestQuote({ confidentiality: 'public', ...request }, /** @type {any} */ (withSnapshot())).catch(e => e)
+    expect(error).toBeInstanceOf(QuoteVerificationError)
+    expect(error.reason).toBe('INVALID_SIGNATURE')
+    expect(error.message).toContain(`The asset '${request.originAsset}' is marked deprecated by 1Click`)
+    expect(error.message).toContain(`Use the current asset '${current}' instead.`)
+    expect(error.message).not.toMatch(BITCOIN_HINT)
+  })
+
+  test('a current (non-deprecated) nep245 native verifies: the failure is not about nep245', async () => {
+    const { json } = loadFixture('live-keyless-op-nep245.json')
+    expect(json.quoteRequest.originAsset).toMatch(/^nep245:/)
+    expect(verifyQuoteSignature(json)).toBe(true)
+    await expect(requestFixture(keylessProtocol(), 'live-keyless-op-nep245.json')).resolves.toBeDefined()
+  })
+
+  test('a bad signature on an unaffected route gets no hint', async () => {
+    const { request, json } = loadFixture('live-keyless-sol.json')
+    const tampered = clone(json)
+    tampered.quote.amountOut = String(BigInt(tampered.quote.amountOut) + 1n)
+    const protocol = keylessProtocol()
+    protocol._client.getQuote = async () => tampered
+    const error = await protocol._requestQuote({ confidentiality: 'public', ...request }, /** @type {any} */ (withSnapshot())).catch(e => e)
+    expect(error.reason).toBe('INVALID_SIGNATURE')
+    expect(error.message).not.toMatch(/Known 1Click issue|deprecated/)
   })
 })

@@ -322,6 +322,16 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
      */
     private _requestQuote;
     /**
+     * Explains a known cause of a failed quote signature, if there is one: Bitcoin on either
+     * side (W2) or a '(DEPRECATED)' 1Click asset (phase 9 sweep, 2026-12-08).
+     *
+     * @private
+     * @param {any} request - The quote request.
+     * @param {Partial<QuoteContext>} [context] - The quote context.
+     * @returns {string} The hint, starting with a space, or ''.
+     */
+    private _signatureFailureHint;
+    /**
      * Builds a verification error about a quote response.
      *
      * @private
@@ -338,6 +348,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
      * @private
      * @param {any} request - The quote request.
      * @param {any} response - The quote response.
+     * @param {Partial<QuoteContext>} [context] - The quote context (for a hint on signature failures).
      * @throws {QuoteVerificationError} If the signature is invalid or anything does not match.
      */
     private _verifyQuote;

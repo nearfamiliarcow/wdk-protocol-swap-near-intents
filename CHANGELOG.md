@@ -14,14 +14,15 @@ Record every release. For each breaking change, add the steps callers need to mi
 
 ### Changed
 
-- `QuoteVerificationError` `INVALID_SIGNATURE` message: "The 1Click quote was refused because its 1Click signature did not verify. No funds were sent."
+- `QuoteVerificationError` `INVALID_SIGNATURE` message: "The 1Click quote was refused because its 1Click signature did not verify. No funds were sent.", followed by a hint when the cause is known (Bitcoin on either side, or a deprecated asset with its current replacement).
 - Clear `OneClickRequestError` messages for `Incorrect depositMode` (memo deposit chains are not supported as a source) and for a bare `Failed to get quote` (the amount may be below the route minimum, or the pair unsupported). 1Click's text is kept in the message and in `apiMessage`.
 - The keyless affiliate fee description no longer says the recipient receives the full fee; the keyless payout split is not confirmed yet.
-- README: fees rewritten from published and live numbers; Bitcoin as a source documented as blocked; exports, error reasons, `getMaxSwidgeAmount` and `waitForCompletion` options, gasless max-send reserve and status documented.
+- README: fees rewritten from published and live numbers; Bitcoin documented as blocked (source and destination); exports, error reasons, `getMaxSwidgeAmount` and `waitForCompletion` options, gasless max-send reserve and status documented.
 
 ### Known issues
 
-- Bitcoin as a source is blocked: 1Click's Bitcoin-origin quotes (keyless and keyed) fail signature verification, so the module refuses them and sends nothing. Bitcoin as a destination works. Reported as an open item for 1Click.
+- Bitcoin is blocked as a source and as a destination: every 1Click quote with BTC on either side (keyless and keyed) fails signature verification, so the module refuses it before sending anything. Reported as an open item for 1Click.
+- Quotes for 1Click's legacy `(DEPRECATED)` HOT-bridge natives (BNB Chain, Polygon, Avalanche, Plasma) fail signature verification. `'native'` never selects them; a caller passing such an asset id directly gets `INVALID_SIGNATURE` with the current asset id in the message.
 
 ### Verified
 
