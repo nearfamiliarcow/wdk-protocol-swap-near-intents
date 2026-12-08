@@ -14,7 +14,7 @@
 
 import NearIntentsSwidgeProtocol from '@defuse-protocol/wdk-protocol-swidge-near-intents'
 
-// No key. 1Click adds 0.25% to its fee. Swaps are public.
+// No key. 1Click charges its keyless fee. Swaps are public.
 export function keyless (account) {
   return new NearIntentsSwidgeProtocol(account)
 }

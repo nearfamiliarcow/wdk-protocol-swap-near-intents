@@ -11,6 +11,7 @@ import NearIntentsSwidgeProtocol, {
 
 import {
   ARB_USDC,
+  AUTH_PROXY,
   BASE_ETH_ASSET,
   BASE_USDC,
   EVM_ADDRESS,
@@ -42,7 +43,7 @@ const BALANCE = 10n ** 18n
 
 function setup ({ account = createAccount(), api = {}, config = {} } = {}) {
   const fetch = createFakeApi(api)
-  const protocol = new NearIntentsSwidgeProtocol(account, { fetch, retryDelayMs: 1, quoteSigningPublicKey: TEST_SIGNING_PUBLIC_KEY, ...config })
+  const protocol = new NearIntentsSwidgeProtocol(account, { fetch, baseUrl: AUTH_PROXY, retryDelayMs: 1, quoteSigningPublicKey: TEST_SIGNING_PUBLIC_KEY, ...config })
   return { protocol, fetch, account }
 }
 
@@ -681,6 +682,30 @@ describe('waitForCompletion (S9)', () => {
 
     const fatal = setup({ api: { status: () => httpError(401, { message: 'bad key' }) }, config: { retries: 0 } })
     await expect(fatal.protocol.waitForCompletion(DEPOSIT_ADDRESS, { intervalMs: 1 })).rejects.toMatchObject({ reason: 'UNAUTHORIZED' })
+  })
+
+  test('network errors are polled through until a status arrives, or until timeoutMs', async () => {
+    const api = createFakeApi({ status: sequence('SUCCESS') })
+    let failures = 0
+    const flaky = async (url, init) => {
+      if (String(url).includes('/v0/status') && failures++ < 2) throw new TypeError('fetch failed')
+      return api(url, init)
+    }
+    const recovering = setup({ config: { fetch: flaky, retries: 0 } })
+    await expect(recovering.protocol.waitForCompletion(DEPOSIT_ADDRESS, { intervalMs: 1 })).resolves.toMatchObject({ status: 'completed' })
+    expect(failures).toBe(3)
+
+    const down = setup({ config: { fetch: async () => { throw new TypeError('fetch failed') }, retries: 0 } })
+    const error = await down.protocol.waitForCompletion(DEPOSIT_ADDRESS, { intervalMs: 5, timeoutMs: 20 }).catch(e => e)
+    expect(error).toBeInstanceOf(TimeoutError)
+  })
+
+  test('statusOptions are passed to every getSwidgeStatus call', async () => {
+    const { protocol } = setup({ api: { status: sequence('PROCESSING', 'SUCCESS') } })
+    const spy = jest.spyOn(protocol, 'getSwidgeStatus')
+    const statusOptions = { fromChain: 'base', toChain: 'arbitrum' }
+    await protocol.waitForCompletion(DEPOSIT_ADDRESS, { intervalMs: 1, statusOptions })
+    expect(spy.mock.calls).toEqual([[DEPOSIT_ADDRESS, statusOptions], [DEPOSIT_ADDRESS, statusOptions]])
   })
 
   test('throws TimeoutError after timeoutMs', async () => {

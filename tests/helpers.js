@@ -39,6 +39,9 @@ export const SOL_ADDRESS = '7EcDhSYGxXyscszYEp35KHN8vvw3svAuLKTzXwCFLtV'
 
 export const SECRET_KEY = 'sk-test-0123456789-very-secret'
 
+/** A proxy base url: the tests' stand-in for an authenticated path (D8a). */
+export const AUTH_PROXY = 'https://proxy.example.com'
+
 export function loadFixture (name) {
   return JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8'))
 }

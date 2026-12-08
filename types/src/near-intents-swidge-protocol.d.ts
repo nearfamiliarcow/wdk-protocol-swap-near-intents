@@ -72,8 +72,9 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     protected _referral: string;
     /**
      * True if the integrator configured an authenticated path to 1Click (an API key, a proxy
-     * base url, a quote provider or a custom fetch). Sets the confidentiality default (D8) and
-     * the app fee limit (K6).
+     * base url or a quote provider). A custom fetch alone is not one (D8a): it may only log or
+     * wrap requests. Sets the confidentiality default (D8), the app fee limit (K6) and the app
+     * fee echo rule (W1).
      *
      * @private
      * @type {boolean}
@@ -178,9 +179,9 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     reportDepositTransaction(id: string, txHash: string): Promise<void>;
     /**
      * Polls the status of a swidge until it is final ('completed', 'refunded', 'failed',
-     * 'expired', 'cancelled') or, by default, 'action-required' (S9). A 404 counts as pending
-     * during 'notFoundGraceMs' (1Click may not have seen the deposit yet); transient API failures
-     * are polled through.
+     * 'expired') or, by default, 'action-required' (S9). A 404 counts as pending during
+     * 'notFoundGraceMs' (1Click may not have seen the deposit yet). Transient API failures
+     * (network errors, timeouts, HTTP 429 and 5xx) are polled through until 'timeoutMs'.
      *
      * @param {string} id - The swidge id returned by swidge.
      * @param {WaitForCompletionOptions} [options] - The polling options.
@@ -340,6 +341,26 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
      * @throws {QuoteVerificationError} If the signature is invalid or anything does not match.
      */
     private _verifyQuote;
+    /**
+     * Checks the app fees 1Click echoed against the requested ones (S1, W1). The recipients must
+     * match exactly and in the same order. Each echoed fee must equal the requested fee or, in
+     * keyless mode only, half of it (rounded down or up): live keyless quotes echo 'fee: 50' as 25
+     * and 25 as 13, while the output impact stays about the requested fee.
+     *
+     * @private
+     * @param {AppFee[] | undefined} requested - The requested app fees.
+     * @param {unknown} echoed - The app fees in the quote's echoed request.
+     * @returns {boolean} True if the echo is acceptable.
+     */
+    private _appFeesEchoMatches;
+    /**
+     * Returns the app fees 1Click echoed in a quote, as plain { recipient, fee } objects.
+     *
+     * @private
+     * @param {any} response - The verified quote response.
+     * @returns {AppFee[]} The echoed app fees (empty if none).
+     */
+    private _echoedAppFees;
     /**
      * Resolves the amount options: with 'useMaxAmount', replaces it by 'fromTokenAmount' set to
      * the max. amount (M3).
@@ -608,7 +629,7 @@ export type NearIntentsSwidgeProtocolConfig = {
      */
     appName?: string;
     /**
-     * - App fees (integer bps). 1Click caps the total fee at 500 bps: keyless, 1Click adds 25 bps on top, so app fees may total at most 475 bps; with an authenticated path, at most 500 bps (1Click's share is split from the app fee).
+     * - App fees (integer bps). Total at most 475 bps keyless (a custom 'fetch' alone is keyless) and 500 bps with an authenticated path ('apiKey', 'baseUrl', 'quoteProvider'). Keyless, 1Click echoes half of each fee in the quote; see 'appFeesEchoed'.
      */
     appFees?: AppFee[];
     /**
@@ -628,7 +649,7 @@ export type NearIntentsSwidgeProtocolConfig = {
      */
     quoteWaitingTimeMs?: number;
     /**
-     * - Request confidential ('basic') handling of swaps. Default: true when an authenticated path is configured ('apiKey', 'baseUrl', 'quoteProvider' or 'fetch'), false in pure keyless mode (1Click requires authentication for confidential quotes). Confidentiality covers the swap settlement, not the origin deposit or the destination payout, which stay public.
+     * - Request confidential ('basic') handling of swaps. Default: true when an authenticated path is configured ('apiKey', 'baseUrl' or 'quoteProvider'; a custom 'fetch' alone does not count), false in keyless mode (1Click requires authentication for confidential quotes). Confidentiality covers the swap settlement, not the origin deposit or the destination payout, which stay public.
      */
     confidential?: boolean;
     /**
@@ -730,7 +751,7 @@ export type WaitForCompletionOptions = {
      */
     onStatus?: (status: NearIntentsSwidgeStatusResult) => void;
     /**
-     * - Chain hints passed to getSwidgeStatus.
+     * - Source and destination chain hints passed to every getSwidgeStatus call, used to label the status transactions.
      */
     statusOptions?: SwidgeStatusOptions;
 };
@@ -756,6 +777,10 @@ export type NearIntentsSwidgeQuoteExtras = {
      * - How the account pays the deposit's network fee.
      */
     networkFeeMode: NetworkFeeMode;
+    /**
+     * - The app fees as 1Click echoed them in the quote (empty if none). Keyless, 1Click echoes half of each requested fee (e.g. 50 as 25); the output impact stays about the requested fee.
+     */
+    appFeesEchoed: AppFee[];
     /**
      * - The 1Click correlation id, for support requests.
      */
@@ -797,6 +822,10 @@ export type NearIntentsSwidgeResultExtras = {
      * - How the account paid the deposit's network fee.
      */
     networkFeeMode: NetworkFeeMode;
+    /**
+     * - The app fees as 1Click echoed them in the quote (empty if none); see NearIntentsSwidgeQuote.
+     */
+    appFeesEchoed: AppFee[];
     /**
      * - What 'hash' identifies: an on-chain transaction, an ERC-4337 UserOperation, or a Tron gas-free relay transfer. Only on-chain hashes are reported to 1Click and listed in 'transactions'.
      */

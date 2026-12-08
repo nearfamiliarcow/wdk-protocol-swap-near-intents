@@ -1,6 +1,6 @@
 # NEAR Intents for WDK
 
-A [WDK](https://docs.wallet.tether.io) swidge module for NEAR Intents. It swaps and bridges between the assets of the NEAR Intents 1Click API, across chains, from a WDK wallet account.
+A [WDK](https://docs.wallet.tether.io) swidge module for NEAR Intents. It swaps and bridges tokens across chains through the NEAR Intents 1Click API, from a WDK wallet account.
 
 How a swap works: the module asks 1Click for a quote. 1Click returns a signed quote with a one-time deposit address. The module checks the quote on the device, sends the quoted amount from your account to the deposit address, and reports the deposit to 1Click. Solvers deliver the output to the recipient. You follow the swap with its status.
 
@@ -77,17 +77,17 @@ Every option is optional.
 |---|---|---|
 | `apiKey` | none | Partner API key, sent as `X-API-Key`. See "Get a partner API key". |
 | `baseUrl` | `https://1click.chaindefuser.com` | 1Click API url, for example your proxy. |
-| `fetch` | global `fetch` | Custom fetch for every 1Click request. |
+| `fetch` | global `fetch` | Custom fetch for every 1Click request. On its own it does not count as authenticated (see "Confidentiality"). |
 | `quoteProvider` | none | `async (request) => response`. Your backend fetches quotes. Status, tokens and deposit reports still go to `baseUrl`. |
 | `appName` | none | Sets the referral to `<appname>-tether-wdk`. |
-| `appFees` | none | `[{ recipient, fee }]`, fee in bps of the input. Total at most 475 bps keyless, 500 bps with a key (see Fees and caps). |
+| `appFees` | none | `[{ recipient, fee }]`, fee in bps of the input. See "Fees and caps" for the limits. |
 | `confidential` | see "Confidentiality" | `true` for confidential (`basic`) swaps, `false` for public. |
 | `swapType` | `'EXACT_INPUT'` | `'FLEX_INPUT'` makes every exact-in swap flexible. |
 | `fromChain` | from the account | Source chain: WDK name (`'arbitrum'`), 1Click id (`'arb'`) or EVM chain id (`42161`). |
 | `defaultSlippage` | `0.01` | Slippage as a decimal (0.01 = 1%). |
-| `deadlineMs` | 30 min, 2 h for BTC | How long the deposit address accepts deposits. |
+| `deadlineMs` | 30 min, 2 h for Bitcoin | How long the deposit address accepts deposits. |
 | `quoteWaitingTimeMs` | API default | How long 1Click waits for solver quotes. |
-| `maxQuoteAgeMs` | `120000` | Max. age of a quote when its deposit is sent. |
+| `maxQuoteAgeMs` | `120000` | Maximum age of a quote when its deposit is sent. |
 | `maxAmountFeeMultiplier` | `1.5` | Gas reserve of max sends, as a multiple of the fee estimate (1 to 100). |
 | `maxNetworkFeeBps`, `maxProtocolFeeBps` | no cap | Fee caps in bps of the input. Can also be passed per `swidge` call. |
 | `quoteSigningPublicKey` | 1Click SDK key | Key that signs 1Click quotes. Set it if 1Click rotates the key. |
@@ -112,7 +112,7 @@ App fees are not set in the portal. Pass them per request with `appFees`. Keep t
 
 | Your app | Mode | Where the key lives |
 |---|---|---|
-| Prototype, or no key yet | keyless | nowhere. 1Click adds 0.25%. Swaps are public. |
+| Prototype, or no key yet | keyless | nowhere. 1Click charges its keyless fee (see "Fees and caps"). Swaps are public. |
 | You accept that the key can be extracted | `apiKey` | in the app |
 | Mobile or web app with a server | `baseUrl` proxy | on your proxy |
 | Server that should control quotes | `quoteProvider` | on your backend. The device still verifies and sends. |
@@ -122,7 +122,7 @@ App fees are not set in the portal. Pass them per request with `appFees`. Keep t
 ```js
 import NearIntentsSwidgeProtocol from '@defuse-protocol/wdk-protocol-swidge-near-intents'
 
-// No key. 1Click adds 0.25% to its fee. Swaps are public.
+// No key. 1Click charges its keyless fee. Swaps are public.
 export function keyless (account) {
   return new NearIntentsSwidgeProtocol(account)
 }
@@ -183,8 +183,9 @@ The key is kept in a private field. It is not in the protocol's config, in error
 
 1Click can handle a swap as `basic` (confidential) or `public`.
 
-- Default: `basic` when any authenticated path is configured: `apiKey`, `baseUrl`, `quoteProvider` or `fetch`. `public` in pure keyless mode, because 1Click answers keyless confidential quotes with HTTP 401.
-- A custom `fetch` or `baseUrl` counts as authenticated even if it adds no key. Such a setup gets the 401. Add a key, or set `confidential: false`.
+- Default: `basic` when an authenticated path is configured: `apiKey`, `baseUrl` or `quoteProvider`. `public` in keyless mode, because 1Click answers keyless confidential quotes with HTTP 401.
+- A custom `fetch` alone is keyless: it may only log or wrap requests. The default stays `public` and the keyless app fee limit applies. If your `fetch` adds the key, set `confidential: true`, or better pass the key as `apiKey`.
+- A `baseUrl` counts as authenticated even if your proxy adds no key. Such a setup gets the 401. Add a key, or set `confidential: false`.
 - Override with `confidential` in the config or per call. The per-call value wins.
 - If 1Click refuses a confidential quote, the module throws `ConfidentialSwapError`. It never retries as public on its own. Nothing is sent.
 - Quotes and results have `confidential` (boolean) and `confidentiality` (`'basic'` or `'public'`).
@@ -233,7 +234,9 @@ export function withAppFee (account) {
 }
 ```
 
-App fees must be whole bps with a non-empty recipient. 1Click caps the total fee, your app fees plus its own share, at 500 bps. Without an API key 1Click adds 25 bps on top, so in pure keyless mode your app fees may total at most 475 bps. With an API key, a proxy `baseUrl`, a `quoteProvider` or a custom `fetch`, the module allows up to 500 bps and 1Click enforces its exact limit. A 1Click rejection of the fees throws `OneClickRequestError` (a `ValueError`) that names the total and the rule. See [Fees and caps](#fees-and-caps).
+App fees must be whole bps with a non-empty recipient. The limits and how 1Click charges them are in [Fees and caps](#fees-and-caps). A 1Click rejection of the fees throws `OneClickRequestError` (a `ValueError`) that names the total and the rule.
+
+Quotes and results have `appFeesEchoed`: the app fees as 1Click repeated them in the quote. With a key they equal `appFees`. Keyless, 1Click echoes half of each fee (rounded either way, `fee: 50` as 25, 25 as 13). The module accepts exactly that and refuses any other echo with `QuoteVerificationError` (`QUOTE_MISMATCH`).
 
 ## Supported chains and operations
 
@@ -241,6 +244,7 @@ App fees must be whole bps with a non-empty recipient. 1Click caps the total fee
 
 - Destinations: every chain in the live 1Click token list.
 - Sources: the chains Tether ships a WDK wallet for and 1Click lists: EVM chains (Ethereum, Base, Arbitrum, Optimism, Polygon, BNB Chain, Avalanche and others the module knows), Bitcoin, Solana, TON, Tron and Aptos.
+- Bitcoin as a source is listed but blocked for now: the signatures of 1Click's Bitcoin-origin quotes do not verify (seen on every BTC quote, keyless and keyed, on 2026-12-08). The module refuses those quotes with `QuoteVerificationError` (`INVALID_SIGNATURE`) and sends nothing. Bitcoin as a destination works. Solana, TON and EVM origin quotes verify.
 - `getSupportedChains()` reads the live list. Each chain has `sourceSupported`. An EVM chain the module does not know yet is a destination only.
 - Not supported as source: Spark (not in the 1Click list), XRP and Stellar (no WDK wallet). XRP and Stellar work as destinations with plain addresses.
 - The source chain comes from the account: the wallet class for Bitcoin, Solana, TON, Tron and Aptos, the provider's chain id for EVM. Set `fromChain` if it cannot be detected.
@@ -251,16 +255,16 @@ App fees must be whole bps with a non-empty recipient. 1Click caps the total fee
 |---|---|
 | `quoteSwidge(options)` | Dry quote: amounts, fees, expiry, duration. Verified like a live quote. |
 | `swidge(options, caps?)` | Live quote, checks, deposit, deposit report. |
-| `getSwidgeStatus(id)` | Current status of a swap. |
+| `getSwidgeStatus(id, statusOptions?)` | Current status of a swap. `statusOptions`: `{ fromChain, toChain }` hints that label the transactions. |
 | `waitForCompletion(id, options?)` | Polls until the swap is final or needs action. |
-| `getMaxSwidgeAmount({ fromToken })` | Largest amount the account can swap. |
+| `getMaxSwidgeAmount({ fromToken, fromChain?, feeMultiplier? })` | Largest amount the account can swap. `fromChain` defaults to the configured or detected chain; `feeMultiplier` overrides `maxAmountFeeMultiplier`. |
 | `reportDepositTransaction(id, txHash)` | Reports a deposit hash to 1Click later. |
 | `getSupportedChains()`, `getSupportedTokens(options?)` | Live chains and tokens. |
 | `swap`, `bridge`, `quoteSwap`, `quoteBridge` | From the WDK base class. |
 
 The swap id (`result.id`) is the deposit address. If 1Click ever returns a deposit memo, the id is `<address>#<memo>`.
 
-Also exported: the error classes below, `verifyQuoteSignature(response, publicKey?)`, `DEFAULT_QUOTE_SIGNING_PUBLIC_KEY` and `isValidAddress(chain, address)`.
+Also exported by this package: `ConfidentialSwapError`, `OneClickApiError`, `OneClickRequestError`, `QuoteAlreadyUsedError`, `QuoteExpiredError`, `QuoteVerificationError`, the reason enums `QuoteVerificationErrorReason` and `ConfidentialSwapErrorReason`, `verifyQuoteSignature(response, publicKey?)`, `DEFAULT_QUOTE_SIGNING_PUBLIC_KEY` and `isValidAddress(chain, address)`. The other errors in the [Errors](#errors) table (`ValueError`, `ProviderError`, `SwidgeError`, `MaximumFeeExceededError`, `AccountRequiredError`, `ReadOnlyAccountRequiredError`, `InvalidTokenError`, `NoSuchElementError`) come from `@tetherto/wdk-wallet/protocols`; `TimeoutError` comes from `@tetherto/wdk-wallet`.
 
 ### Swap types
 
@@ -293,7 +297,7 @@ export async function flexSwap (nearIntents) {
 
 ### Max send
 
-`getMaxSwidgeAmount` returns the full token balance for a token. For the native token it returns the balance minus 1.5 times the fee estimate. `useMaxAmount: true` uses that amount. If the balance or gas changed before sending, `swidge` computes the max again and requotes once. The result then has `requoted: true` and `initialFromTokenAmount`. A second shortfall throws.
+`getMaxSwidgeAmount` keeps a gas reserve when the network fee is paid from the token being sent: the native token, or a token that a gasless account also pays its fee in (for example a Tron gas-free account sending USDT). It then returns the balance minus 1.5 times the fee estimate (`maxAmountFeeMultiplier`). Otherwise it returns the full token balance. `useMaxAmount: true` uses that amount. If the balance or gas changed before sending, `swidge` computes the max again and requotes once. The result then has `requoted: true` and `initialFromTokenAmount`. A second shortfall throws.
 
 <!-- example: examples/max-send.js -->
 ```js
@@ -346,7 +350,7 @@ export async function payInUsdt (nearIntents, { merchant, price }) {
 
 | 1Click status | `status` |
 |---|---|
-| `PENDING_DEPOSIT` | `pending`, or `expired` after the deadline (derived by the module, see below) |
+| `PENDING_DEPOSIT` | `pending`; `expired` after the deadline (see below) |
 | `KNOWN_DEPOSIT_TX`, `PROCESSING` | `pending` |
 | `INCOMPLETE_DEPOSIT` | `action-required` |
 | `SUCCESS` | `completed` |
@@ -354,13 +358,15 @@ export async function payInUsdt (nearIntents, { merchant, price }) {
 | `FAILED` | `failed` |
 | anything else | `pending` |
 
+The module returns only these statuses. The base type's `cancelled`, `refund-pending` and `partial` are never returned.
+
 The status also has `rawStatus`, `transactions` (source and destination hashes), `depositedAmount`, `refundedAmount`, `refundReason`, `swapType`, `minAmountIn` and `correlationId` when 1Click reports them.
 
 `expired` is not a 1Click status. 1Click has no expired state. The module reports `expired` when 1Click still says `PENDING_DEPOSIT` after the quote deadline, and sets `derived: true` on the result (`rawStatus` stays `PENDING_DEPOSIT`). Every other `status` comes from 1Click, and `derived` is not set. `waitForCompletion` stops at `expired`. A deposit sent just before the deadline that 1Click has not seen yet can show as `expired`; call `getSwidgeStatus` again later to see whether 1Click processed or refunded it.
 
 `action-required` means the deposit address got less than needed. `actionRequired` has `requiredAmount`, `depositedAmount`, `shortfall`, `deadline` (unix seconds) and `depositAddress`. Send the shortfall to the same address before the deadline, or 1Click refunds the deposit. The module does not top up on its own.
 
-Right after a deposit, 1Click may not know the address yet. `getSwidgeStatus` then throws `NoSuchElementError`. `waitForCompletion` treats that as pending for `notFoundGraceMs` (2 min). It also polls through timeouts, 429 and 5xx. Options: `intervalMs` (5 s), `timeoutMs` (1 h), `signal`, `notFoundGraceMs`, `returnOnActionRequired` (true), `onStatus`.
+Right after a deposit, 1Click may not know the address yet. `getSwidgeStatus` then throws `NoSuchElementError`. `waitForCompletion` treats that as pending for `notFoundGraceMs` (2 min). It also polls through network errors, timeouts, 429 and 5xx until `timeoutMs`, then throws `TimeoutError`. Other errors (for example a 401) are thrown at once. Options: `intervalMs` (5 s), `timeoutMs` (1 h), `signal`, `notFoundGraceMs`, `returnOnActionRequired` (true), `onStatus`, and `statusOptions` (`{ fromChain, toChain }`, passed to every `getSwidgeStatus` call).
 
 <!-- example: examples/status.js -->
 ```js
@@ -424,21 +430,21 @@ Nothing is sent if a check fails.
 
 ## Fees and caps
 
-From the 1Click docs ([Fee configuration](https://docs.near-intents.org/integration/distribution-channels/1click-api/fee-config)):
+Published in the 1Click docs ([Fee configuration](https://docs.near-intents.org/integration/distribution-channels/1click-api/fee-config)), and what live quotes showed on 2026-12-08:
 
 | | Without app fees | With `appFees` |
 |---|---|---|
-| Keyless | 25 bps to 1Click | your full fee, plus 25 bps added by 1Click on top. Example: `fee: 50` charges 75 bps. |
-| Partner key | 20 bps to 1Click. 1 bp on USDC, USDT and DAI pairs and same-asset cross-chain routes. | your fee is split 50/50 with 1Click by default. 1Click's half is at least 20 bps (1 bp on those routes), so a `fee` below 40 is charged as your half plus 20. Example: `fee: 40` gives you 20 and 1Click 20; `fee: 5` gives you 3 and charges 23. |
+| Keyless | Published: 25 bps to 1Click. Observed lower on stablecoin routes (keyless and keyed outputs for USDC Base to USDC Arbitrum differed by about 1 bp). | 1Click echoes half of each fee in the quote (`fee: 50` as 25). The output still dropped by about the requested fee: `fee: 50` cost about 50 bps against the same quote without app fees. How that is split between your recipient and 1Click is to be confirmed in the mainnet test. |
+| Partner key | Published: 20 bps to 1Click; 1 bp on USDC, USDT and DAI pairs and same-asset cross-chain routes. | Published: your fee is split 50/50 with 1Click by default. 1Click's half is at least 20 bps (1 bp on those routes), so a `fee` below 40 is charged as your half plus 20. Example: `fee: 40` gives you 20 and 1Click 20; `fee: 5` gives you 3 and charges 23. Observed: the echo is the full fee and `fee: 50` cost about 50 bps. |
 
-- Total cap: 1Click caps the combined fee, app fees plus 1Click's share, at 500 bps. Keyless, that leaves at most 475 bps for app fees (480 + 25 = 505 is rejected). The module checks this locally in pure keyless mode. With a key, 1Click's share comes out of the app fee, so the module allows up to 500 bps and leaves the exact check to 1Click.
+- Limits: app fees may total at most 475 bps keyless and 500 bps with an authenticated path (`apiKey`, `baseUrl` or `quoteProvider`; a custom `fetch` alone is keyless). 1Click caps the total fee at 500 bps and keeps 25 bps for itself keyless (480 + 25 = 505 is rejected). The module checks these limits before any request; with a key, 1Click's share comes out of the app fee, so 1Click does the exact check.
 - Partner terms: the 50/50 split is the default for authenticated partners. Better fee sharing and custom terms are arranged through the [Partner Portal](https://partners.near-intents.org/).
 
 The 1Click service fee is part of the quoted rate. It is not a separate item. `fees` on a quote or result lists:
 
 - `network`: gas of the deposit, estimated by the wallet to the real deposit address. After sending it is replaced by the fee the wallet reports. Not included in the amounts. On Tron and TON the first transfer to a new deposit address can cost more than the estimate (account activation, jetton wallet deployment).
 - `protocol`: the 1Click withdrawal fee, already deducted from the output.
-- `affiliate`: each app fee as charged, taken from the input (`fee` bps of `amountIn`). Keyless, the recipient receives the full fee (1Click adds its 25 bps on top). With a partner key this is the full charged fee; by default the recipient receives half and 1Click keeps the rest. The `description` says which applies.
+- `affiliate`: each app fee as requested, taken from the input (`fee` bps of `amountIn`). With a partner key this is the full charged fee. By default the recipient receives half and 1Click keeps the rest. Keyless, the payout split is not confirmed yet (see the table). The `description` says which applies.
 
 If a deposit is refunded, 1Click may charge a refund fee. See `quoteResponse.quote.refundFee` on the result.
 
@@ -449,13 +455,13 @@ There is no fee cap by default. `maxNetworkFeeBps` and `maxProtocolFeeBps` (conf
 | Error | When | What to do |
 |---|---|---|
 | `ValueError` | Invalid options, address, token id or config | Fix the input |
-| `OneClickRequestError` (a `ValueError`) | 1Click rejected the request: pair, amount too low (for example the Tron $100 minimum), recipient, app fees above the cap | Show the message. It has `status`, `apiMessage`, `correlationId`. |
+| `OneClickRequestError` (a `ValueError`) | 1Click rejected the request: pair, amount too low (for example the Tron $100 minimum), recipient, app fees above the cap, a source that needs memo deposits (`Incorrect depositMode`, not supported) | Show the message. It has `status`, `apiMessage` (1Click's raw text), `correlationId`. |
 | `InvalidTokenError` | Token not listed by 1Click on that chain | Use `getSupportedTokens()` |
 | `AccountRequiredError` | `swidge` without an account that can send | Use a full account |
 | `ReadOnlyAccountRequiredError` | Quote without account and without `refundAddress` | Pass `refundAddress` |
 | `SwidgeError` | `INSUFFICIENT_BALANCE`, `INSUFFICIENT_TOKEN_BALANCE`, `COULD_NOT_MET_THRESHOLD` | Lower the amount or `minAmountOut` |
 | `MaximumFeeExceededError` | Fee above a cap | Retry later or raise the cap |
-| `QuoteVerificationError` | Bad signature, mismatch, bad deposit address | Do not retry blindly. Report the `correlationId`. |
+| `QuoteVerificationError` | Bad signature (today: every Bitcoin-origin quote), mismatch, bad deposit address | Do not retry blindly. Report the `correlationId`. |
 | `QuoteExpiredError` | `QUOTE_EXPIRED` or `QUOTE_STALE` | Get a new quote |
 | `QuoteAlreadyUsedError` | Second send to one deposit address | Get a new quote |
 | `ConfidentialSwapError` | 1Click refused a confidential quote | Add a key, or ask the user and use `confidential: false` |
@@ -464,6 +470,19 @@ There is no fee cap by default. `maxNetworkFeeBps` and `maxProtocolFeeBps` (conf
 | `NoSuchElementError` | `getSwidgeStatus`: 1Click does not know the id | Wait, or use `waitForCompletion` |
 | `TimeoutError` | `waitForCompletion` timed out | Check the status later |
 | `PolicyViolationError`, `DisposalError` | From the wallet | Passed through unchanged |
+
+Error `reason` values:
+
+| Error | `reason` |
+|---|---|
+| `QuoteVerificationError` | `INVALID_SIGNATURE` (the quote was refused because its signature did not verify; no funds were sent), `QUOTE_MISMATCH`, `INVALID_RESPONSE`, `INVALID_DEPOSIT_ADDRESS` (enum `QuoteVerificationErrorReason`) |
+| `ConfidentialSwapError` | `CONFIDENTIAL_AUTHENTICATION_REQUIRED`, `CONFIDENTIAL_FLEX_INPUT_UNSUPPORTED` (enum `ConfidentialSwapErrorReason`) |
+| `QuoteExpiredError` | `QUOTE_EXPIRED`, `QUOTE_STALE` |
+| `QuoteAlreadyUsedError` | `QUOTE_ALREADY_USED` |
+| `OneClickApiError` | `NETWORK_ERROR`, `REQUEST_TIMEOUT`, `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `RATE_LIMITED`, `INTERNAL_SERVER_ERROR`, `INVALID_RESPONSE` |
+| `ProviderError` | `QUOTE_PROVIDER_ERROR` (your `quoteProvider` threw) |
+| `depositSubmitError` on a result | `MISSING_TX_HASH`, `NOT_A_CHAIN_TX_HASH`, or the `OneClickApiError` reason |
+| `SwidgeError` | `INSUFFICIENT_BALANCE`, `INSUFFICIENT_TOKEN_BALANCE`, `COULD_NOT_MET_THRESHOLD` (the base library's spelling) |
 
 `swap()` and `bridge()` from the base class turn `SwidgeError` into `SwapError` or `BridgeError`.
 
@@ -500,13 +519,16 @@ export function explain (error) {
 
 ## Known limits
 
-- Not yet checked against the live API. These run in the mainnet test before release:
+- Bitcoin as a source: blocked while 1Click's Bitcoin-origin quote signatures do not verify (see "Chains").
+- Untested against live 1Click:
   - That 1Click accepts `reportDepositTransaction` for ERC-4337 and Tron gas-free deposits.
   - How 1Click lists the refund transaction in the status. The module labels transactions by chain side only: `source` or `destination`.
+  - How a keyless app fee is paid out between the recipient and 1Click.
+- Memo deposits: the module sends no `depositMode`, so 1Click uses `SIMPLE`. A source that 1Click accepts only with memo deposits is answered with `Incorrect depositMode`, which throws `OneClickRequestError` saying memo deposit chains are not supported.
 - Fee-on-transfer tokens: the 1Click token list does not mark them, so the module cannot detect them. Such a token delivers less than `amountIn`. For exact-in and exact-out that is an incomplete deposit, then a refund. Do not use them as the source token.
 - Tron and TON: the network fee estimate may miss the extra cost of the first transfer to a new deposit address.
 - The one-send-per-quote check is per process and in memory. It does not survive an app restart and is not shared between processes.
-- Swap minimums ([Swap limits](https://docs.near-intents.org/resources/swap-limits)): a chain-to-chain quote whose origin token is on Tron must be worth at least $100. 1Click answers HTTP 400 `Temporary swap limits: minimum swap amount is $100`, which throws `OneClickRequestError`. 1Click values `amount` in USD: the origin token for exact-in, the destination token for exact-out. The docs list no minimum for any other chain today, and the page is updated when that changes. A quote can still be rejected when a bridge needs a larger amount (`Amount is too low for bridge, try at least ...`). The module hardcodes no minimum; it maps these rejections to a clear message.
+- Swap minimums ([Swap limits](https://docs.near-intents.org/resources/swap-limits)): a chain-to-chain quote whose origin token is on Tron must be worth at least $100. 1Click answers HTTP 400 `Temporary swap limits: minimum swap amount is $100`, which throws `OneClickRequestError`. 1Click values `amount` in USD: the origin token for exact-in, the destination token for exact-out. The docs list no minimum for any other chain today, and the page is updated when that changes. A quote can still be rejected when a bridge needs a larger amount (`Amount is too low for bridge, try at least ...`). The module hardcodes no minimum. It gives a clear message for these known limit messages. For other small amounts 1Click answers only `Failed to get quote`; the module then says the amount may be below the route minimum or the pair unsupported, and keeps 1Click's text.
 - Rate limits: 1Click publishes no rate limit for the quote, status, tokens or deposit endpoints. The module retries GET requests on 429, 408 and 5xx with backoff (honouring `Retry-After` up to 5 s) and never retries a quote or deposit report.
 - The quote signature does not cover `confidentiality` or `appFees` (the docs describe the whole request as signed; production signatures and the 1Click SDK cover a subset). The module checks both against the echoed request instead. A `quoteProvider` or proxy is trusted for these fields.
 - Quote age counts from receipt and from the signed `timestamp`. A device clock more than about 2 minutes ahead causes `QUOTE_STALE`. Raise `maxQuoteAgeMs` if needed.
@@ -524,7 +546,7 @@ export function explain (error) {
 ## Support
 
 - Questions and help: the NEAR Intents Telegram community, https://t.me/near_intents
-- Bugs and feature requests: GitHub issues on [github.com/defuse-protocol/wdk-protocol-swidge-near-intents](https://github.com/defuse-protocol/wdk-protocol-swidge-near-intents/issues) (once the repository is public).
+- Bugs and feature requests: GitHub issues on [github.com/defuse-protocol/wdk-protocol-swidge-near-intents](https://github.com/defuse-protocol/wdk-protocol-swidge-near-intents/issues).
 - Security vulnerabilities: do not open a public issue. Report them privately through the NEAR Intents bug bounty on HackenProof, https://hackenproof.com/programs/near-intents. See `SECURITY.md`.
 
 ## License

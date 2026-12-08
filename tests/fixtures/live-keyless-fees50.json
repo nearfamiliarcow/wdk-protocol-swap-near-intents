@@ -1,0 +1,67 @@
+{
+  "request": {
+    "dry": true,
+    "swapType": "EXACT_INPUT",
+    "slippageTolerance": 100,
+    "depositType": "ORIGIN_CHAIN",
+    "refundType": "ORIGIN_CHAIN",
+    "recipientType": "DESTINATION_CHAIN",
+    "originAsset": "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near",
+    "destinationAsset": "nep141:arb-0xaf88d065e77c8cc2239327c5edb3a432268e5831.omft.near",
+    "amount": "5000000",
+    "refundTo": "0x4838B106FCe9647Bdf1E7877BF73cE8B0BAD5f97",
+    "recipient": "0x4838B106FCe9647Bdf1E7877BF73cE8B0BAD5f97",
+    "deadline": "2026-12-08T21:04:40.516Z",
+    "referral": "tether-wdk",
+    "appFees": [
+      {
+        "recipient": "tether-wdk.near",
+        "fee": 50
+      }
+    ]
+  },
+  "status": 201,
+  "json": {
+    "quote": {
+      "amountIn": "5000000",
+      "amountInFormatted": "5.0",
+      "amountInUsd": "4.998785000000",
+      "minAmountIn": "5000000",
+      "amountOut": "4969405",
+      "amountOutFormatted": "4.969405",
+      "amountOutUsd": "4.968197434585",
+      "minAmountOut": "4919710",
+      "timeEstimate": 34,
+      "refundFee": "2400",
+      "withdrawFee": "5300"
+    },
+    "quoteRequest": {
+      "dry": true,
+      "depositMode": "SIMPLE",
+      "swapType": "EXACT_INPUT",
+      "slippageTolerance": 100,
+      "originAsset": "nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near",
+      "depositType": "ORIGIN_CHAIN",
+      "destinationAsset": "nep141:arb-0xaf88d065e77c8cc2239327c5edb3a432268e5831.omft.near",
+      "amount": "5000000",
+      "refundTo": "0x4838B106FCe9647Bdf1E7877BF73cE8B0BAD5f97",
+      "refundType": "ORIGIN_CHAIN",
+      "recipient": "0x4838B106FCe9647Bdf1E7877BF73cE8B0BAD5f97",
+      "recipientType": "DESTINATION_CHAIN",
+      "deadline": "2026-12-08T21:04:40.516Z",
+      "confidentiality": "public",
+      "referral": "tether-wdk",
+      "quoteWaitingTimeMs": 0,
+      "appFees": [
+        {
+          "recipient": "tether-wdk.near",
+          "fee": 25
+        }
+      ],
+      "insured": false
+    },
+    "signature": "ed25519:5ru8TBXTRMykTP815AgQ4wpLKGdhx9KooFFqqSmauc9AxWTrCD6SG9jPBasdMGkPjNa3AL2FrF3f4ydKAyA5j67C",
+    "timestamp": "2026-12-08T20:34:40.766Z",
+    "correlationId": "a0db2bed-ac00-4c16-a08b-ad7f96516311"
+  }
+}

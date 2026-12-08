@@ -1,0 +1,56 @@
+{
+  "request": {
+    "dry": true,
+    "swapType": "EXACT_INPUT",
+    "slippageTolerance": 100,
+    "originAsset": "nep245:v2_1.omni.hot.tg:1117_",
+    "depositType": "ORIGIN_CHAIN",
+    "destinationAsset": "nep141:arb-0xaf88d065e77c8cc2239327c5edb3a432268e5831.omft.near",
+    "amount": "5000000000",
+    "refundTo": "EQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqB2N",
+    "refundType": "ORIGIN_CHAIN",
+    "recipient": "0x4838B106FCe9647Bdf1E7877BF73cE8B0BAD5f97",
+    "recipientType": "DESTINATION_CHAIN",
+    "deadline": "2026-12-08T21:06:08.537Z",
+    "referral": "tether-wdk"
+  },
+  "status": 201,
+  "json": {
+    "quote": {
+      "amountIn": "5000000000",
+      "amountInFormatted": "5.0",
+      "amountInUsd": "3.816440000000",
+      "minAmountIn": "5000000000",
+      "amountOut": "3786248",
+      "amountOutFormatted": "3.786248",
+      "amountOutUsd": "3.785320369240",
+      "minAmountOut": "3748385",
+      "timeEstimate": 66,
+      "refundFee": "40000000",
+      "withdrawFee": "5300"
+    },
+    "quoteRequest": {
+      "dry": true,
+      "depositMode": "SIMPLE",
+      "swapType": "EXACT_INPUT",
+      "slippageTolerance": 100,
+      "originAsset": "nep245:v2_1.omni.hot.tg:1117_",
+      "depositType": "ORIGIN_CHAIN",
+      "destinationAsset": "nep141:arb-0xaf88d065e77c8cc2239327c5edb3a432268e5831.omft.near",
+      "amount": "5000000000",
+      "refundTo": "EQCD39VS5jcptHL8vMjEXrzGaRcCVYto7HUn4bpAOg8xqB2N",
+      "refundType": "ORIGIN_CHAIN",
+      "recipient": "0x4838B106FCe9647Bdf1E7877BF73cE8B0BAD5f97",
+      "recipientType": "DESTINATION_CHAIN",
+      "deadline": "2026-12-08T21:06:08.537Z",
+      "confidentiality": "public",
+      "referral": "tether-wdk",
+      "quoteWaitingTimeMs": 0,
+      "insured": false,
+      "appFees": []
+    },
+    "signature": "ed25519:63732ZcwC2kkbtCk1KHpom7tXHu5JNppSs8k4MSERm11dDvJ1jPiNCwcSwxHoKrPV8gy4nNSkJ3VP7bfV44tphUb",
+    "timestamp": "2026-12-08T20:36:08.584Z",
+    "correlationId": "5667f507-cc7e-4a2a-afff-eb1a5cb3cec6"
+  }
+}

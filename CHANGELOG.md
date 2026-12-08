@@ -6,15 +6,33 @@ Record every release. For each breaking change, add the steps callers need to mi
 
 ## [Unreleased]
 
+### Fixed
+
+- Keyless quotes with `appFees` no longer fail. 1Click echoes each keyless app fee at half (live: `fee: 50` as 25, 25 as 13). The echo check now accepts, in keyless mode only, the requested fee or half of it (rounded down or up), with the same recipients in the same order; anything else is still `QUOTE_MISMATCH`. Quotes and results have a new `appFeesEchoed` field.
+- A custom `fetch` alone no longer counts as an authenticated path: the default is `public` and the keyless app fee limit (475 bps) applies. `apiKey`, `baseUrl` and `quoteProvider` are unchanged. Migration: if your `fetch` adds the partner key, pass the key as `apiKey` (or set `confidential: true`).
+- `waitForCompletion` no longer lists `cancelled` as final; the module never returns it.
+
+### Changed
+
+- `QuoteVerificationError` `INVALID_SIGNATURE` message: "The 1Click quote was refused because its 1Click signature did not verify. No funds were sent."
+- Clear `OneClickRequestError` messages for `Incorrect depositMode` (memo deposit chains are not supported as a source) and for a bare `Failed to get quote` (the amount may be below the route minimum, or the pair unsupported). 1Click's text is kept in the message and in `apiMessage`.
+- The keyless affiliate fee description no longer says the recipient receives the full fee; the keyless payout split is not confirmed yet.
+- README: fees rewritten from published and live numbers; Bitcoin as a source documented as blocked; exports, error reasons, `getMaxSwidgeAmount` and `waitForCompletion` options, gasless max-send reserve and status documented.
+
+### Known issues
+
+- Bitcoin as a source is blocked: 1Click's Bitcoin-origin quotes (keyless and keyed) fail signature verification, so the module refuses them and sends nothing. Bitcoin as a destination works. Reported as an open item for 1Click.
+
 ### Verified
 
+- Live dry quotes (2026-12-08): Solana, TON and ETH-native origin quotes verify; keyed `appFees` are echoed unchanged; a 50 bps app fee lowered the output by about 50 bps keyless and keyed. Fixtures in `tests/live-quotes.test.js`.
 - Keyed live dry quotes (2026-12-08): confidential `basic` quotes are accepted and echo `confidentiality: 'basic'` for exact-in, exact-out and FLEX_INPUT, with valid production signatures. FLEX_INPUT works with confidentiality; `amountIn` equals the requested amount. The responses are unit-test fixtures (`tests/live-keyed.test.js`). `CONFIDENTIAL_FLEX_INPUT_UNSUPPORTED` stays as a defensive fallback only.
 
 ### Added
 
 - `NearIntentsSwidgeProtocol` (default export), a `SwidgeProtocol` for the NEAR Intents 1Click API: `quoteSwidge`, `swidge`, `getSwidgeStatus`, `getSupportedChains`, `getSupportedTokens`, plus `swap`/`bridge` from the base class.
 - Exact-in, exact-out and FLEX_INPUT swaps (`swapType` per call or in config; `ANY_INPUT` rejected). FLEX_INPUT status details (`minAmountIn`, `depositedAmount`, refunds below `minAmountIn`).
-- Confidential (`basic`) swaps by default whenever an authenticated path (`apiKey`, `baseUrl`, `quoteProvider`, `fetch`) is configured, public in pure keyless mode; `confidential` override per call and in config. `ConfidentialSwapError` when 1Click refuses a confidential quote (no partner key, or FLEX_INPUT not accepted); never downgraded to public. Quotes and results expose `confidential` / `confidentiality`.
+- Confidential (`basic`) swaps by default whenever an authenticated path (`apiKey`, `baseUrl`, `quoteProvider`) is configured (a custom `fetch` alone does not count, see Fixed), public in keyless mode; `confidential` override per call and in config. `ConfidentialSwapError` when 1Click refuses a confidential quote (no partner key, or FLEX_INPUT not accepted); never downgraded to public. Quotes and results expose `confidential` / `confidentiality`.
 - Gasless and smart accounts (ERC-4337, Solana gasless, TON gasless, Tron gas-free), detected by duck-typing: balance checks and max amounts account for fees paid in a token or sponsored; `networkFeeMode` and `hashType` on quotes/results; `reportDepositTransaction(id, txHash)` for wallets that return an operation id instead of the on-chain hash.
 - Bare runtime smoke test (`npm run test:bare`).
 - Auth modes: keyless, `apiKey` (`X-API-Key`), `baseUrl` proxy, `quoteProvider` backend, custom `fetch`. The key is held in a private field.
@@ -36,5 +54,5 @@ Record every release. For each breaking change, add the steps callers need to mi
 - Mainnet test harness (`npm run test:mainnet`, not run by `npm test`): opt-in flag, per-run USD cap, seed from the shell only, tx hashes printed for the docs.
 - The npm package ships only `index.js`, `bare.js`, `src/`, `types/` and the license and changelog files (`files` in package.json).
 - Security policy: report vulnerabilities through the NEAR Intents bug bounty on HackenProof. Support via the NEAR Intents Telegram community and GitHub issues.
-- Affiliate fee descriptions state who receives what: keyless, the full fee goes to the recipient (1Click adds 25 bps on top); with an API key, 1Click splits the fee 50/50 by default.
+- Affiliate fee descriptions state who receives what: with an API key, 1Click splits the fee 50/50 by default; keyless, see Changed.
 - Copyright holder: Defuse Labs (license headers, NOTICE, `package.json` author).

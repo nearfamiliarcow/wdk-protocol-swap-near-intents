@@ -99,12 +99,12 @@ import {
  * @property {typeof fetch} [fetch] - A custom fetch implementation, used for every 1Click request.
  * @property {QuoteProvider} [quoteProvider] - Fetches quotes on the integrator's backend. Takes precedence over baseUrl and apiKey for quotes; status, tokens and deposit-submit requests still go to the 1Click API.
  * @property {string} [appName] - The integrator's app name; sets the 1Click referral to '<appname>-tether-wdk' (default referral: 'tether-wdk').
- * @property {AppFee[]} [appFees] - App fees (integer bps). 1Click caps the total fee at 500 bps: keyless, 1Click adds 25 bps on top, so app fees may total at most 475 bps; with an authenticated path, at most 500 bps (1Click's share is split from the app fee).
+ * @property {AppFee[]} [appFees] - App fees (integer bps). Total at most 475 bps keyless (a custom 'fetch' alone is keyless) and 500 bps with an authenticated path ('apiKey', 'baseUrl', 'quoteProvider'). Keyless, 1Click echoes half of each fee in the quote; see 'appFeesEchoed'.
  * @property {string | number} [fromChain] - The source chain: a WDK blockchain name ('arbitrum'), a 1Click chain id ('arb') or an EVM chain id (42161). Detected from the account when omitted.
  * @property {number} [defaultSlippage] - The default slippage tolerance as a decimal (default: 0.01 for 1%).
  * @property {number} [deadlineMs] - How long a quote's deposit address stays valid, in ms (default: 30 minutes, 2 hours for BTC-family source chains).
  * @property {number} [quoteWaitingTimeMs] - How long 1Click waits for solver quotes, in ms (default: the API default).
- * @property {boolean} [confidential] - Request confidential ('basic') handling of swaps. Default: true when an authenticated path is configured ('apiKey', 'baseUrl', 'quoteProvider' or 'fetch'), false in pure keyless mode (1Click requires authentication for confidential quotes). Confidentiality covers the swap settlement, not the origin deposit or the destination payout, which stay public.
+ * @property {boolean} [confidential] - Request confidential ('basic') handling of swaps. Default: true when an authenticated path is configured ('apiKey', 'baseUrl' or 'quoteProvider'; a custom 'fetch' alone does not count), false in keyless mode (1Click requires authentication for confidential quotes). Confidentiality covers the swap settlement, not the origin deposit or the destination payout, which stay public.
  * @property {'EXACT_INPUT' | 'FLEX_INPUT'} [swapType] - The swap type of exact-in swaps (default: 'EXACT_INPUT'). 'FLEX_INPUT' accepts any deposit from 'minAmountIn' (the amount minus slippage) up. Exact-out swaps ('toTokenAmount') are always 'EXACT_OUTPUT'.
  * @property {number} [timeoutMs] - The timeout of every 1Click request, in ms (default: 15000).
  * @property {number} [retries] - The max. number of retries of failed GET requests (default: 2). Quotes and deposit-submits are never retried.
@@ -140,7 +140,7 @@ import {
  * @property {number} [notFoundGraceMs] - How long a 404 (deposit not yet seen by 1Click) counts as pending, in ms (default: 120000).
  * @property {boolean} [returnOnActionRequired] - Return on 'action-required' instead of waiting for the deadline (default: true).
  * @property {(status: NearIntentsSwidgeStatusResult) => void} [onStatus] - Called with every polled status.
- * @property {SwidgeStatusOptions} [statusOptions] - Chain hints passed to getSwidgeStatus.
+ * @property {SwidgeStatusOptions} [statusOptions] - Source and destination chain hints passed to every getSwidgeStatus call, used to label the status transactions.
  */
 
 /**
@@ -154,6 +154,7 @@ import {
  * @property {boolean} confidential - True if the swap is confidential ('basic'); false if public.
  * @property {'basic' | 'public'} confidentiality - The 1Click confidentiality mode of the quote.
  * @property {NetworkFeeMode} networkFeeMode - How the account pays the deposit's network fee.
+ * @property {AppFee[]} appFeesEchoed - The app fees as 1Click echoed them in the quote (empty if none). Keyless, 1Click echoes half of each requested fee (e.g. 50 as 25); the output impact stays about the requested fee.
  * @property {string} [correlationId] - The 1Click correlation id, for support requests.
  */
 
@@ -178,6 +179,7 @@ import {
  * @property {boolean} confidential - True if the swap is confidential ('basic'); false if public.
  * @property {'basic' | 'public'} confidentiality - The 1Click confidentiality mode of the quote.
  * @property {NetworkFeeMode} networkFeeMode - How the account paid the deposit's network fee.
+ * @property {AppFee[]} appFeesEchoed - The app fees as 1Click echoed them in the quote (empty if none); see NearIntentsSwidgeQuote.
  * @property {'transaction' | 'user-operation' | 'gasfree-transfer'} hashType - What 'hash' identifies: an on-chain transaction, an ERC-4337 UserOperation, or a Tron gas-free relay transfer. Only on-chain hashes are reported to 1Click and listed in 'transactions'.
  * @property {boolean} depositSubmitted - True if the deposit hash was reported to 1Click (POST /v0/deposit/submit). False is not fatal: 1Click also detects deposits on its own.
  * @property {Error} [depositSubmitError] - The error of the deposit report, if it failed.
@@ -257,7 +259,8 @@ const DEFAULT_WAIT_TIMEOUT_MS = 60 * 60 * 1000
 const DEFAULT_NOT_FOUND_GRACE_MS = 120_000
 
 /** Statuses after which a swidge cannot change any more. */
-const FINAL_STATUSES = new Set(['completed', 'refunded', 'failed', 'expired', 'cancelled'])
+// getSwidgeStatus never returns the base type's 'cancelled', 'refund-pending' or 'partial'.
+const FINAL_STATUSES = new Set(['completed', 'refunded', 'failed', 'expired'])
 
 /** Transient 1Click failures that waitForCompletion polls through. */
 const TRANSIENT_REASONS = new Set([
@@ -510,14 +513,15 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
 
     /**
      * True if the integrator configured an authenticated path to 1Click (an API key, a proxy
-     * base url, a quote provider or a custom fetch). Sets the confidentiality default (D8) and
-     * the app fee limit (K6).
+     * base url or a quote provider). A custom fetch alone is not one (D8a): it may only log or
+     * wrap requests. Sets the confidentiality default (D8), the app fee limit (K6) and the app
+     * fee echo rule (W1).
      *
      * @private
      * @type {boolean}
      */
     this._authenticated = (typeof apiKey === 'string' && apiKey !== '') ||
-      config.baseUrl !== undefined || config.quoteProvider !== undefined || config.fetch !== undefined
+      config.baseUrl !== undefined || config.quoteProvider !== undefined
 
     /**
      * The validated app fees: at most 475 bps in total in pure keyless mode (1Click adds 25 bps,
@@ -624,6 +628,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       confidential: context.confidential,
       confidentiality: request.confidentiality,
       networkFeeMode: getAccountFeeProfile(this._account).feeMode,
+      appFeesEchoed: this._echoedAppFees(response),
       correlationId: response.correlationId
     }
   }
@@ -742,6 +747,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       confidential: context.confidential,
       confidentiality: response.quoteRequest.confidentiality ?? 'public',
       networkFeeMode: profile.feeMode,
+      appFeesEchoed: this._echoedAppFees(response),
       depositSubmitted,
       depositSubmitError,
       correlationId: response.correlationId,
@@ -813,9 +819,9 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
 
   /**
    * Polls the status of a swidge until it is final ('completed', 'refunded', 'failed',
-   * 'expired', 'cancelled') or, by default, 'action-required' (S9). A 404 counts as pending
-   * during 'notFoundGraceMs' (1Click may not have seen the deposit yet); transient API failures
-   * are polled through.
+   * 'expired') or, by default, 'action-required' (S9). A 404 counts as pending during
+   * 'notFoundGraceMs' (1Click may not have seen the deposit yet). Transient API failures
+   * (network errors, timeouts, HTTP 429 and 5xx) are polled through until 'timeoutMs'.
    *
    * @param {string} id - The swidge id returned by swidge.
    * @param {WaitForCompletionOptions} [options] - The polling options.
@@ -1448,9 +1454,15 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     const { INVALID_SIGNATURE, QUOTE_MISMATCH } = QuoteVerificationErrorReason
 
     if (!verifyQuoteSignature(response, this._quoteSigningPublicKey)) {
-      throw this._quoteError(typeof response.signature === 'string'
-        ? 'the 1Click signature does not match the quote'
-        : 'the quote is not signed', INVALID_SIGNATURE, response)
+      // W2: live Bitcoin-origin quotes currently fail here (cause on 1Click's side, unknown).
+      // Fail closed: an unverified quote is never used.
+      const correlationId = typeof response?.correlationId === 'string' ? response.correlationId : undefined
+      const problem = typeof response.signature === 'string'
+        ? 'its 1Click signature did not verify'
+        : 'it is not signed'
+      throw new QuoteVerificationError(`The 1Click quote was refused because ${problem}. No funds were sent.${correlationId ? ` (correlationId: ${correlationId})` : ''}`, {
+        reason: INVALID_SIGNATURE, correlationId
+      })
     }
 
     const echoed = response.quoteRequest
@@ -1472,8 +1484,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       throw this._quoteError(`the quote's confidentiality '${confidentiality}' is not the requested '${request.confidentiality}'`, QUOTE_MISMATCH, response)
     }
 
-    const fees = (list) => JSON.stringify((Array.isArray(list) ? list : []).map(fee => [fee?.recipient, fee?.fee]))
-    if (fees(echoed.appFees) !== fees(request.appFees)) {
+    if (!this._appFeesEchoMatches(request.appFees, echoed.appFees)) {
       throw this._quoteError("the quote's app fees are not the requested ones", QUOTE_MISMATCH, response)
     }
 
@@ -1503,6 +1514,43 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     if (minAmountOut > amountOut) {
       throw this._quoteError(`the quoted min. output ${minAmountOut} exceeds the output ${amountOut}`, QUOTE_MISMATCH, response)
     }
+  }
+
+  /**
+   * Checks the app fees 1Click echoed against the requested ones (S1, W1). The recipients must
+   * match exactly and in the same order. Each echoed fee must equal the requested fee or, in
+   * keyless mode only, half of it (rounded down or up): live keyless quotes echo 'fee: 50' as 25
+   * and 25 as 13, while the output impact stays about the requested fee.
+   *
+   * @private
+   * @param {AppFee[] | undefined} requested - The requested app fees.
+   * @param {unknown} echoed - The app fees in the quote's echoed request.
+   * @returns {boolean} True if the echo is acceptable.
+   */
+  _appFeesEchoMatches (requested, echoed) {
+    const want = Array.isArray(requested) ? requested : []
+    const got = Array.isArray(echoed) ? echoed : []
+    if (want.length !== got.length) return false
+
+    return want.every((appFee, index) => {
+      const echo = got[index]
+      if (echo === null || typeof echo !== 'object' || echo.recipient !== appFee.recipient) return false
+      if (echo.fee === appFee.fee) return true
+      return !this._authenticated && Number.isSafeInteger(appFee.fee) &&
+        (echo.fee === Math.floor(appFee.fee / 2) || echo.fee === Math.ceil(appFee.fee / 2))
+    })
+  }
+
+  /**
+   * Returns the app fees 1Click echoed in a quote, as plain { recipient, fee } objects.
+   *
+   * @private
+   * @param {any} response - The verified quote response.
+   * @returns {AppFee[]} The echoed app fees (empty if none).
+   */
+  _echoedAppFees (response) {
+    const list = response?.quoteRequest?.appFees
+    return Array.isArray(list) ? list.map(({ recipient, fee }) => ({ recipient, fee })) : []
   }
 
   /**
@@ -1914,12 +1962,19 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
         ? `with an API key 1Click takes its share from the app fee (50/50 by default, at least 20 bps; custom terms via the Partner Portal) and caps the total at ${MAX_TOTAL_FEE_BPS} bps`
         : `without an API key 1Click adds ${KEYLESS_ONE_CLICK_FEE_BPS} bps and caps the total at ${MAX_TOTAL_FEE_BPS} bps, so app fees may total at most ${MAX_KEYLESS_APP_FEE_BPS} bps`
       text = `1Click rejected the 'appFees' (total ${total} bps; ${limit}). Lower the app fees: ${message}`
+    } else if (/deposit\s*mode/i.test(message)) {
+      // The module sends deposits without a memo ('SIMPLE', the API default); origins that
+      // accept only MEMO deposits are rejected with "Incorrect depositMode".
+      text = `1Click needs a memo deposit (depositMode MEMO) for ${pair}; memo deposit chains are not supported as a source by this module: ${message}`
     } else if (/refund/i.test(message)) {
       text = `1Click rejected the refund address '${request.refundTo}' for '${context.sourceChain}': ${message}`
     } else if (/recipient/i.test(message)) {
       text = `1Click rejected the recipient '${request.recipient}': it must be a valid address on '${context.destinationChain}' (${message})`
     } else if (/too low|too small|minimum|at least/i.test(message)) {
       text = `The amount is too low for ${pair}: ${message}`
+    } else if (/^\s*failed to get quote\.?\s*$/i.test(message)) {
+      // 1Click's generic answer, seen live for amounts below the route minimum (1 unit of USDC).
+      text = `1Click returned no quote for ${pair}. The amount may be below the route minimum, or the pair may not be supported; try a larger amount: ${message}`
     } else if (/not supported|unsupported|no route|no quote|failed to get quote|not found|not valid|invalid/i.test(message)) {
       text = `1Click cannot quote ${pair}: ${message}`
     } else {
@@ -2074,7 +2129,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
         included: true,
         description: this._authenticated
           ? `App fee of ${appFee.fee} bps for ${appFee.recipient}. With an API key 1Click takes its share from this fee (50/50 by default, custom terms via the Partner Portal), so ${appFee.recipient} receives half of it by default.`
-          : `App fee of ${appFee.fee} bps, paid in full to ${appFee.recipient}. Without an API key 1Click adds its own ${KEYLESS_ONE_CLICK_FEE_BPS} bps on top.`
+          : `App fee of ${appFee.fee} bps for ${appFee.recipient}. Without an API key 1Click echoes half of it in the quote ('appFeesEchoed') while the output drops by about the full fee; the payout split is not yet confirmed. 1Click's own keyless service fee is separate.`
       })
     }
 

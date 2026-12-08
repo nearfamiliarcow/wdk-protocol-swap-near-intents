@@ -23,6 +23,7 @@ import { clearUsedDeposits } from '../src/deposit-registry.js'
 
 import {
   ARB_USDC,
+  AUTH_PROXY,
   ARB_USDC_ASSET,
   BASE_ETH_ASSET,
   BASE_USDC,
@@ -52,7 +53,7 @@ const EXACT_OUT = { fromToken: BASE_USDC, toToken: ARB_USDC, toChain: 'arbitrum'
 
 function setup ({ account = createAccount(), api = {}, config = {} } = {}) {
   const fetch = createFakeApi(api)
-  const protocol = new NearIntentsSwidgeProtocol(account, { fetch, retryDelayMs: 1, quoteSigningPublicKey: TEST_SIGNING_PUBLIC_KEY, ...config })
+  const protocol = new NearIntentsSwidgeProtocol(account, { fetch, baseUrl: AUTH_PROXY, retryDelayMs: 1, quoteSigningPublicKey: TEST_SIGNING_PUBLIC_KEY, ...config })
   return { protocol, fetch, account }
 }
 
@@ -124,7 +125,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
   describe('auth modes (D3) and referral (D4)', () => {
     test('none: no key header, default base url, referral tether-wdk', async () => {
-      const { protocol, fetch } = setup()
+      const { protocol, fetch } = setup({ config: { baseUrl: undefined } })
 
       await protocol.quoteSwidge(EXACT_IN)
 
@@ -391,6 +392,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       const quote = await protocol.quoteSwidge(EXACT_IN)
 
       expect(fetch.callsTo('quote')[0].body.appFees).toEqual(appFees)
+      expect(quote.appFeesEchoed).toEqual(appFees)
       expect(quote.fees.filter(f => f.type === 'affiliate')).toEqual([
         { type: 'affiliate', amount: 25_000n, token: BASE_USDC_ASSET, chain: 'base', included: true, description: expect.stringMatching(/^App fee of 50 bps for fees\.near\. .*fees\.near receives half of it by default\.$/) },
         { type: 'affiliate', amount: 12_500n, token: BASE_USDC_ASSET, chain: 'base', included: true, description: expect.stringContaining('partner.near') }
@@ -511,7 +513,9 @@ describe('NearIntentsSwidgeProtocol', () => {
       test.each([
         ['Amount is too low for bridge, try at least 1000000', /amount is too low for USDC on 'base' -> USDC on 'arb'/],
         ['tokenOut is not valid', /cannot quote USDC on 'base' -> USDC on 'arb'/],
-        ['Failed to get quote', /cannot quote/],
+        ['Failed to get quote', /no quote for USDC on 'base' -> USDC on 'arb'\. The amount may be below the route minimum, or the pair may not be supported.*: Failed to get quote/],
+        ['Failed to get quote for this route', /cannot quote/],
+        ['Incorrect depositMode', /needs a memo deposit \(depositMode MEMO\) for USDC on 'base'.*memo deposit chains are not supported as a source.*: Incorrect depositMode/],
         ['refundTo is not valid', /rejected the refund address/],
         ['Something else', /rejected the quote request for .*Something else/]
       ])('maps %p', async (message, pattern) => {
@@ -520,6 +524,18 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(error).toBeInstanceOf(OneClickRequestError)
         expect(error.message).toMatch(new RegExp(pattern.source, 'i'))
         expect(error.message).toContain('c-1')
+      })
+
+      test('maps the live "Incorrect depositMode" 400 (fixture) to a clear ValueError, raw message kept', async () => {
+        const body = loadFixture('error-incorrect-deposit-mode.json')
+        const { protocol, account } = setup({ api: { quote: () => httpError(400, body) } })
+        const error = await protocol.swidge(EXACT_IN).catch(e => e)
+        expect(error).toBeInstanceOf(OneClickRequestError)
+        expect(error).toBeInstanceOf(ValueError)
+        expect(error.message).toMatch(/memo deposit chains are not supported as a source/)
+        expect(error.apiMessage).toBe('Incorrect depositMode')
+        expect(error.correlationId).toBe(body.correlationId)
+        expect(account.sendTransaction).not.toHaveBeenCalled()
       })
 
       test('maps a 400 without a message', async () => {
@@ -634,10 +650,14 @@ describe('NearIntentsSwidgeProtocol', () => {
         const before = Date.now()
 
         await protocol.quoteSwidge({ fromToken: 'native', toToken: ARB_USDC, toChain: 'arb', fromTokenAmount: 100_000n, recipient: EVM_ADDRESS })
+        const after = Date.now()
 
         const request = fetch.callsTo('quote')[0].body
         expect(request.originAsset).toBe(BTC_ASSET)
-        expect(Date.parse(request.deadline) - before).toBeGreaterThanOrEqual(2 * 60 * 60 * 1000 - 50)
+        // Exactly 2 h after the moment the request was built (between 'before' and 'after').
+        const deadline = Date.parse(request.deadline)
+        expect(deadline).toBeGreaterThanOrEqual(before + 2 * 60 * 60 * 1000)
+        expect(deadline).toBeLessThanOrEqual(after + 2 * 60 * 60 * 1000)
         expect(account.quoteSendTransaction).toHaveBeenCalledWith({ to: BTC_ADDRESS, value: 100_000n })
       })
 

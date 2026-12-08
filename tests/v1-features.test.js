@@ -25,6 +25,7 @@ import {
 
 import {
   ARB_USDC,
+  AUTH_PROXY,
   BASE_USDC,
   BASE_USDC_ASSET,
   EVM_ADDRESS,
@@ -61,10 +62,13 @@ const BASE_NATIVE = { fromToken: 'native', toToken: ARB_USDC, toChain: 'arbitrum
 
 const CONFIDENTIAL_401 = loadFixture('error-confidential-unauthenticated.json')
 
-/** A protocol on the fake API passed as config 'fetch' (an authenticated path, D8). */
+/**
+ * A protocol on the fake API passed as config 'fetch', behind a proxy 'baseUrl' (an
+ * authenticated path, D8). A custom fetch alone is keyless (D8a); see 'keylessFetch'.
+ */
 function setup ({ account = createAccount(), api = {}, config = {} } = {}) {
   const fetch = createFakeApi(api)
-  const protocol = new NearIntentsSwidgeProtocol(account, { fetch, retryDelayMs: 1, quoteSigningPublicKey: TEST_SIGNING_PUBLIC_KEY, ...config })
+  const protocol = new NearIntentsSwidgeProtocol(account, { fetch, baseUrl: AUTH_PROXY, retryDelayMs: 1, quoteSigningPublicKey: TEST_SIGNING_PUBLIC_KEY, ...config })
   return { protocol, fetch, account }
 }
 
@@ -73,6 +77,13 @@ function keyless ({ account = createAccount(), api = {}, config = {} } = {}) {
   const fetch = createFakeApi(api)
   jest.spyOn(globalThis, 'fetch').mockImplementation(fetch)
   const protocol = new NearIntentsSwidgeProtocol(account, { retryDelayMs: 1, quoteSigningPublicKey: TEST_SIGNING_PUBLIC_KEY, ...config })
+  return { protocol, fetch, account }
+}
+
+/** A protocol with only a custom fetch (e.g. a logging wrapper): keyless (D8a). */
+function keylessFetch ({ account = createAccount(), api = {}, config = {} } = {}) {
+  const fetch = createFakeApi(api)
+  const protocol = new NearIntentsSwidgeProtocol(account, { fetch, retryDelayMs: 1, quoteSigningPublicKey: TEST_SIGNING_PUBLIC_KEY, ...config })
   return { protocol, fetch, account }
 }
 
@@ -97,7 +108,7 @@ describe('confidential by default (D8, A2)', () => {
   test.each([
     ['apiKey', () => ({ apiKey: SECRET_KEY })],
     ['baseUrl', () => ({ baseUrl: 'https://proxy.example.com' })],
-    ['custom fetch', null],
+    ['custom fetch + baseUrl', null],
     ['quoteProvider', () => ({ quoteProvider: async (request) => echoQuote('quote-dry-base-usdc-arb-usdc.json', request) })]
   ])('defaults to confidential (basic) with an authenticated path: %s', async (_, config) => {
     const { protocol, fetch } = config === null ? setup() : keyless({ config: config() })
@@ -105,6 +116,42 @@ describe('confidential by default (D8, A2)', () => {
     expect(quote).toMatchObject({ confidential: true, confidentiality: 'basic' })
     const sent = fetch.callsTo('quote')[0]?.body
     if (sent) expect(sent.confidentiality).toBe('basic')
+  })
+
+  describe('a custom fetch alone is not an authenticated path (D8a)', () => {
+    test('defaults to public; requests go to the default 1Click url without a key header', async () => {
+      const { protocol, fetch } = keylessFetch()
+      const quote = await protocol.quoteSwidge(EXACT_IN)
+      const call = fetch.callsTo('quote')[0]
+      expect(call.body.confidentiality).toBe('public')
+      expect(call.origin).toBe('https://1click.chaindefuser.com')
+      expect(call.headers['X-API-Key']).toBeUndefined()
+      expect(quote).toMatchObject({ confidential: false, confidentiality: 'public' })
+    })
+
+    test('a swidge through a logging fetch is public and sends the deposit', async () => {
+      const { protocol, fetch, account } = keylessFetch()
+      const result = await protocol.swidge(EXACT_IN)
+      expect(fetch.callsTo('quote')[0].body.confidentiality).toBe('public')
+      expect(result).toMatchObject({ confidential: false, confidentiality: 'public' })
+      expect(account.transfer).toHaveBeenCalledTimes(1)
+    })
+
+    test('an explicit confidential: true still requests basic', async () => {
+      const { protocol, fetch } = keylessFetch({ config: { confidential: true } })
+      await protocol.quoteSwidge(EXACT_IN)
+      expect(fetch.callsTo('quote')[0].body.confidentiality).toBe('basic')
+    })
+
+    test('keyless app fee echo rule applies: a halved echo is accepted', async () => {
+      const appFees = [{ recipient: 'fees.near', fee: 50 }]
+      const { protocol } = keylessFetch({
+        config: { appFees },
+        api: { quote: (r) => echoQuote('quote-dry-base-usdc-arb-usdc.json', r, { quoteRequest: { ...r, depositMode: 'SIMPLE', appFees: [{ recipient: 'fees.near', fee: 25 }] } }) }
+      })
+      const quote = await protocol.quoteSwidge(EXACT_IN)
+      expect(quote.appFeesEchoed).toEqual([{ recipient: 'fees.near', fee: 25 }])
+    })
   })
 
   test('options set to undefined are not an authenticated path', async () => {
@@ -784,7 +831,7 @@ describe('app fee cap (K6; docs: 500 bps total including 1Click\'s share)', () =
       expect(() => new NearIntentsSwidgeProtocol(createAccount(), { ...config, appFees: fees(501) })).toThrow(/at most 500 bps/)
     })
 
-    test('500 bps is sent with a custom fetch; 501 is refused', async () => {
+    test('500 bps is sent behind a proxy baseUrl with a custom fetch; 501 is refused', async () => {
       const { protocol, fetch } = setup({ config: { appFees: fees(500) } })
       await protocol.quoteSwidge(EXACT_IN)
       expect(fetch.callsTo('quote')[0].body.appFees).toEqual(fees(500))
@@ -792,15 +839,25 @@ describe('app fee cap (K6; docs: 500 bps total including 1Click\'s share)', () =
     })
   })
 
+  describe('a custom fetch alone is keyless (D8a): cap 475 bps', () => {
+    test('475 bps is accepted and sent; 476 is a ValueError at construction', async () => {
+      const { protocol, fetch } = keylessFetch({ config: { appFees: fees(475) } })
+      await protocol.quoteSwidge(EXACT_IN)
+      expect(fetch.callsTo('quote')[0].body.appFees).toEqual(fees(475))
+      expect(() => keylessFetch({ config: { appFees: fees(476) } })).toThrow(/at most 475 bps/)
+    })
+  })
+
   describe('affiliate fee description matches the auth mode', () => {
     const affiliate = (quote) => quote.fees.find(f => f.type === 'affiliate')
 
-    test('keyless: the full fee goes to the recipient, 1Click adds 25 bps on top', async () => {
+    test('keyless: says 1Click echoes half and the split is unconfirmed', async () => {
       const { protocol } = keyless({ config: { appFees: fees(50) } })
       const fee = affiliate(await protocol.quoteSwidge(EXACT_IN))
-      expect(fee.description).toMatch(/50 bps, paid in full to fees\.near/)
-      expect(fee.description).toMatch(/1Click adds its own 25 bps on top/)
-      expect(fee.description).not.toMatch(/half/)
+      expect(fee.description).toMatch(/50 bps for fees\.near/)
+      expect(fee.description).toMatch(/echoes half of it in the quote/)
+      expect(fee.description).toMatch(/not yet confirmed/)
+      expect(fee.description).not.toMatch(/paid in full/)
     })
 
     test('authenticated: 50/50 split by default, the recipient receives half', async () => {

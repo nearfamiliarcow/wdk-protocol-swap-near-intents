@@ -101,7 +101,7 @@ async function main () {
 
   const dry = await protocol.quoteSwidge(options)
   check(dry.fromTokenAmount === 5_000_000n && dry.toTokenAmount === 4_990_000n, 'dry quote amounts')
-  check(dry.confidential === true, 'confidential default with a custom fetch')
+  check(dry.confidential === false && dry.confidentiality === 'public', 'a custom fetch alone is keyless: public by default')
 
   const result = await protocol.swidge(options)
   check(result.depositAddress === DEPOSIT && result.depositSubmitted === true, 'swidge result')
