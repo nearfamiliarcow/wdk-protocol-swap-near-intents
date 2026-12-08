@@ -1,4 +1,5 @@
 export { default } from "./src/near-intents-swidge-protocol.js";
+export { isValidAddress } from "./src/addresses.js";
 export type SwapOptions = import("@tetherto/wdk-wallet/protocols").SwapOptions;
 export type SwapResult = import("@tetherto/wdk-wallet/protocols").SwapResult;
 export type BridgeOptions = import("@tetherto/wdk-wallet/protocols").BridgeOptions;
@@ -29,5 +30,8 @@ export type NearIntentsActionRequired = import("./src/near-intents-swidge-protoc
 export type NearIntentsSupportedChain = import("./src/near-intents-swidge-protocol.js").NearIntentsSupportedChain;
 export type NearIntentsSupportedToken = import("./src/near-intents-swidge-protocol.js").NearIntentsSupportedToken;
 export type QuoteProvider = import("./src/near-intents-swidge-protocol.js").QuoteProvider;
+export type MaxSwidgeAmountOptions = import("./src/near-intents-swidge-protocol.js").MaxSwidgeAmountOptions;
+export type WaitForCompletionOptions = import("./src/near-intents-swidge-protocol.js").WaitForCompletionOptions;
 export type AppFee = import("./src/referral.js").AppFee;
-export { OneClickApiError, OneClickRequestError } from "./src/errors.js";
+export { OneClickApiError, OneClickRequestError, QuoteAlreadyUsedError, QuoteExpiredError, QuoteVerificationError, QuoteVerificationErrorReason } from "./src/errors.js";
+export { DEFAULT_QUOTE_SIGNING_PUBLIC_KEY, verifyQuoteSignature } from "./src/quote-signature.js";

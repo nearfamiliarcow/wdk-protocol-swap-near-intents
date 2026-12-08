@@ -27,9 +27,22 @@ import {
   WdkError
 } from '@tetherto/wdk-wallet/protocols'
 
+import { AssertionError, ProviderErrorReason, TimeoutError } from '@tetherto/wdk-wallet'
+
 import OneClickClient from './one-click-client.js'
-import { OneClickApiError, OneClickRequestError, copyApiDetails, isPassThroughError } from './errors.js'
+import {
+  OneClickApiError,
+  OneClickRequestError,
+  QuoteAlreadyUsedError,
+  QuoteExpiredError,
+  QuoteVerificationError,
+  QuoteVerificationErrorReason,
+  copyApiDetails,
+  isPassThroughError
+} from './errors.js'
 import { buildReferral, validateAppFees } from './referral.js'
+import { DEFAULT_QUOTE_SIGNING_PUBLIC_KEY, isValidPublicKey, verifyQuoteSignature } from './quote-signature.js'
+import { isValidAddress, sameAddress } from './addresses.js'
 import { DEFAULT_TOKEN_CACHE_TTL_MS, getTokenSnapshot, isNativeToken } from './token-registry.js'
 import {
   detectAccountFamily,
@@ -88,6 +101,9 @@ import {
  * @property {number} [tokenCacheTtlMs] - The time to live of the cached 1Click token list, in ms (default: 10 minutes).
  * @property {number | bigint} [maxNetworkFeeBps] - Default max. network fee, in bps of the input amount (no default cap).
  * @property {number | bigint} [maxProtocolFeeBps] - Default max. protocol fee, in bps of the input amount (no default cap).
+ * @property {string} [quoteSigningPublicKey] - The 1Click quote signing public key ('ed25519:<base58>'), to follow a key rotation without a release (default: the key built into the 1Click SDK).
+ * @property {number} [maxQuoteAgeMs] - The max. age of a quote when its deposit is sent, in ms (default: 120000). Older quotes are refused with QuoteExpiredError.
+ * @property {number} [maxAmountFeeMultiplier] - Native max sends keep this multiple of the network fee estimate for gas (default: 1.5, min. 1).
  */
 
 /**
@@ -95,6 +111,25 @@ import {
  * @property {string | number} [fromChain] - Overrides the configured or detected source chain.
  * @property {'FLEX_INPUT'} [swapType] - Request a FLEX_INPUT swap (exact-in amount, partial deposits accepted). Requires 'fromTokenAmount'.
  * @property {boolean} [confidential] - Overrides the 'confidential' configuration for this call.
+ * @property {boolean} [useMaxAmount] - Spend the max. amount of 'fromToken' (see getMaxSwidgeAmount) instead of 'fromTokenAmount'. On swidge, if the balance or gas no longer covers the quote, the module requotes once with the new max. and reports it ('requoted').
+ */
+
+/**
+ * @typedef {Object} MaxSwidgeAmountOptions
+ * @property {string} fromToken - The source token ('native', a contract address or a 1Click asset id).
+ * @property {string | number} [fromChain] - The source chain (default: configured or detected).
+ * @property {number} [feeMultiplier] - Overrides the 'maxAmountFeeMultiplier' configuration.
+ */
+
+/**
+ * @typedef {Object} WaitForCompletionOptions
+ * @property {number} [intervalMs] - The polling interval, in ms (default: 5000).
+ * @property {number} [timeoutMs] - Give up after this time, in ms (default: 3600000). Throws TimeoutError.
+ * @property {AbortSignal} [signal] - Aborts the wait; the signal's reason is thrown.
+ * @property {number} [notFoundGraceMs] - How long a 404 (deposit not yet seen by 1Click) counts as pending, in ms (default: 120000).
+ * @property {boolean} [returnOnActionRequired] - Return on 'action-required' instead of waiting for the deadline (default: true).
+ * @property {(status: NearIntentsSwidgeStatusResult) => void} [onStatus] - Called with every polled status.
+ * @property {SwidgeStatusOptions} [statusOptions] - Chain hints passed to getSwidgeStatus.
  */
 
 /**
@@ -123,6 +158,8 @@ import {
  * @property {Object} quoteResponse - The full 1Click quote response.
  * @property {number} [expiry] - Unix timestamp (seconds) of the quote deadline; deposits after it are refunded.
  * @property {number} [estimatedDuration] - Estimated duration in seconds after the deposit confirms.
+ * @property {boolean} requoted - True if a max send was requoted because the balance or gas no longer covered the first quote (M4). 'fromTokenAmount' and 'quoteResponse' are those of the new quote.
+ * @property {bigint} [initialFromTokenAmount] - The input amount of the first quote, when requoted.
  */
 
 /**
@@ -175,6 +212,43 @@ import {
  */
 
 const DEFAULT_SLIPPAGE = 0.01
+
+/** Default max. age of a quote when its deposit is sent (M5): 2 minutes. */
+export const DEFAULT_MAX_QUOTE_AGE_MS = 120_000
+
+/** Default gas reserve of native max sends, as a multiple of the fee estimate (M3). */
+export const DEFAULT_MAX_AMOUNT_FEE_MULTIPLIER = 1.5
+
+const DEFAULT_WAIT_INTERVAL_MS = 5_000
+const DEFAULT_WAIT_TIMEOUT_MS = 60 * 60 * 1000
+const DEFAULT_NOT_FOUND_GRACE_MS = 120_000
+
+/** Statuses after which a swidge cannot change any more. */
+const FINAL_STATUSES = new Set(['completed', 'refunded', 'failed', 'expired', 'cancelled'])
+
+/** Transient 1Click failures that waitForCompletion polls through. */
+const TRANSIENT_REASONS = new Set([
+  ProviderErrorReason.NETWORK_ERROR,
+  ProviderErrorReason.REQUEST_TIMEOUT,
+  ProviderErrorReason.INTERNAL_SERVER_ERROR,
+  'RATE_LIMITED'
+])
+
+/** Max. length of a deposit memo sent as a TON text comment. */
+const MAX_TON_COMMENT_LENGTH = 120
+
+/** Base64 prefixes of serialized TON cells (BoC magics); a memo starting so would be sent as a cell. */
+const TON_BOC_PREFIXES = ['te6c', 'aP9l', 'rMOn']
+
+/**
+ * Network fee notes for source chains where a deposit to a new address costs more (S10).
+ *
+ * @type {Record<string, string>}
+ */
+const FIRST_TIME_RECIPIENT_NOTES = {
+  tron: ' 1Click deposit addresses are new accounts: the first transfer to an unactivated Tron address costs extra (account activation, more energy for TRC-20 tokens), which the estimate may not include.',
+  ton: ' 1Click deposit addresses are new: a first jetton transfer also pays for deploying the recipient\'s jetton wallet, which the estimate may not include.'
+}
 
 /** Separator between deposit address and memo in a swidge id. No supported address format contains it. */
 const ID_MEMO_SEPARATOR = '#'
@@ -230,6 +304,61 @@ function toFeeCap (value, name) {
     throw new ValueError(`The '${name}' option must be a non-negative number of basis points.`)
   }
   return cap
+}
+
+/**
+ * @param {unknown} value - A fee multiplier.
+ * @param {string} name - The option name.
+ * @returns {number} The multiplier.
+ * @throws {ValueError} If the multiplier is not a finite number of at least 1.
+ */
+function toFeeMultiplier (value, name) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 1 || value > 100) {
+    throw new ValueError(`The '${name}' option must be a number between 1 and 100.`)
+  }
+  return value
+}
+
+/**
+ * Multiplies a fee by a decimal factor, rounding up.
+ *
+ * @param {bigint} fee - The fee.
+ * @param {number} multiplier - The factor.
+ * @returns {bigint} The product, rounded up.
+ */
+function scaleFee (fee, multiplier) {
+  const scale = 1_000_000n
+  return (fee * BigInt(Math.round(multiplier * 1_000_000)) + scale - 1n) / scale
+}
+
+/**
+ * @param {AbortSignal | undefined} signal - The signal.
+ * @returns {unknown} The abort reason.
+ */
+function abortReason (signal) {
+  return signal?.reason ?? Object.assign(new Error('The operation was aborted.'), { name: 'AbortError' })
+}
+
+/**
+ * Sleeps, waking up early (with a rejection) when the signal aborts.
+ *
+ * @param {number} ms - The delay.
+ * @param {AbortSignal} [signal] - The abort signal.
+ * @returns {Promise<void>}
+ */
+function sleep (ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(abortReason(signal))
+    const onAbort = () => {
+      clearTimeout(timer)
+      reject(abortReason(signal))
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
 }
 
 /**
@@ -370,6 +499,32 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     toFeeCap(config.maxNetworkFeeBps, 'maxNetworkFeeBps')
     toFeeCap(config.maxProtocolFeeBps, 'maxProtocolFeeBps')
 
+    if (config.quoteSigningPublicKey !== undefined && !isValidPublicKey(config.quoteSigningPublicKey)) {
+      throw new ValueError("The 'quoteSigningPublicKey' option must be an ed25519 public key ('ed25519:<base58>').")
+    }
+
+    if (config.maxQuoteAgeMs !== undefined && (!Number.isSafeInteger(config.maxQuoteAgeMs) || config.maxQuoteAgeMs <= 0)) {
+      throw new ValueError("The 'maxQuoteAgeMs' option must be a positive integer (ms).")
+    }
+
+    if (config.maxAmountFeeMultiplier !== undefined) toFeeMultiplier(config.maxAmountFeeMultiplier, 'maxAmountFeeMultiplier')
+
+    /**
+     * The 1Click quote signing public key (K7).
+     *
+     * @protected
+     * @type {string}
+     */
+    this._quoteSigningPublicKey = config.quoteSigningPublicKey ?? DEFAULT_QUOTE_SIGNING_PUBLIC_KEY
+
+    /**
+     * Swidge ids (deposit address + memo) this instance has sent a deposit to (M6).
+     *
+     * @private
+     * @type {Set<string>}
+     */
+    this._usedDeposits = new Set()
+
     /**
      * The token cache scope (the fetch function in use).
      *
@@ -389,22 +544,26 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
 
   /**
    * Quotes the estimated costs and output of a swidge operation. Uses a dry 1Click quote: no
-   * deposit address is created. The network fee is estimated with the account (if it can).
+   * deposit address is created. The quote's signature and echoed request are verified (S1, S2).
+   * The network fee is estimated with the account (if it can).
    *
    * @param {NearIntentsSwidgeOptions} options - The swidge options.
    * @returns {Promise<NearIntentsSwidgeQuote>} The quoted swidge details.
+   * @throws {AccountRequiredError} If 'useMaxAmount' is set and no account is bound.
    * @throws {ReadOnlyAccountRequiredError} If no account is bound and the 'refundAddress' option is missing.
-   * @throws {ValueError} If the swidge options are not valid, or 1Click rejects the request (unsupported pair, amount too low, invalid recipient).
+   * @throws {ValueError} If the swidge options are not valid (including recipient and refund address formats), or 1Click rejects the request (unsupported pair, amount too low, invalid recipient).
    * @throws {InvalidTokenError} If the from or to token is not supported by 1Click on its chain.
-   * @throws {ProviderError} If the 1Click API (or the quote provider) fails or returns an inconsistent quote.
-   * @throws {SwidgeError} If the quoted minimum output is below the 'minAmountOut' option (reason COULD_NOT_MET_THRESHOLD).
+   * @throws {QuoteVerificationError} If the quote's signature is invalid or the quote does not match the request.
+   * @throws {ProviderError} If the 1Click API (or the quote provider) fails.
+   * @throws {SwidgeError} If the quoted minimum output is below the 'minAmountOut' option (reason COULD_NOT_MET_THRESHOLD), or a max. amount is zero (reason INSUFFICIENT_BALANCE).
    */
   async quoteSwidge (options) {
-    const { request, context } = await this._buildQuoteRequest(options, true)
+    const resolved = await this._resolveAmountOptions(options)
+    const { request, context } = await this._buildQuoteRequest(resolved, true)
     const response = await this._requestQuote(request, context)
 
     const amountIn = BigInt(response.quote.amountIn)
-    this._checkMinAmountOut(options, response)
+    this._checkMinAmountOut(resolved, response)
 
     const networkFee = context.address === undefined
       ? undefined
@@ -424,9 +583,11 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
   }
 
   /**
-   * Executes a swidge operation: requests a live 1Click quote, sends exactly the quoted input
-   * amount to the quote's deposit address, then reports the deposit to 1Click. Resolves when
-   * the deposit is broadcast, not when the swap settles; follow it with {@link getSwidgeStatus}.
+   * Executes a swidge operation: requests a live 1Click quote, verifies it (signature, echoed
+   * request, amounts, deposit address, age), checks the balance covers the quoted input and the
+   * gas, sends exactly the quoted input amount to the quote's deposit address, then reports the
+   * deposit to 1Click. Resolves when the deposit is broadcast, not when the swap settles;
+   * follow it with {@link getSwidgeStatus} or {@link waitForCompletion}.
    *
    * @param {NearIntentsSwidgeOptions} options - The swidge options.
    * @param {SwidgeProtocolConfig} [config] - Optional fee caps for this call (maxNetworkFeeBps, maxProtocolFeeBps).
@@ -434,10 +595,13 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {AccountRequiredError} If no account able to send transactions is bound.
    * @throws {DisposalError} If the account has been disposed (passed through unchanged).
    * @throws {PolicyViolationError} If a wallet policy denies the deposit (passed through unchanged).
-   * @throws {ValueError} If the swidge options are not valid, the deposit needs a memo, or 1Click rejects the request.
+   * @throws {ValueError} If the swidge options are not valid, the deposit needs a memo the account cannot attach, or 1Click rejects the request.
    * @throws {InvalidTokenError} If the from or to token is not supported by 1Click on its chain.
-   * @throws {ProviderError} If the 1Click API (or the quote provider) fails, or the quote is inconsistent or expired.
-   * @throws {SwidgeError} If the quoted minimum output is below the 'minAmountOut' option (reason COULD_NOT_MET_THRESHOLD).
+   * @throws {QuoteVerificationError} If the quote's signature is invalid, the quote does not match the request, or the deposit address is not valid.
+   * @throws {QuoteExpiredError} If the quote is past its deadline or older than 'maxQuoteAgeMs'; request a new quote.
+   * @throws {QuoteAlreadyUsedError} If this instance already sent a deposit to the quote's deposit address.
+   * @throws {ProviderError} If the 1Click API (or the quote provider) fails.
+   * @throws {SwidgeError} If the quoted minimum output is below 'minAmountOut' (COULD_NOT_MET_THRESHOLD), the token balance does not cover the input (INSUFFICIENT_TOKEN_BALANCE), or the native balance does not cover the input and gas (INSUFFICIENT_BALANCE).
    * @throws {MaximumFeeExceededError} If the network or protocol fee exceeds the configured cap.
    */
   async swidge (options, config = {}) {
@@ -450,44 +614,37 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       maxProtocolFeeBps: toFeeCap(config?.maxProtocolFeeBps, 'maxProtocolFeeBps') ?? toFeeCap(this._config.maxProtocolFeeBps, 'maxProtocolFeeBps')
     }
 
-    const { request, context } = await this._buildQuoteRequest(options, false)
-    const response = await this._requestQuote(request, context)
+    const resolved = await this._resolveAmountOptions(options)
+    const useMax = options.useMaxAmount === true
+
+    let prepared = await this._prepareDeposit(resolved, caps)
+    let initialFromTokenAmount
+
+    if (prepared.shortfall !== undefined) {
+      if (!useMax) throw prepared.shortfall
+
+      // M4: a max send whose balance or gas moved since the max was computed is requoted once,
+      // with the max recomputed from the fresh balance and the fee estimate of the real deposit.
+      initialFromTokenAmount = prepared.amountIn
+      const max = await this._computeMaxAmount(prepared.context, prepared.networkFee)
+      if (max <= 0n || max >= prepared.amountIn) throw prepared.shortfall
+
+      prepared = await this._prepareDeposit({ ...resolved, fromTokenAmount: max }, caps)
+      if (prepared.shortfall !== undefined) throw prepared.shortfall
+    }
+
+    const { context, response, depositAddress, depositMemo, amountIn, fees, receivedAt } = prepared
     const quote = response.quote
 
-    if (typeof quote.depositAddress !== 'string' || quote.depositAddress.trim() === '') {
-      throw this._quoteError('the live quote has no deposit address', 'INVALID_RESPONSE', response)
-    }
+    // M5: checked again right before sending; balance and fee checks take time.
+    this._checkQuoteFreshness(response, receivedAt)
 
-    const depositAddress = quote.depositAddress
-    const depositMemo = typeof quote.depositMemo === 'string' && quote.depositMemo !== '' ? quote.depositMemo : undefined
+    // M6: one quote, one send. Checked and recorded synchronously, right before the send.
+    const depositId = encodeSwidgeId(depositAddress, depositMemo)
+    if (this._usedDeposits.has(depositId)) throw this._alreadyUsedError(depositAddress, response)
+    this._usedDeposits.add(depositId)
 
-    // D11 memo guard: WDK transfers cannot carry a memo, and a deposit without it can be lost.
-    if (depositMemo !== undefined) {
-      throw new ValueError(`1Click requires a memo for deposits on '${context.sourceChain}', which WDK transfers cannot attach. Nothing was sent.`)
-    }
-
-    const deadline = Date.parse(quote.deadline)
-    if (!Number.isFinite(deadline)) {
-      throw this._quoteError('the live quote has no valid deadline', 'INVALID_RESPONSE', response)
-    }
-    if (Date.now() >= deadline) {
-      throw this._quoteError('the quote expired before the deposit could be sent', 'QUOTE_EXPIRED', response)
-    }
-
-    // M1: the deposit amount is always the quoted amountIn.
-    const amountIn = BigInt(quote.amountIn)
-    if (context.swapType === 'EXACT_INPUT' && amountIn !== context.amount) {
-      throw this._quoteError(`the quoted input ${amountIn} differs from the requested ${context.amount}`, 'QUOTE_MISMATCH', response)
-    }
-
-    this._checkMinAmountOut(options, response)
-
-    const networkFee = await this._estimateNetworkFee(context, depositAddress, amountIn)
-    const fees = this._buildFees(context, response, networkFee)
-
-    this._checkFeeCaps(caps, fees, context, amountIn)
-
-    const deposit = await this._sendDeposit(context, depositAddress, amountIn)
+    const deposit = await this._sendDeposit(context, response, depositAddress, depositMemo, amountIn)
     const hash = typeof deposit?.hash === 'string' && deposit.hash !== '' ? deposit.hash : undefined
 
     // S4: a failed deposit report never fails the swidge, and never loses the hash or address.
@@ -497,7 +654,9 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       depositSubmitError = new ProviderError('The wallet returned no transaction hash; the deposit could not be reported to 1Click.', { reason: 'MISSING_TX_HASH' })
     } else {
       try {
-        await this._client.submitDepositTx({ txHash: hash, depositAddress })
+        const submit = { txHash: hash, depositAddress }
+        if (depositMemo !== undefined) submit.memo = depositMemo
+        await this._client.submitDepositTx(submit)
         depositSubmitted = true
       } catch (error) {
         depositSubmitError = /** @type {Error} */ (error)
@@ -513,7 +672,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     }
 
     return {
-      id: encodeSwidgeId(depositAddress, depositMemo),
+      id: depositId,
       hash,
       fees,
       transactions: hash === undefined ? [] : [{ hash, chain: context.sourceChain, type: 'source' }],
@@ -527,8 +686,108 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       correlationId: response.correlationId,
       quoteSignature: response.signature,
       quoteResponse: response,
-      expiry: Math.floor(deadline / 1000),
-      estimatedDuration: typeof quote.timeEstimate === 'number' ? quote.timeEstimate : undefined
+      expiry: Math.floor(Date.parse(quote.deadline) / 1000),
+      estimatedDuration: typeof quote.timeEstimate === 'number' ? quote.timeEstimate : undefined,
+      requoted: initialFromTokenAmount !== undefined,
+      initialFromTokenAmount
+    }
+  }
+
+  /**
+   * Computes the max. amount of a token the bound account can swidge (M3): the full token
+   * balance for tokens; for the native token, the balance minus the network fee estimate times
+   * 'maxAmountFeeMultiplier' (default 1.5), never negative. Pass the result as
+   * 'fromTokenAmount', or use the 'useMaxAmount' swidge option to also requote on drift (M4).
+   *
+   * @param {MaxSwidgeAmountOptions} options - The options.
+   * @returns {Promise<bigint>} The max. amount, in base units.
+   * @throws {AccountRequiredError} If no account is bound, or it cannot read balances or estimate fees.
+   * @throws {ValueError} If the options are not valid or the source chain cannot be determined.
+   * @throws {InvalidTokenError} If the token is not supported by 1Click on the source chain.
+   * @throws {ProviderError} If the 1Click token list cannot be fetched.
+   */
+  async getMaxSwidgeAmount (options) {
+    if (options === null || typeof options !== 'object') {
+      throw new ValueError('The options must be an object.')
+    }
+
+    const multiplier = options.feeMultiplier === undefined ? undefined : toFeeMultiplier(options.feeMultiplier, 'feeMultiplier')
+
+    if (!this._account) {
+      throw new AccountRequiredError('getMaxSwidgeAmount() requires a wallet account.')
+    }
+
+    const snapshot = await this._getSnapshot()
+    const sourceChain = await this._resolveSourceChain(snapshot, options.fromChain)
+    const originToken = snapshot.resolve(sourceChain, options.fromToken)
+
+    return this._computeMaxAmount({ sourceChain, originToken, snapshot }, undefined, multiplier)
+  }
+
+  /**
+   * Polls the status of a swidge until it is final ('completed', 'refunded', 'failed',
+   * 'expired', 'cancelled') or, by default, 'action-required' (S9). A 404 counts as pending
+   * during 'notFoundGraceMs' (1Click may not have seen the deposit yet); transient API failures
+   * are polled through.
+   *
+   * @param {string} id - The swidge id returned by swidge.
+   * @param {WaitForCompletionOptions} [options] - The polling options.
+   * @returns {Promise<NearIntentsSwidgeStatusResult>} The last status.
+   * @throws {ValueError} If the id or the options are not valid.
+   * @throws {TimeoutError} If the swidge is not final after 'timeoutMs'.
+   * @throws {NoSuchElementError} If 1Click still does not know the id after 'notFoundGraceMs'.
+   * @throws {ProviderError} If the 1Click API fails with a non-transient error.
+   * @throws {Error} The signal's abort reason, if aborted.
+   */
+  async waitForCompletion (id, options = {}) {
+    const {
+      intervalMs = DEFAULT_WAIT_INTERVAL_MS,
+      timeoutMs = DEFAULT_WAIT_TIMEOUT_MS,
+      notFoundGraceMs = DEFAULT_NOT_FOUND_GRACE_MS,
+      returnOnActionRequired = true,
+      signal,
+      onStatus,
+      statusOptions
+    } = options ?? {}
+
+    for (const [name, value] of [['intervalMs', intervalMs], ['timeoutMs', timeoutMs], ['notFoundGraceMs', notFoundGraceMs]]) {
+      if (!Number.isSafeInteger(value) || /** @type {number} */ (value) < 0) {
+        throw new ValueError(`The '${name}' option must be a non-negative integer (ms).`)
+      }
+    }
+    if (onStatus !== undefined && typeof onStatus !== 'function') {
+      throw new ValueError("The 'onStatus' option must be a function.")
+    }
+
+    decodeSwidgeId(id)
+
+    const start = Date.now()
+
+    for (;;) {
+      if (signal?.aborted) throw abortReason(signal)
+
+      let status
+      try {
+        status = await this.getSwidgeStatus(id, statusOptions)
+      } catch (error) {
+        const elapsed = Date.now() - start
+        const notYetSeen = error instanceof NoSuchElementError && elapsed < notFoundGraceMs
+        const transient = error instanceof OneClickApiError && TRANSIENT_REASONS.has(/** @type {string} */ (error.reason))
+        if (!notYetSeen && !transient) throw error
+      }
+
+      if (status !== undefined) {
+        onStatus?.(status)
+        if (FINAL_STATUSES.has(status.status)) return status
+        if (status.status === 'action-required' && returnOnActionRequired) return status
+      }
+
+      const remaining = timeoutMs - (Date.now() - start)
+      if (remaining <= 0) {
+        throw new TimeoutError(`The swidge '${id}' did not complete within ${timeoutMs} ms${status ? ` (last status: ${status.status})` : ''}.`)
+      }
+
+      await sleep(Math.min(intervalMs, remaining), signal)
     }
   }
 
@@ -890,6 +1149,14 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       throw new ReadOnlyAccountRequiredError("Quoting without an account requires the 'refundAddress' option.")
     }
 
+    // S8: catch typos and wrong-chain addresses before 1Click sees them.
+    if (!isValidAddress(destinationChain, recipient)) {
+      throw new ValueError(`The recipient '${recipient}' is not a valid address on '${destinationChain}'.`)
+    }
+    if (!isValidAddress(sourceChain, refundTo)) {
+      throw new ValueError(`The refund address '${refundTo}' is not a valid address on '${sourceChain}'.`)
+    }
+
     const deadlineMs = this._config.deadlineMs ?? getDefaultDeadlineMs(sourceChain)
 
     const request = {
@@ -988,23 +1255,361 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       throw this._quoteError(`the quote's referral '${response.quoteRequest.referral}' is not '${request.referral}'`, 'QUOTE_MISMATCH', response)
     }
 
+    this._verifyQuote(request, response)
+
     return response
   }
 
   /**
-   * Builds a provider error about a quote response.
+   * Builds a verification error about a quote response.
    *
    * @private
    * @param {string} problem - What is wrong.
    * @param {string} reason - The error reason.
    * @param {any} response - The quote response.
-   * @returns {ProviderError} The error.
+   * @returns {QuoteVerificationError} The error.
    */
   _quoteError (problem, reason, response) {
     const correlationId = typeof response?.correlationId === 'string' ? response.correlationId : undefined
-    const error = new ProviderError(`Unusable 1Click quote: ${problem}.${correlationId ? ` (correlationId: ${correlationId})` : ''} Nothing was sent.`, { reason })
-    error.correlationId = correlationId
-    return error
+    return new QuoteVerificationError(`Unusable 1Click quote: ${problem}.${correlationId ? ` (correlationId: ${correlationId})` : ''} Nothing was sent.`, { reason, correlationId })
+  }
+
+  /**
+   * Verifies a quote against the request that produced it (S1, S2): the 1Click signature, the
+   * echoed request fields, and the quoted amounts.
+   *
+   * @private
+   * @param {any} request - The quote request.
+   * @param {any} response - The quote response.
+   * @throws {QuoteVerificationError} If the signature is invalid or anything does not match.
+   */
+  _verifyQuote (request, response) {
+    const { INVALID_SIGNATURE, QUOTE_MISMATCH } = QuoteVerificationErrorReason
+
+    if (!verifyQuoteSignature(response, this._quoteSigningPublicKey)) {
+      throw this._quoteError(typeof response.signature === 'string'
+        ? 'the 1Click signature does not match the quote'
+        : 'the quote is not signed', INVALID_SIGNATURE, response)
+    }
+
+    const echoed = response.quoteRequest
+
+    for (const field of ['dry', 'swapType', 'originAsset', 'destinationAsset', 'depositType', 'recipientType', 'refundType', 'referral', 'amount', 'slippageTolerance']) {
+      if (echoed[field] !== request[field]) {
+        throw this._quoteError(`the quote's ${field} '${echoed[field]}' is not the requested '${request[field]}'`, QUOTE_MISMATCH, response)
+      }
+    }
+
+    for (const field of ['recipient', 'refundTo']) {
+      if (!sameAddress(echoed[field], request[field])) {
+        throw this._quoteError(`the quote's ${field} '${echoed[field]}' is not the requested '${request[field]}'`, QUOTE_MISMATCH, response)
+      }
+    }
+
+    const confidentiality = echoed.confidentiality ?? 'public'
+    if (confidentiality !== request.confidentiality) {
+      throw this._quoteError(`the quote's confidentiality '${confidentiality}' is not the requested '${request.confidentiality}'`, QUOTE_MISMATCH, response)
+    }
+
+    const fees = (list) => JSON.stringify((Array.isArray(list) ? list : []).map(fee => [fee?.recipient, fee?.fee]))
+    if (fees(echoed.appFees) !== fees(request.appFees)) {
+      throw this._quoteError("the quote's app fees are not the requested ones", QUOTE_MISMATCH, response)
+    }
+
+    const quote = response.quote
+    const amount = BigInt(request.amount)
+    const amountIn = BigInt(quote.amountIn)
+    const amountOut = BigInt(quote.amountOut)
+    const minAmountOut = BigInt(quote.minAmountOut)
+
+    if (amountIn <= 0n) {
+      throw this._quoteError('the quoted input is zero', QUOTE_MISMATCH, response)
+    }
+
+    if (request.swapType === 'EXACT_OUTPUT') {
+      if (amountOut < amount) {
+        throw this._quoteError(`the quoted output ${amountOut} is below the requested ${amount}`, QUOTE_MISMATCH, response)
+      }
+      if (isIntegerString(quote.minAmountIn) && BigInt(quote.minAmountIn) > amountIn) {
+        throw this._quoteError(`the quoted min. input ${quote.minAmountIn} exceeds the max. input ${amountIn}`, QUOTE_MISMATCH, response)
+      }
+    } else if (amountIn !== amount) {
+      throw this._quoteError(`the quoted input ${amountIn} differs from the requested ${amount}`, QUOTE_MISMATCH, response)
+    }
+
+    if (minAmountOut > amountOut) {
+      throw this._quoteError(`the quoted min. output ${minAmountOut} exceeds the output ${amountOut}`, QUOTE_MISMATCH, response)
+    }
+  }
+
+  /**
+   * Resolves the amount options: with 'useMaxAmount', replaces it by 'fromTokenAmount' set to
+   * the max. amount (M3).
+   *
+   * @private
+   * @param {NearIntentsSwidgeOptions} options - The swidge options.
+   * @returns {Promise<NearIntentsSwidgeOptions>} The options with an explicit amount.
+   * @throws {ValueError} If 'useMaxAmount' is combined with an amount.
+   * @throws {SwidgeError} If the max. amount is zero.
+   */
+  async _resolveAmountOptions (options) {
+    if (options === null || typeof options !== 'object') {
+      throw new ValueError('The swidge options must be an object.')
+    }
+
+    const { useMaxAmount, ...rest } = options
+    if (useMaxAmount === undefined || useMaxAmount === false) return rest
+    if (useMaxAmount !== true) throw new ValueError("The 'useMaxAmount' option must be a boolean.")
+
+    for (const name of ['fromTokenAmount', 'toTokenAmount']) {
+      if (rest[name] !== undefined && rest[name] !== null) {
+        throw new ValueError(`The 'useMaxAmount' option cannot be combined with '${name}'.`)
+      }
+    }
+
+    const max = await this.getMaxSwidgeAmount({ fromToken: rest.fromToken, fromChain: rest.fromChain })
+    if (max <= 0n) {
+      throw new SwidgeError(`The account has no spendable balance of '${rest.fromToken}' after reserving gas. Nothing was sent.`, {
+        reason: SwidgeErrorReason.INSUFFICIENT_BALANCE
+      })
+    }
+
+    return { ...rest, fromTokenAmount: max }
+  }
+
+  /**
+   * Requests and verifies a live quote, then runs every check that does not need the network
+   * besides the account: deposit address, memo support, deadline and age, reuse, min. output,
+   * fee estimate, fee caps and balances. Nothing is sent.
+   *
+   * @private
+   * @param {NearIntentsSwidgeOptions} options - The swidge options, with an explicit amount.
+   * @param {{ maxNetworkFeeBps?: number, maxProtocolFeeBps?: number }} caps - The fee caps.
+   * @returns {Promise<{ context: QuoteContext, response: any, depositAddress: string, depositMemo?: string, amountIn: bigint, networkFee?: bigint, fees: SwidgeFee[], receivedAt: number, shortfall?: SwidgeError }>}
+   *   The deposit, and the balance error if the balances do not cover it.
+   */
+  async _prepareDeposit (options, caps) {
+    const { request, context } = await this._buildQuoteRequest(options, false)
+    const response = await this._requestQuote(request, context)
+    const receivedAt = Date.now()
+    const quote = response.quote
+
+    if (typeof quote.depositAddress !== 'string' || quote.depositAddress.trim() === '') {
+      throw this._quoteError('the live quote has no deposit address', QuoteVerificationErrorReason.INVALID_RESPONSE, response)
+    }
+
+    const depositAddress = quote.depositAddress
+    if (!isValidAddress(context.sourceChain, depositAddress)) {
+      throw this._quoteError(`the deposit address '${depositAddress}' is not a valid '${context.sourceChain}' address`, QuoteVerificationErrorReason.INVALID_DEPOSIT_ADDRESS, response)
+    }
+
+    const depositMemo = typeof quote.depositMemo === 'string' && quote.depositMemo !== '' ? quote.depositMemo : undefined
+
+    // D11 memo guard: attach the memo where the account can, else refuse before sending.
+    if (depositMemo !== undefined) this._checkMemoSupport(context, depositMemo)
+
+    if (!Number.isFinite(Date.parse(quote.deadline))) {
+      throw this._quoteError('the live quote has no valid deadline', QuoteVerificationErrorReason.INVALID_RESPONSE, response)
+    }
+    this._checkQuoteFreshness(response, receivedAt)
+
+    if (this._usedDeposits.has(encodeSwidgeId(depositAddress, depositMemo))) {
+      throw this._alreadyUsedError(depositAddress, response)
+    }
+
+    // M1: the deposit amount is always the quoted amountIn.
+    const amountIn = BigInt(quote.amountIn)
+
+    this._checkMinAmountOut(options, response)
+
+    const networkFee = await this._estimateNetworkFee(context, depositAddress, amountIn, depositMemo)
+    const fees = this._buildFees(context, response, networkFee)
+
+    this._checkFeeCaps(caps, fees, context, amountIn)
+
+    const shortfall = await this._checkBalances(context, amountIn, networkFee)
+
+    return { context, response, depositAddress, depositMemo, amountIn, networkFee, fees, receivedAt, shortfall }
+  }
+
+  /**
+   * Refuses quotes past their deadline or older than 'maxQuoteAgeMs' (M5). The age counts from
+   * when the module received the quote, and from the quote's signed timestamp (a quote
+   * provider could hand out an old quote).
+   *
+   * @private
+   * @param {any} response - The quote response.
+   * @param {number} receivedAt - When the module received the quote (ms since epoch).
+   * @throws {QuoteExpiredError} If the quote is expired or stale.
+   */
+  _checkQuoteFreshness (response, receivedAt) {
+    const now = Date.now()
+    const correlationId = typeof response.correlationId === 'string' ? response.correlationId : undefined
+    const suffix = `${correlationId ? ` (correlationId: ${correlationId})` : ''} Nothing was sent; request a new quote.`
+
+    if (now >= Date.parse(response.quote.deadline)) {
+      throw new QuoteExpiredError(`The 1Click quote expired at ${response.quote.deadline}.${suffix}`, { reason: 'QUOTE_EXPIRED', correlationId })
+    }
+
+    const maxAge = this._config.maxQuoteAgeMs ?? DEFAULT_MAX_QUOTE_AGE_MS
+    const issuedAt = Date.parse(response.timestamp)
+    const age = Math.max(now - receivedAt, Number.isFinite(issuedAt) ? now - issuedAt : 0)
+
+    if (age > maxAge) {
+      throw new QuoteExpiredError(`The 1Click quote is ${Math.round(age / 1000)} s old, more than 'maxQuoteAgeMs' (${maxAge} ms).${suffix}`, { reason: 'QUOTE_STALE', correlationId })
+    }
+  }
+
+  /**
+   * @private
+   * @param {string} depositAddress - The deposit address.
+   * @param {any} response - The quote response.
+   * @returns {QuoteAlreadyUsedError} The error.
+   */
+  _alreadyUsedError (depositAddress, response) {
+    const correlationId = typeof response?.correlationId === 'string' ? response.correlationId : undefined
+    return new QuoteAlreadyUsedError(`A deposit was already sent to the 1Click deposit address '${depositAddress}': one quote, one send. Nothing was sent; request a new quote.`, { correlationId })
+  }
+
+  /**
+   * Tells whether the account pays the deposit's network fee in the source chain's native
+   * token. Gasless and smart accounts (D18) pay it in the token or through a sponsor; they are
+   * handled in a later version through this hook.
+   *
+   * @protected
+   * @param {QuoteContext | { sourceChain: string, originToken: OneClickToken }} context - The quote context.
+   * @returns {boolean} True if the fee is paid in the native token.
+   */
+  _paysNetworkFeeInNative (context) { // eslint-disable-line no-unused-vars
+    return true
+  }
+
+  /**
+   * Checks that the balances cover the deposit (M2): native deposits need balance >= amount +
+   * fee; token deposits need token balance >= amount and native balance >= fee. Checks the
+   * account cannot run (no getBalance/getTokenBalance) are skipped. Account errors pass through.
+   *
+   * @private
+   * @param {QuoteContext} context - The quote context.
+   * @param {bigint} amountIn - The deposit amount.
+   * @param {bigint | undefined} networkFee - The fee estimate, if known.
+   * @returns {Promise<SwidgeError | undefined>} The balance error, if the balances do not cover the deposit.
+   */
+  async _checkBalances (context, amountIn, networkFee) {
+    const account = /** @type {any} */ (this._account)
+    const fee = this._paysNetworkFeeInNative(context) ? networkFee ?? 0n : 0n
+    const symbol = context.originToken.symbol
+    const nativeSymbol = getChainInfo(context.sourceChain).nativeToken ?? 'native token'
+
+    if (isNativeToken(context.originToken)) {
+      if (typeof account.getBalance !== 'function') return undefined
+      const balance = BigInt(await account.getBalance())
+      if (balance < amountIn + fee) {
+        return new SwidgeError(`Insufficient ${symbol} balance: ${balance} < ${amountIn} (input) + ${fee} (estimated gas). Nothing was sent.`, {
+          reason: SwidgeErrorReason.INSUFFICIENT_BALANCE
+        })
+      }
+      return undefined
+    }
+
+    if (typeof account.getTokenBalance === 'function') {
+      const balance = BigInt(await account.getTokenBalance(context.originToken.contractAddress))
+      if (balance < amountIn) {
+        return new SwidgeError(`Insufficient ${symbol} balance: ${balance} < ${amountIn}. Nothing was sent.`, {
+          reason: SwidgeErrorReason.INSUFFICIENT_TOKEN_BALANCE
+        })
+      }
+    }
+
+    if (fee > 0n && typeof account.getBalance === 'function') {
+      const native = BigInt(await account.getBalance())
+      if (native < fee) {
+        return new SwidgeError(`Insufficient ${nativeSymbol} for gas: ${native} < ${fee} (estimated gas of the ${symbol} deposit). Nothing was sent.`, {
+          reason: SwidgeErrorReason.INSUFFICIENT_BALANCE
+        })
+      }
+    }
+
+    return undefined
+  }
+
+  /**
+   * Computes the max. input amount (M3).
+   *
+   * @private
+   * @param {{ sourceChain: string, originToken: OneClickToken, snapshot: TokenSnapshot }} context - The source chain and token.
+   * @param {bigint} [knownFee] - A fee estimate of the real deposit; the reserve covers the larger of it and a fresh estimate.
+   * @param {number} [multiplier] - The fee multiplier (default: the configuration, else 1.5).
+   * @returns {Promise<bigint>} The max. amount.
+   * @throws {AccountRequiredError} If the account cannot read balances or estimate fees.
+   */
+  async _computeMaxAmount (context, knownFee, multiplier) {
+    const account = /** @type {any} */ (this._account)
+
+    if (!isNativeToken(context.originToken)) {
+      if (typeof account.getTokenBalance !== 'function') {
+        throw new AccountRequiredError('The max. amount of a token requires an account that supports getTokenBalance().')
+      }
+      return BigInt(await account.getTokenBalance(context.originToken.contractAddress))
+    }
+
+    if (typeof account.getBalance !== 'function') {
+      throw new AccountRequiredError('The max. amount requires an account that supports getBalance().')
+    }
+
+    const balance = BigInt(await account.getBalance())
+    if (balance <= 0n || !this._paysNetworkFeeInNative(context)) return balance > 0n ? balance : 0n
+
+    if (typeof account.quoteSendTransaction !== 'function') {
+      throw new AccountRequiredError('The max. native amount requires an account that supports quoteSendTransaction() to reserve gas.')
+    }
+
+    const self = await account.getAddress()
+
+    // Fees can depend on the amount (UTXO input selection); some wallets refuse to estimate a
+    // send of the full balance (it leaves nothing for gas), so fall back to half of it.
+    let estimate
+    let lastError
+    for (const value of [balance, balance / 2n > 0n ? balance / 2n : 1n]) {
+      try {
+        estimate = await this._estimateNetworkFee(context, self, value)
+        break
+      } catch (error) {
+        if (isPassThroughError(error)) throw error
+        lastError = error
+      }
+    }
+
+    if (estimate === undefined && lastError !== undefined) throw lastError
+    if (estimate === undefined) {
+      throw new AccountRequiredError('The account returned no fee estimate; the max. native amount cannot be computed.')
+    }
+
+    const fee = knownFee !== undefined && knownFee > estimate ? knownFee : estimate
+    const reserve = scaleFee(fee, multiplier ?? this._config.maxAmountFeeMultiplier ?? DEFAULT_MAX_AMOUNT_FEE_MULTIPLIER)
+
+    return balance > reserve ? balance - reserve : 0n
+  }
+
+  /**
+   * Checks that the account can attach a deposit memo (D11, S6). Only native TON sends can carry
+   * one (as a text comment, the 'body' of wdk-wallet-ton's sendTransaction).
+   *
+   * @private
+   * @param {QuoteContext} context - The quote context.
+   * @param {string} memo - The deposit memo.
+   * @throws {ValueError} If the memo cannot be attached.
+   */
+  _checkMemoSupport (context, memo) {
+    const tonNative = context.sourceChain === 'ton' && isNativeToken(context.originToken)
+
+    if (!tonNative) {
+      throw new ValueError(`1Click requires a memo for this deposit on '${context.sourceChain}', which this account cannot attach to a ${isNativeToken(context.originToken) ? 'native send' : 'token transfer'}. Nothing was sent.`)
+    }
+
+    if (!/^[\x20-\x7e]+$/.test(memo) || memo.length > MAX_TON_COMMENT_LENGTH || TON_BOC_PREFIXES.some(prefix => memo.startsWith(prefix))) {
+      throw new ValueError(`The 1Click deposit memo '${memo.slice(0, 40)}' cannot be sent safely as a TON text comment. Nothing was sent.`)
+    }
   }
 
   /**
@@ -1061,19 +1666,20 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * Errors from the account (including policy and disposal errors) pass through unchanged.
    *
    * @private
-   * @param {QuoteContext} context - The quote context.
+   * @param {{ originToken: OneClickToken }} context - The quote context.
    * @param {string} to - The deposit (or placeholder) address.
    * @param {bigint} amount - The deposit amount.
+   * @param {string} [memo] - The deposit memo (native TON only, sent as a text comment).
    * @returns {Promise<bigint | undefined>} The fee, in the source chain's native base units.
    */
-  async _estimateNetworkFee (context, to, amount) {
+  async _estimateNetworkFee (context, to, amount, memo) {
     const account = /** @type {any} */ (this._account)
     if (!account) return undefined
 
     let quote
     if (isNativeToken(context.originToken)) {
       if (typeof account.quoteSendTransaction !== 'function') return undefined
-      quote = await account.quoteSendTransaction({ to, value: amount })
+      quote = await account.quoteSendTransaction(memo === undefined ? { to, value: amount } : { to, value: amount, body: memo })
     } else {
       if (typeof account.quoteTransfer !== 'function') return undefined
       quote = await account.quoteTransfer({ token: context.originToken.contractAddress, recipient: to, amount })
@@ -1089,18 +1695,35 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * Sends the deposit: a native send for native tokens, a token transfer otherwise. Errors
    * from the account (including policy and disposal errors) pass through unchanged.
    *
+   * A deposit memo is attached as the TON text comment ('body'); any other memo was refused
+   * before (D11).
+   *
    * @private
    * @param {QuoteContext} context - The quote context.
+   * @param {any} response - The verified quote response.
    * @param {string} depositAddress - The deposit address.
+   * @param {string | undefined} depositMemo - The deposit memo.
    * @param {bigint} amount - The deposit amount (always the quoted amountIn).
    * @returns {Promise<{ hash?: string, fee?: bigint }>} The wallet's result.
+   * @throws {AssertionError} If the amount or address is not the quote's (M1); never expected.
    */
-  async _sendDeposit (context, depositAddress, amount) {
+  async _sendDeposit (context, response, depositAddress, depositMemo, amount) {
     const account = /** @type {any} */ (this._account)
 
+    // M1: assert right before signing that the deposit is exactly the quoted input.
+    if (amount !== BigInt(response.quote.amountIn) || depositAddress !== response.quote.depositAddress) {
+      throw new AssertionError('The deposit does not match the quote (amountIn, depositAddress). Nothing was sent.')
+    }
+
     if (isNativeToken(context.originToken)) {
+      if (depositMemo !== undefined) {
+        this._checkMemoSupport(context, depositMemo)
+        return account.sendTransaction({ to: depositAddress, value: amount, body: depositMemo })
+      }
       return account.sendTransaction({ to: depositAddress, value: amount })
     }
+
+    if (depositMemo !== undefined) this._checkMemoSupport(context, depositMemo)
 
     if (typeof account.transfer !== 'function') {
       throw new AccountRequiredError('swidge() of a token requires an account that supports transfer().')
@@ -1129,7 +1752,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
         token: context.snapshot.getNative(context.sourceChain)?.assetId ?? 'native',
         chain: context.sourceChain,
         included: false,
-        description: 'Estimated gas of the deposit transaction on the source chain.'
+        description: `Estimated gas of the deposit transaction on the source chain.${FIRST_TIME_RECIPIENT_NOTES[context.sourceChain] ?? ''}`
       })
     }
 

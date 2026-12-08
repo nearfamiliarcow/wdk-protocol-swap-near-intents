@@ -31,6 +31,7 @@ import {
   EVM_ADDRESS,
   SECRET_KEY,
   SOL_ADDRESS,
+  TEST_SIGNING_PUBLIC_KEY,
   TON_ADDRESS,
   TON_NATIVE_ASSET,
   TON_USDT,
@@ -50,7 +51,7 @@ const EXACT_OUT = { fromToken: BASE_USDC, toToken: ARB_USDC, toChain: 'arbitrum'
 
 function setup ({ account = createAccount(), api = {}, config = {} } = {}) {
   const fetch = createFakeApi(api)
-  const protocol = new NearIntentsSwidgeProtocol(account, { fetch, retryDelayMs: 1, ...config })
+  const protocol = new NearIntentsSwidgeProtocol(account, { fetch, retryDelayMs: 1, quoteSigningPublicKey: TEST_SIGNING_PUBLIC_KEY, ...config })
   return { protocol, fetch, account }
 }
 
@@ -195,7 +196,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       const quoteProvider = jest.fn(async (request) => echoQuote('quote-live-base-usdc-arb-usdc.json', { ...request, referral: undefined }))
       const { protocol, account } = setup({ config: { quoteProvider } })
 
-      await expect(protocol.swidge(EXACT_IN)).rejects.toMatchObject({ name: 'ProviderError', reason: 'QUOTE_MISMATCH' })
+      await expect(protocol.swidge(EXACT_IN)).rejects.toMatchObject({ name: 'QuoteVerificationError', reason: 'QUOTE_MISMATCH' })
       expect(account.transfer).not.toHaveBeenCalled()
     })
 
@@ -227,7 +228,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       const fake = createFakeApi()
       const spy = jest.spyOn(globalThis, 'fetch').mockImplementation(fake)
       try {
-        const protocol = new NearIntentsSwidgeProtocol(createAccount())
+        const protocol = new NearIntentsSwidgeProtocol(createAccount(), { quoteSigningPublicKey: TEST_SIGNING_PUBLIC_KEY })
         await protocol.quoteSwidge(EXACT_IN)
         expect(spy).toHaveBeenCalled()
       } finally {
@@ -454,7 +455,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
     test('quotes without an account given fromChain, recipient and refundAddress', async () => {
       const fetch = createFakeApi()
-      const protocol = new NearIntentsSwidgeProtocol(undefined, { fetch, fromChain: 'base' })
+      const protocol = new NearIntentsSwidgeProtocol(undefined, { fetch, fromChain: 'base', quoteSigningPublicKey: TEST_SIGNING_PUBLIC_KEY })
 
       await expect(protocol.quoteSwidge(EXACT_IN)).rejects.toBeInstanceOf(ValueError)
       await expect(protocol.quoteSwidge({ ...EXACT_IN, recipient: EVM_ADDRESS })).rejects.toBeInstanceOf(ReadOnlyAccountRequiredError)
@@ -464,7 +465,7 @@ describe('NearIntentsSwidgeProtocol', () => {
     })
 
     test('throws ValueError without an account or fromChain', async () => {
-      const protocol = new NearIntentsSwidgeProtocol(undefined, { fetch: createFakeApi() })
+      const protocol = new NearIntentsSwidgeProtocol(undefined, { fetch: createFakeApi(), quoteSigningPublicKey: TEST_SIGNING_PUBLIC_KEY })
       await expect(protocol.quoteSwidge({ ...EXACT_IN, recipient: EVM_ADDRESS, refundAddress: EVM_ADDRESS })).rejects.toThrow(/fromChain/)
     })
 
@@ -549,7 +550,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         ['a null body', () => null]
       ])('a quote with %s is a ProviderError', async (_, quote) => {
         const { protocol } = setup({ api: { quote } })
-        await expect(protocol.quoteSwidge(EXACT_IN)).rejects.toMatchObject({ name: 'ProviderError', reason: 'INVALID_RESPONSE' })
+        await expect(protocol.quoteSwidge(EXACT_IN)).rejects.toMatchObject({ name: 'QuoteVerificationError', reason: 'INVALID_RESPONSE' })
       })
     })
 
@@ -714,7 +715,8 @@ describe('NearIntentsSwidgeProtocol', () => {
       expect(swap.hash).toBe(DEPOSIT_ADDRESS)
       expect(swap.tokenInAmount).toBe(5_000_000n)
 
-      const bridge = await protocol.bridge({ token: BASE_USDC, targetChain: 'arbitrum', recipient: EVM_ADDRESS, amount: 5_000_000n })
+      // M6: a second deposit needs a new quote (new deposit address), so use a fresh instance.
+      const bridge = await setup().protocol.bridge({ token: BASE_USDC, targetChain: 'arbitrum', recipient: EVM_ADDRESS, amount: 5_000_000n })
       expect(bridge.hash).toBe(DEPOSIT_ADDRESS)
       expect(bridge.fee).toBe(2_000_000_000_000n)
       expect(bridge.bridgeFee).toBe(5300n)
@@ -725,7 +727,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       await expect(readOnly.protocol.swidge(EXACT_IN)).rejects.toBeInstanceOf(AccountRequiredError)
       expect(readOnly.fetch).not.toHaveBeenCalled()
 
-      const none = new NearIntentsSwidgeProtocol(undefined, { fetch: createFakeApi(), fromChain: 'base' })
+      const none = new NearIntentsSwidgeProtocol(undefined, { fetch: createFakeApi(), fromChain: 'base', quoteSigningPublicKey: TEST_SIGNING_PUBLIC_KEY })
       await expect(none.swidge(EXACT_IN)).rejects.toBeInstanceOf(AccountRequiredError)
     })
 

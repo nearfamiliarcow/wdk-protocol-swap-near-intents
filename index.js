@@ -45,8 +45,21 @@
 /** @typedef {import('./src/near-intents-swidge-protocol.js').NearIntentsSupportedChain} NearIntentsSupportedChain */
 /** @typedef {import('./src/near-intents-swidge-protocol.js').NearIntentsSupportedToken} NearIntentsSupportedToken */
 /** @typedef {import('./src/near-intents-swidge-protocol.js').QuoteProvider} QuoteProvider */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').MaxSwidgeAmountOptions} MaxSwidgeAmountOptions */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').WaitForCompletionOptions} WaitForCompletionOptions */
 /** @typedef {import('./src/referral.js').AppFee} AppFee */
 
 export { default } from './src/near-intents-swidge-protocol.js'
 
-export { OneClickApiError, OneClickRequestError } from './src/errors.js'
+export {
+  OneClickApiError,
+  OneClickRequestError,
+  QuoteAlreadyUsedError,
+  QuoteExpiredError,
+  QuoteVerificationError,
+  QuoteVerificationErrorReason
+} from './src/errors.js'
+
+export { DEFAULT_QUOTE_SIGNING_PUBLIC_KEY, verifyQuoteSignature } from './src/quote-signature.js'
+
+export { isValidAddress } from './src/addresses.js'

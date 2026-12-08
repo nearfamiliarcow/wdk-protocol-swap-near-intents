@@ -5,7 +5,7 @@ import { SwidgeProtocol } from '@tetherto/wdk-wallet/protocols'
 
 import NearIntentsSwidgeProtocol from '../index.js'
 
-import { BASE_USDC, ARB_USDC, EVM_ADDRESS, SECRET_KEY, createAccount, createFakeApi } from './helpers.js'
+import { BASE_USDC, ARB_USDC, EVM_ADDRESS, SECRET_KEY, TEST_SIGNING_PUBLIC_KEY, createAccount, createFakeApi } from './helpers.js'
 
 const SEED = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'
 
@@ -35,7 +35,7 @@ describe('registration through wdk core (T1, A8)', () => {
     const fetch = createFakeApi()
     const wdk = new WDK(SEED)
       .registerWallet('base', FakeEvmWalletManager, {})
-      .registerProtocol('base', 'near-intents', NearIntentsSwidgeProtocol, { fetch, apiKey: SECRET_KEY, appName: 'Registry Test' })
+      .registerProtocol('base', 'near-intents', NearIntentsSwidgeProtocol, { fetch, apiKey: SECRET_KEY, appName: 'Registry Test', quoteSigningPublicKey: TEST_SIGNING_PUBLIC_KEY })
 
     const account = await wdk.getAccount('base', 0)
     const protocol = account.getSwidgeProtocol('near-intents')

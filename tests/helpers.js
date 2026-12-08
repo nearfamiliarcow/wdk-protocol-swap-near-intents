@@ -1,6 +1,26 @@
 import { readFileSync } from 'fs'
 
 import { jest } from '@jest/globals'
+import { ed25519 } from '@noble/curves/ed25519.js'
+import { base58 } from '@scure/base'
+
+import { quoteHash } from '../src/quote-signature.js'
+
+/**
+ * A test-only quote signing key. Unit tests sign the quotes the fake API returns with it and
+ * configure its public key ('quoteSigningPublicKey'); the live fixtures are checked against
+ * the real 1Click key in quote-signature.test.js.
+ */
+const TEST_SIGNING_SEED = new Uint8Array(32).fill(7)
+export const TEST_SIGNING_PUBLIC_KEY = `ed25519:${base58.encode(ed25519.getPublicKey(TEST_SIGNING_SEED))}`
+
+/** Signs a quote response with the test key (sets 'timestamp' if missing). */
+export function signQuote (response) {
+  response.timestamp ??= new Date().toISOString()
+  const signature = ed25519.sign(new TextEncoder().encode(quoteHash(response)), TEST_SIGNING_SEED)
+  response.signature = `ed25519:${base58.encode(signature)}`
+  return response
+}
 
 export const BASE_USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913'
 export const BASE_USDC_ASSET = 'nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near'
@@ -55,12 +75,17 @@ export function echoQuote (fixtureName, request, overrides = {}) {
     quote.timeWhenInactive = quote.deadline
   }
 
-  return {
+  const { sign = true, ...rest } = overrides
+
+  const response = {
     ...fixture,
-    quoteRequest: { ...fixture.quoteRequest, ...request, depositMode: 'SIMPLE' },
-    ...overrides,
-    quote: { ...quote, ...(overrides.quote ?? {}) }
+    quoteRequest: { ...fixture.quoteRequest, appFees: [], ...request, depositMode: 'SIMPLE' },
+    timestamp: new Date().toISOString(),
+    ...rest,
+    quote: { ...quote, ...(rest.quote ?? {}) }
   }
+
+  return sign ? signQuote(response) : response
 }
 
 /**
@@ -125,12 +150,16 @@ export function createAccount ({
   chainId = 8453n,
   readOnly = false,
   fee = 2_000_000_000_000n,
-  hash = '0xdeposit-hash'
+  hash = '0xdeposit-hash',
+  balance = 10n ** 21n,
+  tokenBalance = 10n ** 15n
 } = {}) {
   const Class = namedClass(className)
   const account = new Class()
 
   account.getAddress = jest.fn(async () => address)
+  account.getBalance = jest.fn(async () => balance)
+  account.getTokenBalance = jest.fn(async () => tokenBalance)
   account.quoteSendTransaction = jest.fn(async () => ({ fee }))
   account.quoteTransfer = jest.fn(async () => ({ fee }))
 

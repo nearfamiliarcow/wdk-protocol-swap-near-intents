@@ -113,6 +113,81 @@ export class OneClickRequestError extends ValueError {
 }
 
 /**
+ * Reasons of {@link QuoteVerificationError}.
+ *
+ * @readonly
+ * @enum {string}
+ */
+export const QuoteVerificationErrorReason = {
+  /** The response is not a usable quote (missing fields, non-integer amounts, no deposit address). */
+  INVALID_RESPONSE: 'INVALID_RESPONSE',
+  /** The 1Click signature is missing or does not match the quote. */
+  INVALID_SIGNATURE: 'INVALID_SIGNATURE',
+  /** The echoed request or the quoted amounts do not match what the module asked for. */
+  QUOTE_MISMATCH: 'QUOTE_MISMATCH',
+  /** The deposit address is not a valid address on the source chain. */
+  INVALID_DEPOSIT_ADDRESS: 'INVALID_DEPOSIT_ADDRESS'
+}
+
+/**
+ * Thrown when a quote fails the on-device checks before any deposit (S1, S2): bad signature,
+ * echoed request or amounts that differ from the request, or an invalid deposit address.
+ * Nothing was sent. Carries the 1Click correlation id when the quote has one.
+ */
+export class QuoteVerificationError extends ProviderError {
+  /**
+   * @param {string} message - The error's message.
+   * @param {{ reason: string, correlationId?: string, cause?: unknown }} options - The error's details.
+   */
+  constructor (message, options) {
+    super(message, { reason: options.reason, cause: options.cause })
+
+    this.name = 'QuoteVerificationError'
+
+    /** @type {string | undefined} */
+    this.correlationId = options.correlationId
+  }
+}
+
+/**
+ * Thrown when a quote is past its deadline or older than the 'maxQuoteAgeMs' limit (M5).
+ * Nothing was sent; request a new quote. Reason 'QUOTE_EXPIRED' or 'QUOTE_STALE'.
+ */
+export class QuoteExpiredError extends ProviderError {
+  /**
+   * @param {string} message - The error's message.
+   * @param {{ reason: 'QUOTE_EXPIRED' | 'QUOTE_STALE', correlationId?: string }} options - The error's details.
+   */
+  constructor (message, options) {
+    super(message, { reason: options.reason })
+
+    this.name = 'QuoteExpiredError'
+
+    /** @type {string | undefined} */
+    this.correlationId = options.correlationId
+  }
+}
+
+/**
+ * Thrown when a quote's deposit address was already used for a deposit by this protocol
+ * instance (M6: one quote, one send). Nothing was sent.
+ */
+export class QuoteAlreadyUsedError extends ProviderError {
+  /**
+   * @param {string} message - The error's message.
+   * @param {{ correlationId?: string }} [options] - The error's details.
+   */
+  constructor (message, options = {}) {
+    super(message, { reason: 'QUOTE_ALREADY_USED' })
+
+    this.name = 'QuoteAlreadyUsedError'
+
+    /** @type {string | undefined} */
+    this.correlationId = options.correlationId
+  }
+}
+
+/**
  * Copies the 1Click request details (status, correlation id, body) from one error onto another.
  *
  * @template {Error} E

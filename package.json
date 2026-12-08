@@ -34,6 +34,9 @@
     "test:coverage": "cross-env NODE_OPTIONS=--experimental-vm-modules jest --coverage"
   },
   "dependencies": {
+    "@noble/curves": "2.5.0",
+    "@noble/hashes": "2.5.0",
+    "@scure/base": "2.4.0",
     "@tetherto/wdk-wallet": "1.0.0-beta.28",
     "bare-wdk-runtime": "^3.0.2"
   },

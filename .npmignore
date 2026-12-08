@@ -6,6 +6,7 @@ tsconfig.json
 .claude
 CLAUDE.md
 AGENTS.md
+NOTES-FOR-DOCS.md
 .editorconfig
 .env
 .env.*

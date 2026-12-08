@@ -5,3 +5,8 @@ This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 
 It builds on the WDK base classes from @tetherto/wdk-wallet
 (Copyright Tether Operations Limited, Apache License 2.0).
+
+src/quote-signature.js ports the quote signature check of
+@defuse-protocol/one-click-sdk-typescript (Copyright Defuse Protocol, ISC license).
+
+It uses @noble/curves, @noble/hashes and @scure/base (Copyright Paul Miller, MIT license).

@@ -16,6 +16,8 @@
 
 import { InvalidTokenError, ValueError } from '@tetherto/wdk-wallet/protocols'
 
+import { isValidAssetId, looksLikeAssetId } from './addresses.js'
+
 /** @typedef {import('./one-click-client.js').default} OneClickClient */
 /** @typedef {import('./one-click-client.js').OneClickToken} OneClickToken */
 
@@ -145,6 +147,11 @@ export class TokenSnapshot {
       const native = this.nativeByChain.get(chain)
       if (!native) throw new InvalidTokenError(`1Click lists no native token on chain '${chain}'.`, {})
       return native
+    }
+
+    // S8: a raw asset id must be well-formed before it is looked up.
+    if (looksLikeAssetId(ref) && !isValidAssetId(ref)) {
+      throw new ValueError(`The 1Click asset id '${ref}' is not well-formed (expected 'nep141:...', 'nep245:...' or 'nep171:...').`)
     }
 
     const byAsset = this.byAssetId.get(ref)
