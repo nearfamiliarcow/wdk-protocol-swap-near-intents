@@ -338,6 +338,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
      * @param {string} problem - What is wrong.
      * @param {string} reason - The error reason.
      * @param {any} response - The quote response.
+     * @param {string} [hint] - An optional explanation, starting with a space, put at the end.
      * @returns {QuoteVerificationError} The error.
      */
     private _quoteError;
@@ -356,7 +357,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
      * Checks the app fees 1Click echoed against the requested ones (S1, W1). The recipients must
      * match exactly and in the same order. Each echoed fee must equal the requested fee or, in
      * keyless mode only, half of it (rounded down or up): live keyless quotes echo 'fee: 50' as 25
-     * and 25 as 13, while the output impact stays about the requested fee.
+     * and 25 as 13, while the output impact stays about the requested fee. So a keyless
+     * 'fee: 1' may be echoed as 0 (floor of 1/2); this is accepted, as the echo is not the charge.
      *
      * @private
      * @param {AppFee[] | undefined} requested - The requested app fees.
@@ -555,7 +557,9 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
      */
     private _sendDeposit;
     /**
-     * Builds the itemised fees (A4).
+     * Builds the itemised fees (A4). Affiliate fees are listed as requested; the payout split
+     * between the recipient and 1Click (keyed: 50/50 by default) is per 1Click docs, to be
+     * confirmed in the mainnet test.
      *
      * @private
      * @param {QuoteContext} context - The quote context.

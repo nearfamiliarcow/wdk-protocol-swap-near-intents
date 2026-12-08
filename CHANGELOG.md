@@ -6,54 +6,41 @@ Record every release. For each breaking change, add the steps callers need to mi
 
 ## [Unreleased]
 
-### Fixed
-
-- Keyless quotes with `appFees` no longer fail. 1Click echoes each keyless app fee at half (live: `fee: 50` as 25, 25 as 13). The echo check now accepts, in keyless mode only, the requested fee or half of it (rounded down or up), with the same recipients in the same order; anything else is still `QUOTE_MISMATCH`. Quotes and results have a new `appFeesEchoed` field.
-- A custom `fetch` alone no longer counts as an authenticated path: the default is `public` and the keyless app fee limit (475 bps) applies. `apiKey`, `baseUrl` and `quoteProvider` are unchanged. Migration: if your `fetch` adds the partner key, pass the key as `apiKey` (or set `confidential: true`).
-- `waitForCompletion` no longer lists `cancelled` as final; the module never returns it.
-
-### Changed
-
-- `QuoteVerificationError` `INVALID_SIGNATURE` message: "The 1Click quote was refused because its 1Click signature did not verify. No funds were sent.", followed by a hint when the cause is known (Bitcoin on either side, or a deprecated asset with its current replacement).
-- Clear `OneClickRequestError` messages for `Incorrect depositMode` (memo deposit chains are not supported as a source) and for a bare `Failed to get quote` (the amount may be below the route minimum, or the pair unsupported). 1Click's text is kept in the message and in `apiMessage`.
-- The keyless affiliate fee description no longer says the recipient receives the full fee; the keyless payout split is not confirmed yet.
-- README: fees rewritten from published and live numbers; Bitcoin documented as blocked (source and destination); exports, error reasons, `getMaxSwidgeAmount` and `waitForCompletion` options, gasless max-send reserve and status documented.
-
-### Known issues
-
-- Bitcoin is blocked as a source and as a destination: every 1Click quote with BTC on either side (keyless and keyed) fails signature verification, so the module refuses it before sending anything. Reported as an open item for 1Click.
-- Quotes for 1Click's legacy `(DEPRECATED)` HOT-bridge natives (BNB Chain, Polygon, Avalanche, Plasma) fail signature verification. `'native'` never selects them; a caller passing such an asset id directly gets `INVALID_SIGNATURE` with the current asset id in the message.
-
-### Verified
-
-- Live dry quotes (2026-12-08): Solana, TON and ETH-native origin quotes verify; keyed `appFees` are echoed unchanged; a 50 bps app fee lowered the output by about 50 bps keyless and keyed. Fixtures in `tests/live-quotes.test.js`.
-- Keyed live dry quotes (2026-12-08): confidential `basic` quotes are accepted and echo `confidentiality: 'basic'` for exact-in, exact-out and FLEX_INPUT, with valid production signatures. FLEX_INPUT works with confidentiality; `amountIn` equals the requested amount. The responses are unit-test fixtures (`tests/live-keyed.test.js`). `CONFIDENTIAL_FLEX_INPUT_UNSUPPORTED` stays as a defensive fallback only.
+First release. Nothing has been published yet, so there is nothing to migrate from.
 
 ### Added
 
 - `NearIntentsSwidgeProtocol` (default export), a `SwidgeProtocol` for the NEAR Intents 1Click API: `quoteSwidge`, `swidge`, `getSwidgeStatus`, `getSupportedChains`, `getSupportedTokens`, plus `swap`/`bridge` from the base class.
-- Exact-in, exact-out and FLEX_INPUT swaps (`swapType` per call or in config; `ANY_INPUT` rejected). FLEX_INPUT status details (`minAmountIn`, `depositedAmount`, refunds below `minAmountIn`).
-- Confidential (`basic`) swaps by default whenever an authenticated path (`apiKey`, `baseUrl`, `quoteProvider`) is configured (a custom `fetch` alone does not count, see Fixed), public in keyless mode; `confidential` override per call and in config. `ConfidentialSwapError` when 1Click refuses a confidential quote (no partner key, or FLEX_INPUT not accepted); never downgraded to public. Quotes and results expose `confidential` / `confidentiality`.
+- Exact-in, exact-out and FLEX_INPUT swaps (`swapType` per call or in config; `ANY_INPUT` rejected). FLEX_INPUT status details (`minAmountIn`, `depositedAmount`, refunds below `minAmountIn`). Keyed live dry quotes (2026-12-08) showed FLEX_INPUT works with confidentiality; `CONFIDENTIAL_FLEX_INPUT_UNSUPPORTED` stays as a defensive fallback only.
+- Auth modes: keyless, `apiKey` (`X-API-Key`), `baseUrl` proxy, `quoteProvider` backend, custom `fetch`. The key is held in a private field. `apiKey`, `baseUrl` and `quoteProvider` count as authenticated; `baseUrl` means your proxy adds the key (a plain forwarder without a key should not set it, or should set `confidential: false`). A custom `fetch` alone is keyless.
+- Custom `fetch` that adds the key itself: set `confidential: true` for confidential swaps. The keyless 475 bps app fee cap and the keyless echo rule still apply to such a fetch-only setup; pass the key as `apiKey` to get the 500 bps limit.
+- Confidential (`basic`) swaps by default on an authenticated path, public in keyless mode; `confidential` override per call and in config. `ConfidentialSwapError` when 1Click refuses a confidential quote (no partner key, or FLEX_INPUT not accepted); never downgraded to public. Quotes and results expose `confidential` / `confidentiality`.
 - Gasless and smart accounts (ERC-4337, Solana gasless, TON gasless, Tron gas-free), detected by duck-typing: balance checks and max amounts account for fees paid in a token or sponsored; `networkFeeMode` and `hashType` on quotes/results; `reportDepositTransaction(id, txHash)` for wallets that return an operation id instead of the on-chain hash.
 - Bare runtime smoke test (`npm run test:bare`).
-- Auth modes: keyless, `apiKey` (`X-API-Key`), `baseUrl` proxy, `quoteProvider` backend, custom `fetch`. The key is held in a private field.
 - Referral tag `tether-wdk` or `<appname>-tether-wdk`, set on every quote and checked on the returned quote.
-- App fees with validation (integer bps, non-empty recipient). 1Click caps the total fee, including its own share, at 500 bps: app fees may total at most 475 bps in pure keyless mode (1Click adds 25 bps) and 500 bps on an authenticated path. A 1Click rejection of the fees throws a clear `OneClickRequestError`.
-- Live token list with a 10-minute cache; WDK chain names, EVM chain ids and 1Click chain ids accepted.
-- Source chains: EVM chains listed by 1Click, Bitcoin, Solana, TON, Tron, Aptos.
-- Status mapping, including `action-required` with shortfall and deadline for incomplete deposits and `expired` for deposits never made (`expired` is derived by the module from the deadline, not a 1Click status, and the result has `derived: true`).
+- App fees with validation (integer bps, non-empty recipient). 1Click documents a 500 bps total cap including its own share: app fees may total at most 475 bps keyless (1Click adds 25 bps; a higher total is rejected locally by the module) and 500 bps on an authenticated path. A 1Click rejection of the fees throws a clear `OneClickRequestError`.
+- App fee echo check: with a key the echo must equal the request. Keyless, 1Click echoes each fee at half (live: `fee: 50` as 25, 25 as 13), so the module accepts the requested fee or half of it (rounded down or up), with the same recipients in the same order; a keyless 1 bps fee can round to 0. Quotes and results have `appFeesEchoed`.
+- Affiliate fee descriptions: with an API key, the split is 50/50 by default per 1Click docs, to be confirmed in the mainnet test; keyless, the payout split is not confirmed yet.
+- Live token list with a 10-minute cache; WDK chain names, EVM chain ids and 1Click chain ids accepted. `'native'` never selects a `(DEPRECATED)` 1Click asset.
+- Source chains: EVM chains listed by 1Click, Solana, TON, Tron, Aptos. Bitcoin is listed but blocked (see Known issues).
+- Status mapping, including `action-required` with shortfall and deadline for incomplete deposits and `expired` for deposits never made (`expired` is derived by the module from the deadline, not a 1Click status, and the result has `derived: true`). The module never returns `cancelled`, `refund-pending` or `partial`.
 - Itemised fees (network, protocol, affiliate) and the optional `maxNetworkFeeBps` / `maxProtocolFeeBps` caps.
-- Request timeouts, bounded GET retries with backoff, and typed errors (`OneClickApiError`, `OneClickRequestError`) with HTTP status, correlation id and a truncated body.
+- Request timeouts, bounded GET retries with backoff, and typed errors (`OneClickApiError`, `OneClickRequestError`) with HTTP status, correlation id and a truncated body. Clear `OneClickRequestError` messages for `Incorrect depositMode` (memo deposit chains are not supported as a source) and for a bare `Failed to get quote` (the amount may be below the route minimum, or the pair unsupported); 1Click's text is kept in the message and in `apiMessage`.
 - Deposit-submit failures reported on the result (`depositSubmitted`, `depositSubmitError`) without losing the transaction hash or deposit address.
-- Quote verification before any deposit: 1Click ed25519 signature (built-in key, `quoteSigningPublicKey` override), echoed request (assets, recipient, refund, swap type, referral, confidentiality, deposit/recipient/refund types, amount, slippage, app fees), quoted amounts and deposit address format. Typed `QuoteVerificationError`.
-- Address format checks for recipient, refund and deposit addresses (EVM, Solana, Bitcoin, TON, Tron, Aptos, NEAR) and asset id format checks.
+- Quote verification before any deposit: 1Click ed25519 signature (built-in key, `quoteSigningPublicKey` override), echoed request (assets, recipient, refund, swap type, referral, confidentiality, deposit/recipient/refund types, amount, slippage, app fees), quoted amounts and deposit address format. Typed `QuoteVerificationError`. Every message has the form "Unusable 1Click quote: <problem>. (correlationId: ...) Nothing was sent.", for `INVALID_SIGNATURE` followed by a hint when the cause is likely known (Bitcoin on either side, or a deprecated asset with its current replacement).
+- Address format checks for recipient, refund and deposit addresses (EVM, Solana, Bitcoin, TON, Tron, Aptos, NEAR) and asset id format checks. Bitcoin addresses are checked, but Bitcoin routes are blocked (see Known issues).
 - Short-deposit protections: deposit is always `quote.amountIn` (asserted), balance and gas check before sending, `getMaxSwidgeAmount()` and the `useMaxAmount` option with one requote on drift (`requoted` on the result), `maxQuoteAgeMs` (default 2 min) with `QuoteExpiredError`, one send per deposit address across all protocol instances of the process (`QuoteAlreadyUsedError`).
 - Deposit memos attached as the TON text comment for native TON deposits; refused elsewhere before sending.
-- `waitForCompletion(id, options)` polling helper with interval, timeout, abort signal and a grace period for deposits 1Click has not seen yet.
+- `waitForCompletion(id, options)` polling helper with interval, timeout, abort signal and a grace period for deposits 1Click has not seen yet; transient errors are polled through.
 - Network fee notes for first transfers to new Tron and TON addresses.
-- README written from the finished code; every code example lives in `examples/` and runs in the unit tests.
+- README written from the finished code and from live dry quotes (2026-12-08); every code example lives in `examples/` and runs in the unit tests. Live responses are unit-test fixtures (`tests/live-quotes.test.js`, `tests/live-keyed.test.js`).
 - Mainnet test harness (`npm run test:mainnet`, not run by `npm test`): opt-in flag, per-run USD cap, seed from the shell only, tx hashes printed for the docs.
 - The npm package ships only `index.js`, `bare.js`, `src/`, `types/` and the license and changelog files (`files` in package.json).
 - Security policy: report vulnerabilities through the NEAR Intents bug bounty on HackenProof. Support via the NEAR Intents Telegram community and GitHub issues.
-- Affiliate fee descriptions state who receives what: with an API key, 1Click splits the fee 50/50 by default; keyless, see Changed.
 - Copyright holder: Defuse Labs (license headers, NOTICE, `package.json` author).
+
+### Known issues
+
+- Bitcoin does not work: it is blocked as a source and as a destination. Every 1Click quote with BTC on either side that we tried fails signature verification (2026-12-08: BTC to Arbitrum USDC keyless and keyed, BTC to Solana, Solana to BTC, Base USDC to BTC), so the module refuses it before sending anything. Reported as an open item for 1Click.
+- Quotes for 1Click's legacy `(DEPRECATED)` HOT-bridge natives (BNB Chain, Polygon, Avalanche, Plasma) fail signature verification. `'native'` never selects them; a caller passing such an asset id directly gets `INVALID_SIGNATURE` with the current asset id in the message.
+- The app fee payout split (keyed 50/50 by default per 1Click docs; keyless not documented) is to be confirmed in the mainnet test.

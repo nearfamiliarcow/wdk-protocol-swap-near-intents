@@ -71,6 +71,20 @@ describe('TokenSnapshot', () => {
     expect(snapshot.resolve(chain, 'native').assetId).toBe(current)
   })
 
+  test("a '(' in the symbol outranks the nep141 preference (deprecated nep141 vs current nep245)", () => {
+    const tokens = [
+      { assetId: 'nep141:old.native.near', blockchain: 'zz', symbol: 'ZZ_(DEPRECATED)', decimals: 18 },
+      { assetId: 'nep245:v2_1.omni.hot.tg:999_11111111111111111111', blockchain: 'zz', symbol: 'ZZ', decimals: 18 },
+      { assetId: 'nep141:old.usd.near', blockchain: 'zz', symbol: 'USD(DEPRECATED)', decimals: 6, contractAddress: '0xabc' },
+      { assetId: 'nep245:v2_1.omni.hot.tg:999_usd', blockchain: 'zz', symbol: 'USD', decimals: 6, contractAddress: '0xabc' }
+    ]
+    for (const list of [tokens, [...tokens].reverse()]) {
+      const synthetic = new TokenSnapshot(list, 0)
+      expect(synthetic.resolve('zz', 'native').assetId).toBe('nep245:v2_1.omni.hot.tg:999_11111111111111111111')
+      expect(synthetic.resolve('zz', '0xabc').assetId).toBe('nep245:v2_1.omni.hot.tg:999_usd')
+    }
+  })
+
   test('never selects a (DEPRECATED) asset when a current one exists (whole live token list)', () => {
     for (const chain of snapshot.chains) {
       const natives = snapshot.tokens.filter(t => t.blockchain === chain && !t.contractAddress)

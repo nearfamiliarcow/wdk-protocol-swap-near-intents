@@ -394,7 +394,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       expect(fetch.callsTo('quote')[0].body.appFees).toEqual(appFees)
       expect(quote.appFeesEchoed).toEqual(appFees)
       expect(quote.fees.filter(f => f.type === 'affiliate')).toEqual([
-        { type: 'affiliate', amount: 25_000n, token: BASE_USDC_ASSET, chain: 'base', included: true, description: expect.stringMatching(/^App fee of 50 bps for fees\.near\. .*fees\.near receives half of it by default\.$/) },
+        { type: 'affiliate', amount: 25_000n, token: BASE_USDC_ASSET, chain: 'base', included: true, description: expect.stringMatching(/^App fee of 50 bps for fees\.near\. .*50\/50 by default, custom terms via the Partner Portal\.$/) },
         { type: 'affiliate', amount: 12_500n, token: BASE_USDC_ASSET, chain: 'base', included: true, description: expect.stringContaining('partner.near') }
       ])
     })
@@ -970,6 +970,18 @@ describe('NearIntentsSwidgeProtocol', () => {
       expect(result.rawStatus).toBe(raw)
       // Every status 1Click reports is passed through, never marked as derived.
       expect(result.derived).toBeUndefined()
+    })
+
+    test("never maps any raw status to 'cancelled', 'refund-pending' or 'partial' (README claim)", async () => {
+      const raws = ['PENDING_DEPOSIT', 'KNOWN_DEPOSIT_TX', 'PROCESSING', 'INCOMPLETE_DEPOSIT', 'SUCCESS', 'REFUNDED', 'FAILED', 'CANCELLED', 'REFUND_PENDING', 'PARTIAL', 'SOMETHING_NEW', '']
+      const past = { quote: { deadline: new Date(Date.now() - 1000).toISOString() } }
+      for (const raw of raws) {
+        for (const overrides of [{}, past]) {
+          const { protocol } = setup({ api: { status: () => statusResponse(raw, overrides) } })
+          const { status } = await protocol.getSwidgeStatus(DEPOSIT_ADDRESS)
+          expect(['cancelled', 'refund-pending', 'partial']).not.toContain(status)
+        }
+      }
     })
 
     test('maps the live PENDING_DEPOSIT fixture (deadline in the future)', async () => {

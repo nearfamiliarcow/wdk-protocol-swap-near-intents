@@ -1444,7 +1444,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     const snapshot = context?.snapshot
 
     if (assets.includes(BTC_ASSET_ID) || assets.some(id => snapshot?.byAssetId.get(id)?.blockchain === 'btc')) {
-      return ' Known 1Click issue: quotes with Bitcoin as the source or the destination currently fail signature verification, so Bitcoin is blocked until 1Click fixes it.'
+      return ' This is likely the known 1Click issue: quotes with Bitcoin as the source or the destination currently fail signature verification, so Bitcoin is blocked until 1Click fixes it.'
     }
 
     for (const id of assets) {
@@ -1465,11 +1465,12 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @param {string} problem - What is wrong.
    * @param {string} reason - The error reason.
    * @param {any} response - The quote response.
+   * @param {string} [hint] - An optional explanation, starting with a space, put at the end.
    * @returns {QuoteVerificationError} The error.
    */
-  _quoteError (problem, reason, response) {
+  _quoteError (problem, reason, response, hint = '') {
     const correlationId = typeof response?.correlationId === 'string' ? response.correlationId : undefined
-    return new QuoteVerificationError(`Unusable 1Click quote: ${problem}.${correlationId ? ` (correlationId: ${correlationId})` : ''} Nothing was sent.`, { reason, correlationId })
+    return new QuoteVerificationError(`Unusable 1Click quote: ${problem}.${correlationId ? ` (correlationId: ${correlationId})` : ''} Nothing was sent.${hint}`, { reason, correlationId })
   }
 
   /**
@@ -1488,14 +1489,10 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     if (!verifyQuoteSignature(response, this._quoteSigningPublicKey)) {
       // W2: live quotes with Bitcoin on either side, and quotes for '(DEPRECATED)' assets,
       // currently fail here (cause on 1Click's side). Fail closed: an unverified quote is never used.
-      const correlationId = typeof response?.correlationId === 'string' ? response.correlationId : undefined
-      const problem = typeof response.signature === 'string'
-        ? 'its 1Click signature did not verify'
-        : 'it is not signed'
-      const hint = typeof response.signature === 'string' ? this._signatureFailureHint(request, context) : ''
-      throw new QuoteVerificationError(`The 1Click quote was refused because ${problem}. No funds were sent.${hint}${correlationId ? ` (correlationId: ${correlationId})` : ''}`, {
-        reason: INVALID_SIGNATURE, correlationId
-      })
+      if (typeof response?.signature !== 'string') {
+        throw this._quoteError('it is not signed', INVALID_SIGNATURE, response)
+      }
+      throw this._quoteError('its 1Click signature did not verify', INVALID_SIGNATURE, response, this._signatureFailureHint(request, context))
     }
 
     const echoed = response.quoteRequest
@@ -1553,7 +1550,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * Checks the app fees 1Click echoed against the requested ones (S1, W1). The recipients must
    * match exactly and in the same order. Each echoed fee must equal the requested fee or, in
    * keyless mode only, half of it (rounded down or up): live keyless quotes echo 'fee: 50' as 25
-   * and 25 as 13, while the output impact stays about the requested fee.
+   * and 25 as 13, while the output impact stays about the requested fee. So a keyless
+   * 'fee: 1' may be echoed as 0 (floor of 1/2); this is accepted, as the echo is not the charge.
    *
    * @private
    * @param {AppFee[] | undefined} requested - The requested app fees.
@@ -2109,7 +2107,9 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
   }
 
   /**
-   * Builds the itemised fees (A4).
+   * Builds the itemised fees (A4). Affiliate fees are listed as requested; the payout split
+   * between the recipient and 1Click (keyed: 50/50 by default) is per 1Click docs, to be
+   * confirmed in the mainnet test.
    *
    * @private
    * @param {QuoteContext} context - The quote context.
@@ -2161,7 +2161,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
         chain: context.sourceChain,
         included: true,
         description: this._authenticated
-          ? `App fee of ${appFee.fee} bps for ${appFee.recipient}. With an API key 1Click takes its share from this fee (50/50 by default, custom terms via the Partner Portal), so ${appFee.recipient} receives half of it by default.`
+          ? `App fee of ${appFee.fee} bps for ${appFee.recipient}. With an API key 1Click takes its share from this fee: per 1Click docs (to be confirmed in the mainnet test) the split is 50/50 by default, custom terms via the Partner Portal.`
           : `App fee of ${appFee.fee} bps for ${appFee.recipient}. Without an API key 1Click echoes half of it in the quote ('appFeesEchoed') while the output drops by about the full fee; the payout split is not yet confirmed. 1Click's own keyless service fee is separate.`
       })
     }

@@ -152,6 +152,16 @@ describe('confidential by default (D8, A2)', () => {
       const quote = await protocol.quoteSwidge(EXACT_IN)
       expect(quote.appFeesEchoed).toEqual([{ recipient: 'fees.near', fee: 25 }])
     })
+
+    test('a baseUrl proxy is authenticated: a halved echo is a QUOTE_MISMATCH (fails closed)', async () => {
+      const appFees = [{ recipient: 'fees.near', fee: 50 }]
+      const { protocol, fetch, account } = setup({
+        config: { appFees },
+        api: { quote: (r) => echoQuote('quote-dry-base-usdc-arb-usdc.json', r, { quoteRequest: { ...r, depositMode: 'SIMPLE', appFees: [{ recipient: 'fees.near', fee: 25 }] } }) }
+      })
+      await expect(protocol.quoteSwidge(EXACT_IN)).rejects.toMatchObject({ reason: 'QUOTE_MISMATCH' })
+      nothingSent(account, fetch)
+    })
   })
 
   test('options set to undefined are not an authenticated path', async () => {
@@ -860,12 +870,12 @@ describe('app fee cap (K6; docs: 500 bps total including 1Click\'s share)', () =
       expect(fee.description).not.toMatch(/paid in full/)
     })
 
-    test('authenticated: 50/50 split by default, the recipient receives half', async () => {
+    test('authenticated: 50/50 split by default, per 1Click docs and not yet confirmed', async () => {
       const { protocol } = keyless({ config: { apiKey: SECRET_KEY, appFees: fees(50) } })
       const fee = affiliate(await protocol.quoteSwidge(EXACT_IN))
       expect(fee.description).toMatch(/50 bps for fees\.near/)
       expect(fee.description).toMatch(/50\/50 by default/)
-      expect(fee.description).toMatch(/fees\.near receives half of it by default/)
+      expect(fee.description).toMatch(/per 1Click docs \(to be confirmed in the mainnet test\)/)
       expect(fee.description).not.toMatch(/paid in full/)
     })
   })

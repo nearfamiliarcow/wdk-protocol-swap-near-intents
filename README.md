@@ -76,7 +76,7 @@ Every option is optional.
 | Option | Default | What it does |
 |---|---|---|
 | `apiKey` | none | Partner API key, sent as `X-API-Key`. See "Get a partner API key". |
-| `baseUrl` | `https://1click.chaindefuser.com` | 1Click API url, for example your proxy. |
+| `baseUrl` | `https://1click.chaindefuser.com` | 1Click API url, for example your proxy. Setting it means your proxy adds the key: it counts as authenticated (see "Confidentiality"). |
 | `fetch` | global `fetch` | Custom fetch for every 1Click request. On its own it does not count as authenticated (see "Confidentiality"). |
 | `quoteProvider` | none | `async (request) => response`. Your backend fetches quotes. Status, tokens and deposit reports still go to `baseUrl`. |
 | `appName` | none | Sets the referral to `<appname>-tether-wdk`. |
@@ -85,7 +85,7 @@ Every option is optional.
 | `swapType` | `'EXACT_INPUT'` | `'FLEX_INPUT'` makes every exact-in swap flexible. |
 | `fromChain` | from the account | Source chain: WDK name (`'arbitrum'`), 1Click id (`'arb'`) or EVM chain id (`42161`). |
 | `defaultSlippage` | `0.01` | Slippage as a decimal (0.01 = 1%). |
-| `deadlineMs` | 30 min, 2 h for Bitcoin | How long the deposit address accepts deposits. |
+| `deadlineMs` | 30 min, 2 h for Bitcoin (Bitcoin is blocked, see "Chains") | How long the deposit address accepts deposits. |
 | `quoteWaitingTimeMs` | API default | How long 1Click waits for solver quotes. |
 | `maxQuoteAgeMs` | `120000` | Maximum age of a quote when its deposit is sent. |
 | `maxAmountFeeMultiplier` | `1.5` | Gas reserve of max sends, as a multiple of the fee estimate (1 to 100). |
@@ -184,8 +184,8 @@ The key is kept in a private field. It is not in the protocol's config, in error
 1Click can handle a swap as `basic` (confidential) or `public`.
 
 - Default: `basic` when an authenticated path is configured: `apiKey`, `baseUrl` or `quoteProvider`. `public` in keyless mode, because 1Click answers keyless confidential quotes with HTTP 401.
-- A custom `fetch` alone is keyless: it may only log or wrap requests. The default stays `public` and the keyless app fee limit applies. If your `fetch` adds the key, set `confidential: true`, or better pass the key as `apiKey`.
-- A `baseUrl` counts as authenticated even if your proxy adds no key. Such a setup gets the 401. Add a key, or set `confidential: false`.
+- A custom `fetch` alone is keyless: it may only log or wrap requests. The default stays `public` and the keyless app fee rules apply (475 bps cap, half echo accepted). If your `fetch` adds the key, set `confidential: true` for confidential swaps; the 475 bps cap still applies. Pass the key as `apiKey` to get the 500 bps limit.
+- A `baseUrl` counts as authenticated even if your proxy adds no key (or points at 1Click itself). This fails closed: such a setup gets the 401 for confidential quotes, the 500 bps limit that 1Click then rejects above 475, and a `QUOTE_MISMATCH` on the keyless half echo of app fees. A plain forwarding proxy without a key should not set `baseUrl`, or should set `confidential: false` and keep app fees within the keyless rules.
 - Override with `confidential` in the config or per call. The per-call value wins.
 - If 1Click refuses a confidential quote, the module throws `ConfidentialSwapError`. It never retries as public on its own. Nothing is sent.
 - Quotes and results have `confidential` (boolean) and `confidentiality` (`'basic'` or `'public'`).
@@ -236,7 +236,7 @@ export function withAppFee (account) {
 
 App fees must be whole bps with a non-empty recipient. The limits and how 1Click charges them are in [Fees and caps](#fees-and-caps). A 1Click rejection of the fees throws `OneClickRequestError` (a `ValueError`) that names the total and the rule.
 
-Quotes and results have `appFeesEchoed`: the app fees as 1Click repeated them in the quote. With a key they equal `appFees`. Keyless, 1Click echoes half of each fee (rounded either way, `fee: 50` as 25, 25 as 13). The module accepts exactly that and refuses any other echo with `QuoteVerificationError` (`QUOTE_MISMATCH`).
+Quotes and results have `appFeesEchoed`: the app fees as 1Click repeated them in the quote. With a key they equal `appFees`. Keyless, 1Click echoes half of each fee (rounded either way, `fee: 50` as 25, 25 as 13). The module accepts exactly that and refuses any other echo with `QuoteVerificationError` (`QUOTE_MISMATCH`). So a keyless 1 bps app fee can be echoed, and accepted, as 0.
 
 ## Supported chains and operations
 
@@ -244,9 +244,9 @@ Quotes and results have `appFeesEchoed`: the app fees as 1Click repeated them in
 
 - Destinations: every chain in the live 1Click token list.
 - Sources: the chains Tether ships a WDK wallet for and 1Click lists: EVM chains (Ethereum, Base, Arbitrum, Optimism, Polygon, BNB Chain, Avalanche and others the module knows), Bitcoin, Solana, TON, Tron and Aptos.
-- Bitcoin is listed but blocked as a source and as a destination until 1Click fixes its Bitcoin quote signatures. Every 1Click quote with BTC on either side fails signature verification (seen on 2026-12-08, keyless and keyed: BTC to Arbitrum USDC, Solana and ETH, and Solana and Base USDC to BTC). The module refuses those quotes with `QuoteVerificationError` (`INVALID_SIGNATURE`) before sending anything, so no funds move. The error message names the Bitcoin issue.
+- Bitcoin is listed but blocked as a source and as a destination until 1Click fixes its Bitcoin quote signatures. Every 1Click quote with BTC on either side that we tried fails signature verification (2026-12-08: BTC to Arbitrum USDC keyless and keyed, BTC to Solana, Solana to BTC, and Base USDC to BTC; keyed was tested with BTC as the source only). The module refuses those quotes with `QuoteVerificationError` (`INVALID_SIGNATURE`) before sending anything, so no funds move. The error message says the cause is likely the known Bitcoin issue.
 - Verified on the same day: EVM natives (Base, Ethereum, Arbitrum, Optimism, Scroll, Robinhood, Gnosis, Berachain, Monad, X Layer, ADI), Solana, TON, Aptos and EVM USDC routes.
-- `'native'` always resolves to the current 1Click asset. The legacy `(DEPRECATED)` HOT-bridge natives (for example `nep245:v2_1.omni.hot.tg:56_...` on BNB Chain, also Polygon, Avalanche and Plasma) fail signature verification; their replacements (`nep141:bnb.omdep.near`, `pol.omdep.near`, `avax.omdep.near`) verify. If you pass a deprecated asset id yourself, the quote is refused and the error names the current asset id to use.
+- `'native'` always resolves to the current 1Click asset. The legacy `(DEPRECATED)` HOT-bridge natives (for example `nep245:v2_1.omni.hot.tg:56_...` on BNB Chain, also Polygon, Avalanche and Plasma) fail signature verification; their replacements (`nep141:bnb.omdep.near`, `pol.omdep.near`, `avax.omdep.near`, and `nep141:plasma.omft.near` on Plasma) verify. If you pass a deprecated asset id yourself, the quote is refused and the error names the current asset id to use.
 - `getSupportedChains()` reads the live list. Each chain has `sourceSupported`. An EVM chain the module does not know yet is a destination only.
 - Not supported as source: Spark (not in the 1Click list), XRP and Stellar (no WDK wallet). XRP and Stellar work as destinations with plain addresses.
 - The source chain comes from the account: the wallet class for Bitcoin, Solana, TON, Tron and Aptos, the provider's chain id for EVM. Set `fromChain` if it cannot be detected.
@@ -436,17 +436,17 @@ Published in the 1Click docs ([Fee configuration](https://docs.near-intents.org/
 
 | | Without app fees | With `appFees` |
 |---|---|---|
-| Keyless | Published: 25 bps to 1Click. Observed lower on stablecoin routes (keyless and keyed outputs for USDC Base to USDC Arbitrum differed by about 1 bp). | 1Click echoes half of each fee in the quote (`fee: 50` as 25). The output still dropped by about the requested fee: `fee: 50` cost about 50 bps against the same quote without app fees. How that is split between your recipient and 1Click is to be confirmed in the mainnet test. |
-| Partner key | Published: 20 bps to 1Click; 1 bp on USDC, USDT and DAI pairs and same-asset cross-chain routes. | Published: your fee is split 50/50 with 1Click by default. 1Click's half is at least 20 bps (1 bp on those routes), so a `fee` below 40 is charged as your half plus 20. Example: `fee: 40` gives you 20 and 1Click 20; `fee: 5` gives you 3 and charges 23. Observed: the echo is the full fee and `fee: 50` cost about 50 bps. |
+| Keyless | Published: 25 bps to 1Click. Observed lower on stablecoin routes (keyless and keyed outputs for USDC Base to USDC Arbitrum differed by under 2 bps in our samples, taken at different times). | 1Click echoes half of each fee in the quote (`fee: 50` as 25; a 1 bps fee can round to 0). The output still dropped by about the requested fee: `fee: 50` cost about 50 bps against the same quote without app fees. How that is split between your recipient and 1Click is to be confirmed in the mainnet test. |
+| Partner key | Published: 20 bps to 1Click; 1 bp on USDC, USDT and DAI pairs and same-asset cross-chain routes. | Per 1Click docs, to be confirmed in the mainnet test: your fee is split 50/50 with 1Click by default. 1Click's half is at least 20 bps (1 bp on those routes), so a `fee` below 40 is charged as your half plus 20. Example: `fee: 40` gives you 20 and 1Click 20; `fee: 5` gives you 3 and charges 23. Observed in one sample: the echo is the full fee and `fee: 50` cost about 50 bps. |
 
-- Limits: app fees may total at most 475 bps keyless and 500 bps with an authenticated path (`apiKey`, `baseUrl` or `quoteProvider`; a custom `fetch` alone is keyless). 1Click caps the total fee at 500 bps and keeps 25 bps for itself keyless (480 + 25 = 505 is rejected). The module checks these limits before any request; with a key, 1Click's share comes out of the app fee, so 1Click does the exact check.
-- Partner terms: the 50/50 split is the default for authenticated partners. Better fee sharing and custom terms are arranged through the [Partner Portal](https://partners.near-intents.org/).
+- Limits: app fees may total at most 475 bps keyless and 500 bps with an authenticated path (`apiKey`, `baseUrl` or `quoteProvider`; a custom `fetch` alone is keyless). 1Click documents a 500 bps total cap and keeps 25 bps for itself keyless, so a keyless total above 475 (for example 480) is rejected locally by the module before any request. With a key, 1Click's share comes out of the app fee, so 1Click does the exact check.
+- Partner terms: per 1Click docs, the 50/50 split is the default for authenticated partners (to be confirmed in the mainnet test). Better fee sharing and custom terms are arranged through the [Partner Portal](https://partners.near-intents.org/).
 
 The 1Click service fee is part of the quoted rate. It is not a separate item. `fees` on a quote or result lists:
 
 - `network`: gas of the deposit, estimated by the wallet to the real deposit address. After sending it is replaced by the fee the wallet reports. Not included in the amounts. On Tron and TON the first transfer to a new deposit address can cost more than the estimate (account activation, jetton wallet deployment).
 - `protocol`: the 1Click withdrawal fee, already deducted from the output.
-- `affiliate`: each app fee as requested, taken from the input (`fee` bps of `amountIn`). With a partner key this is the full charged fee. By default the recipient receives half and 1Click keeps the rest. Keyless, the payout split is not confirmed yet (see the table). The `description` says which applies.
+- `affiliate`: each app fee as requested, taken from the input (`fee` bps of `amountIn`). With a partner key, per 1Click docs (to be confirmed in the mainnet test), 1Click takes half of it by default (at least 20 bps) and the recipient receives the rest. Keyless, the payout split is not confirmed yet (see the table). The `description` says which applies.
 
 If a deposit is refunded, 1Click may charge a refund fee. See `quoteResponse.quote.refundFee` on the result.
 
@@ -477,7 +477,7 @@ Error `reason` values:
 
 | Error | `reason` |
 |---|---|
-| `QuoteVerificationError` | `INVALID_SIGNATURE` (the quote was refused because its signature did not verify; no funds were sent), `QUOTE_MISMATCH`, `INVALID_RESPONSE`, `INVALID_DEPOSIT_ADDRESS` (enum `QuoteVerificationErrorReason`) |
+| `QuoteVerificationError` | `INVALID_SIGNATURE` (the quote is unsigned or its signature did not verify; nothing was sent), `QUOTE_MISMATCH`, `INVALID_RESPONSE`, `INVALID_DEPOSIT_ADDRESS` (enum `QuoteVerificationErrorReason`) |
 | `ConfidentialSwapError` | `CONFIDENTIAL_AUTHENTICATION_REQUIRED`, `CONFIDENTIAL_FLEX_INPUT_UNSUPPORTED` (enum `ConfidentialSwapErrorReason`) |
 | `QuoteExpiredError` | `QUOTE_EXPIRED`, `QUOTE_STALE` |
 | `QuoteAlreadyUsedError` | `QUOTE_ALREADY_USED` |

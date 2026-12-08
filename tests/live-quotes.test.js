@@ -86,6 +86,8 @@ describe('W1: app fee echo rule', () => {
     ['halved', [fee(A, 50)], [fee(A, 25)]],
     ['odd, halved up', [fee(A, 25)], [fee(A, 13)]],
     ['odd, halved down', [fee(A, 25)], [fee(A, 12)]],
+    ['1 bps, halved down to 0 (documented)', [fee(A, 1)], [fee(A, 0)]],
+    ['1 bps, halved up to 1', [fee(A, 1)], [fee(A, 1)]],
     ['two fees, one halved', [fee(A, 50), fee(B, 30)], [fee(A, 25), fee(B, 30)]],
     ['none requested, empty echo', undefined, []],
     ['none requested, no echo', undefined, undefined]
@@ -114,6 +116,7 @@ describe('W1: app fee echo rule', () => {
     expect(protocol._appFeesEchoMatches([fee(A, 50)], [fee(A, 50)])).toBe(true)
     expect(protocol._appFeesEchoMatches([fee(A, 50)], [fee(A, 25)])).toBe(false)
     expect(protocol._appFeesEchoMatches([fee(A, 25)], [fee(A, 13)])).toBe(false)
+    expect(protocol._appFeesEchoMatches([fee(A, 1)], [fee(A, 0)])).toBe(false)
   })
 
   test('a mismatched echo is a QUOTE_MISMATCH through _verifyQuote, with the live fixture', () => {
@@ -155,13 +158,13 @@ describe('W2: origin chains (live, 2026-12-08)', () => {
     const error = await requestFixture(protocol(), name).catch(e => e)
     expect(error).toBeInstanceOf(QuoteVerificationError)
     expect(error.reason).toBe('INVALID_SIGNATURE')
-    expect(error.message).toMatch(/^The 1Click quote was refused because its 1Click signature did not verify\. No funds were sent\./)
+    expect(error.message).toMatch(/^Unusable 1Click quote: its 1Click signature did not verify\. \(correlationId: [^)]+\) Nothing was sent\./)
     expect(error.correlationId).toBe(json.correlationId)
   })
 })
 
 describe('Phase 9 sweep: Bitcoin either side, deprecated assets (live, 2026-12-08)', () => {
-  const BITCOIN_HINT = /Known 1Click issue: quotes with Bitcoin as the source or the destination currently fail signature verification/
+  const BITCOIN_HINT = /Nothing was sent\. This is likely the known 1Click issue: quotes with Bitcoin as the source or the destination currently fail signature verification/
   const withSnapshot = () => ({ snapshot: new TokenSnapshot(TOKENS, 0) })
 
   // Known 1Click issue (W2, widened): Bitcoin as the DESTINATION fails too, not only as the
@@ -182,7 +185,7 @@ describe('Phase 9 sweep: Bitcoin either side, deprecated assets (live, 2026-12-0
       const error = await protocol._requestQuote({ confidentiality: 'public', ...request }, /** @type {any} */ (context)).catch(e => e)
       expect(error).toBeInstanceOf(QuoteVerificationError)
       expect(error.reason).toBe('INVALID_SIGNATURE')
-      expect(error.message).toMatch(/^The 1Click quote was refused because its 1Click signature did not verify\. No funds were sent\./)
+      expect(error.message).toMatch(/^Unusable 1Click quote: its 1Click signature did not verify\. \(correlationId: [^)]+\) Nothing was sent\./)
       expect(error.message).toMatch(BITCOIN_HINT)
       expect(error.correlationId).toBe(json.correlationId)
     }
@@ -220,6 +223,19 @@ describe('Phase 9 sweep: Bitcoin either side, deprecated assets (live, 2026-12-0
     protocol._client.getQuote = async () => tampered
     const error = await protocol._requestQuote({ confidentiality: 'public', ...request }, /** @type {any} */ (withSnapshot())).catch(e => e)
     expect(error.reason).toBe('INVALID_SIGNATURE')
-    expect(error.message).not.toMatch(/Known 1Click issue|deprecated/)
+    expect(error.message).not.toMatch(/known 1Click issue|deprecated/)
+  })
+
+  test('an unsigned BTC quote says it is not signed and gets no Bitcoin hint', async () => {
+    const { request, json } = loadFixture('live-keyless-btc-to-arb.json')
+    const unsigned = clone(json)
+    delete unsigned.signature
+    const protocol = keylessProtocol()
+    protocol._client.getQuote = async () => unsigned
+    const error = await protocol._requestQuote({ confidentiality: 'public', ...request }, /** @type {any} */ (withSnapshot())).catch(e => e)
+    expect(error).toBeInstanceOf(QuoteVerificationError)
+    expect(error.reason).toBe('INVALID_SIGNATURE')
+    expect(error.message).toMatch(/^Unusable 1Click quote: it is not signed\. \(correlationId: [^)]+\) Nothing was sent\.$/)
+    expect(error.message).not.toMatch(/known 1Click issue|Bitcoin/)
   })
 })

@@ -112,8 +112,8 @@ export function buildReferral (appName) {
 /**
  * Validates the app fees (K6): integer basis points, non-empty recipients, and a total within
  * 1Click's 500 bps cap. In pure keyless mode 1Click adds 25 bps on top, so the app fees may total
- * at most 475 bps; on an authenticated path (API key, proxy, quote provider or custom fetch) the
- * local limit is 500 bps.
+ * at most 475 bps; on an authenticated path (API key, proxy or quote provider; a custom fetch
+ * alone is keyless) the local limit is 500 bps.
  *
  * @param {unknown} appFees - The app fees.
  * @param {{ authenticated?: boolean }} [options] - authenticated: true if an authenticated path is configured (default false, the stricter keyless limit).
