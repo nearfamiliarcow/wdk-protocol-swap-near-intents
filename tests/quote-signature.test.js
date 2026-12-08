@@ -1,5 +1,9 @@
 import { describe, expect, test } from '@jest/globals'
 
+import { ed25519 } from '@noble/curves/ed25519.js'
+import { sha256 } from '@noble/hashes/sha2.js'
+import { base58 } from '@scure/base'
+
 import {
   DEFAULT_QUOTE_SIGNING_PUBLIC_KEY,
   canonicalJson,
@@ -65,6 +69,22 @@ describe('verifyQuoteSignature (S2)', () => {
     response.correlationId = 'x'
     expect(verifyQuoteSignature(response)).toBe(true)
   })
+
+  test.each([...LIVE_SIGNED, 'quote-dry-public-keyless.json'])(
+    'signature scope: %s does not verify over the whole request (the docs\' message), only over the SDK subset',
+    (name) => {
+      // The docs describe stringify({ ...quoteRequest, ...quoteResponse, timestamp }); production
+      // signs the SDK subset. This pins the scope stated in src/quote-signature.js.
+      const response = loadFixture(name)
+      const whole = canonicalJson({ ...response.quoteRequest, ...response.quote, timestamp: response.timestamp })
+      const message = new TextEncoder().encode(base58.encode(sha256(new TextEncoder().encode(whole))))
+      const key = base58.decode(DEFAULT_QUOTE_SIGNING_PUBLIC_KEY.slice('ed25519:'.length))
+      const signature = base58.decode(response.signature.slice('ed25519:'.length))
+
+      expect(ed25519.verify(signature, message, key)).toBe(false)
+      expect(verifyQuoteSignature(response)).toBe(true)
+    }
+  )
 
   test('another key, a missing or malformed signature, and malformed responses fail without throwing', () => {
     const response = loadFixture('quote-live-base-usdc-arb-usdc.json')

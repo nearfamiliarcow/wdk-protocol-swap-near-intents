@@ -72,6 +72,15 @@ function orUndefined (value) {
 /**
  * The signed subset of the echoed quote request, as the 1Click SDK builds it.
  *
+ * Scope: the 1Click docs (Verify Quote Signatures, "What is signed") describe the signed message
+ * as `stringify({ ...quoteRequest, ...quoteResponse, timestamp })`, i.e. the whole request. The
+ * SDK (verifyQuoteSignature, v0.1.26) and the signatures 1Click produces in production sign only
+ * the fields below. Verified 2026-12-08 against the 7 production quotes in tests/fixtures: each
+ * verifies with this subset and none verifies if the whole echoed request is hashed. So
+ * `confidentiality` and `appFees` (and `depositMode`, `insured`) are NOT covered by the signature. They are protected by the S1 echo check in
+ * the protocol (`_verifyQuote` compares the echoed values with the request) instead. That echo is
+ * unsigned, so a quoteProvider or proxy is trusted for these two fields.
+ *
  * @param {any} response - The quote response.
  * @returns {Record<string, unknown>} The signed request fields.
  */

@@ -108,6 +108,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       ['a non-function fetch', { fetch: 'x' }],
       ['an appName with nothing valid', { appName: '???' }],
       ['app fees above 500 bps', { appFees: [{ recipient: 'a.near', fee: 501 }] }],
+      ['keyless app fees above 475 bps', { appFees: [{ recipient: 'a.near', fee: 476 }] }],
       ['a slippage of 1', { defaultSlippage: 1 }],
       ['a negative slippage', { defaultSlippage: -0.01 }],
       ['a zero deadline', { deadlineMs: 0 }],
@@ -947,6 +948,8 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       expect(result.status).toBe(expected)
       expect(result.rawStatus).toBe(raw)
+      // Every status 1Click reports is passed through, never marked as derived.
+      expect(result.derived).toBeUndefined()
     })
 
     test('maps the live PENDING_DEPOSIT fixture (deadline in the future)', async () => {
@@ -971,9 +974,16 @@ describe('NearIntentsSwidgeProtocol', () => {
       }
     })
 
-    test('maps PENDING_DEPOSIT past the deadline to expired', async () => {
+    test('maps PENDING_DEPOSIT past the deadline to expired, marked as derived by the module (not a 1Click status)', async () => {
       const { protocol } = setup({ api: { status: () => statusResponse('PENDING_DEPOSIT', { quote: { deadline: new Date(Date.now() - 1000).toISOString() } }) } })
-      await expect(protocol.getSwidgeStatus(DEPOSIT_ADDRESS)).resolves.toMatchObject({ status: 'expired' })
+      await expect(protocol.getSwidgeStatus(DEPOSIT_ADDRESS)).resolves.toMatchObject({ status: 'expired', rawStatus: 'PENDING_DEPOSIT', derived: true })
+    })
+
+    test('a status other than PENDING_DEPOSIT past the deadline is passed through, not derived', async () => {
+      const { protocol } = setup({ api: { status: () => statusResponse('PROCESSING', { quote: { deadline: new Date(Date.now() - 1000).toISOString() } }) } })
+      const result = await protocol.getSwidgeStatus(DEPOSIT_ADDRESS)
+      expect(result).toMatchObject({ status: 'pending', rawStatus: 'PROCESSING' })
+      expect(result.derived).toBeUndefined()
     })
 
     test('INCOMPLETE_DEPOSIT (exact-in) reports the shortfall against amountIn and the deadline (D9)', async () => {

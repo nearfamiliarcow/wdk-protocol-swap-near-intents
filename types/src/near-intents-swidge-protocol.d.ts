@@ -71,20 +71,22 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
      */
     protected _referral: string;
     /**
-     * The validated app fees.
-     *
-     * @protected
-     * @type {AppFee[] | undefined}
-     */
-    protected _appFees: AppFee[] | undefined;
-    /**
      * True if the integrator configured an authenticated path to 1Click (an API key, a proxy
-     * base url, a quote provider or a custom fetch). Sets the confidentiality default (D8).
+     * base url, a quote provider or a custom fetch). Sets the confidentiality default (D8) and
+     * the app fee limit (K6).
      *
      * @private
      * @type {boolean}
      */
     private _authenticated;
+    /**
+     * The validated app fees: at most 475 bps in total in pure keyless mode (1Click adds 25 bps,
+     * 500 bps total cap), at most 500 bps on an authenticated path (K6).
+     *
+     * @protected
+     * @type {AppFee[] | undefined}
+     */
+    protected _appFees: AppFee[] | undefined;
     /**
      * The 1Click quote signing public key (K7).
      *
@@ -192,7 +194,9 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     waitForCompletion(id: string, options?: WaitForCompletionOptions): Promise<NearIntentsSwidgeStatusResult>;
     /**
      * Retrieves the current status of an in-flight swidge (A5): PENDING_DEPOSIT, KNOWN_DEPOSIT_TX
-     * and PROCESSING map to 'pending' (PENDING_DEPOSIT past the deadline maps to 'expired');
+     * and PROCESSING map to 'pending'. PENDING_DEPOSIT past the quote deadline maps to 'expired',
+     * with 'derived: true': 'expired' is not a 1Click status, the module derives it from the
+     * deadline ('rawStatus' stays PENDING_DEPOSIT);
      * INCOMPLETE_DEPOSIT maps to 'action-required' with the shortfall and deadline; SUCCESS to
      * 'completed'; REFUNDED to 'refunded'; FAILED to 'failed'; unknown statuses to 'pending'.
      *
@@ -602,7 +606,7 @@ export type NearIntentsSwidgeProtocolConfig = {
      */
     appName?: string;
     /**
-     * - App fees charged on top of the 1Click fee (integer bps, total at most 500 bps).
+     * - App fees (integer bps). 1Click caps the total fee at 500 bps: keyless, 1Click adds 25 bps on top, so app fees may total at most 475 bps; with an authenticated path, at most 500 bps (1Click's share is split from the app fee).
      */
     appFees?: AppFee[];
     /**
@@ -868,6 +872,10 @@ export type NearIntentsSwidgeStatusExtras = {
      * - The raw 1Click status.
      */
     rawStatus: string;
+    /**
+     * - True when 'status' was derived by this module rather than reported by 1Click. Only 'expired' is derived: 1Click has no expired status; the module reports 'expired' when 1Click still says PENDING_DEPOSIT ('rawStatus') after the quote deadline.
+     */
+    derived?: boolean;
     /**
      * - When 1Click last updated the status.
      */

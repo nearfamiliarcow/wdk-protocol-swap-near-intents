@@ -18,13 +18,19 @@ export function normalizeAppName(appName: string): string;
  */
 export function buildReferral(appName?: string | null): string;
 /**
- * Validates the app fees (K6): integer basis points, non-empty recipients, total within 500 bps.
+ * Validates the app fees (K6): integer basis points, non-empty recipients, and a total within
+ * 1Click's 500 bps cap. In pure keyless mode 1Click adds 25 bps on top, so the app fees may total
+ * at most 475 bps; on an authenticated path (API key, proxy, quote provider or custom fetch) the
+ * local limit is 500 bps.
  *
  * @param {unknown} appFees - The app fees.
+ * @param {{ authenticated?: boolean }} [options] - authenticated: true if an authenticated path is configured (default false, the stricter keyless limit).
  * @returns {AppFee[] | undefined} A normalised copy of the app fees, or undefined if none are set.
  * @throws {ValueError} If the app fees are invalid.
  */
-export function validateAppFees(appFees: unknown): AppFee[] | undefined;
+export function validateAppFees(appFees: unknown, { authenticated }?: {
+    authenticated?: boolean;
+}): AppFee[] | undefined;
 /**
  * @typedef {Object} AppFee
  * @property {string} recipient - The NEAR Intents account that receives the fee.
@@ -36,8 +42,24 @@ export const BASE_REFERRAL: "tether-wdk";
 export const APP_NAME_PLACEHOLDER: "your-app-name";
 /** Max. length of the normalised app name, so that `<appName>-tether-wdk` fits in 57 characters. */
 export const MAX_APP_NAME_LENGTH: 46;
-/** Max. total of all app fees plus the 1Click fee, in basis points. */
-export const MAX_TOTAL_APP_FEE_BPS: 500;
+/**
+ * Max. total fee of a 1Click quote, in basis points: the app fees plus 1Click's share, after
+ * 1Click adds it (docs, 1Click API > Fee config: "the combined total cannot exceed 500 bps").
+ */
+export const MAX_TOTAL_FEE_BPS: 500;
+/** The fee 1Click adds on top of the app fees when no API key is used (docs: "your fee plus 25 bps"). */
+export const KEYLESS_ONE_CLICK_FEE_BPS: 25;
+/**
+ * Max. total of all app fees in pure keyless mode: 500 - 25 = 475 bps (docs: 480 bps without
+ * an API key is rejected, 480 + 25 = 505).
+ */
+export const MAX_KEYLESS_APP_FEE_BPS: number;
+/**
+ * Max. total of all app fees on an authenticated path. With an API key 1Click's share is a
+ * split of the app fee (50/50 by default, at least 20 bps for 1Click), not an addition, so the
+ * local check stays at 500 bps; 1Click enforces the exact limit and a rejection maps to a ValueError.
+ */
+export const MAX_AUTHENTICATED_APP_FEE_BPS: 500;
 /** Format of a valid 1Click referral: lowercase letters and digits, joined by single '-', '_' or '.'. */
 export const REFERRAL_PATTERN: RegExp;
 export type AppFee = {

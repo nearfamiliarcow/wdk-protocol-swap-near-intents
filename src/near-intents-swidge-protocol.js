@@ -42,7 +42,13 @@ import {
   copyApiDetails,
   isPassThroughError
 } from './errors.js'
-import { buildReferral, validateAppFees } from './referral.js'
+import {
+  KEYLESS_ONE_CLICK_FEE_BPS,
+  MAX_KEYLESS_APP_FEE_BPS,
+  MAX_TOTAL_FEE_BPS,
+  buildReferral,
+  validateAppFees
+} from './referral.js'
 import { DEFAULT_QUOTE_SIGNING_PUBLIC_KEY, isValidPublicKey, verifyQuoteSignature } from './quote-signature.js'
 import { isValidAddress, sameAddress } from './addresses.js'
 import { isDepositUsed, markDepositUsed } from './deposit-registry.js'
@@ -93,7 +99,7 @@ import {
  * @property {typeof fetch} [fetch] - A custom fetch implementation, used for every 1Click request.
  * @property {QuoteProvider} [quoteProvider] - Fetches quotes on the integrator's backend. Takes precedence over baseUrl and apiKey for quotes; status, tokens and deposit-submit requests still go to the 1Click API.
  * @property {string} [appName] - The integrator's app name; sets the 1Click referral to '<appname>-tether-wdk' (default referral: 'tether-wdk').
- * @property {AppFee[]} [appFees] - App fees charged on top of the 1Click fee (integer bps, total at most 500 bps).
+ * @property {AppFee[]} [appFees] - App fees (integer bps). 1Click caps the total fee at 500 bps: keyless, 1Click adds 25 bps on top, so app fees may total at most 475 bps; with an authenticated path, at most 500 bps (1Click's share is split from the app fee).
  * @property {string | number} [fromChain] - The source chain: a WDK blockchain name ('arbitrum'), a 1Click chain id ('arb') or an EVM chain id (42161). Detected from the account when omitted.
  * @property {number} [defaultSlippage] - The default slippage tolerance as a decimal (default: 0.01 for 1%).
  * @property {number} [deadlineMs] - How long a quote's deposit address stays valid, in ms (default: 30 minutes, 2 hours for BTC-family source chains).
@@ -202,6 +208,7 @@ import {
 /**
  * @typedef {Object} NearIntentsSwidgeStatusExtras
  * @property {string} rawStatus - The raw 1Click status.
+ * @property {boolean} [derived] - True when 'status' was derived by this module rather than reported by 1Click. Only 'expired' is derived: 1Click has no expired status; the module reports 'expired' when 1Click still says PENDING_DEPOSIT ('rawStatus') after the quote deadline.
  * @property {string} [updatedAt] - When 1Click last updated the status.
  * @property {string} [correlationId] - The 1Click correlation id.
  * @property {'EXACT_INPUT' | 'EXACT_OUTPUT' | 'FLEX_INPUT'} [swapType] - The 1Click swap type, if 1Click returned the quote.
@@ -502,12 +509,24 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     this._referral = buildReferral(config.appName)
 
     /**
-     * The validated app fees.
+     * True if the integrator configured an authenticated path to 1Click (an API key, a proxy
+     * base url, a quote provider or a custom fetch). Sets the confidentiality default (D8) and
+     * the app fee limit (K6).
+     *
+     * @private
+     * @type {boolean}
+     */
+    this._authenticated = (typeof apiKey === 'string' && apiKey !== '') ||
+      config.baseUrl !== undefined || config.quoteProvider !== undefined || config.fetch !== undefined
+
+    /**
+     * The validated app fees: at most 475 bps in total in pure keyless mode (1Click adds 25 bps,
+     * 500 bps total cap), at most 500 bps on an authenticated path (K6).
      *
      * @protected
      * @type {AppFee[] | undefined}
      */
-    this._appFees = validateAppFees(config.appFees)
+    this._appFees = validateAppFees(config.appFees, { authenticated: this._authenticated })
 
     if (config.defaultSlippage !== undefined) this._toSlippageBps(config.defaultSlippage, 'defaultSlippage')
 
@@ -527,16 +546,6 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
         ? "The 'ANY_INPUT' swap type is not supported."
         : "The 'swapType' configuration only accepts 'EXACT_INPUT' or 'FLEX_INPUT'.")
     }
-
-    /**
-     * True if the integrator configured an authenticated path to 1Click (an API key, a proxy
-     * base url, a quote provider or a custom fetch). Sets the confidentiality default (D8).
-     *
-     * @private
-     * @type {boolean}
-     */
-    this._authenticated = (typeof apiKey === 'string' && apiKey !== '') ||
-      config.baseUrl !== undefined || config.quoteProvider !== undefined || config.fetch !== undefined
 
     toFeeCap(config.maxNetworkFeeBps, 'maxNetworkFeeBps')
     toFeeCap(config.maxProtocolFeeBps, 'maxProtocolFeeBps')
@@ -871,7 +880,9 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
 
   /**
    * Retrieves the current status of an in-flight swidge (A5): PENDING_DEPOSIT, KNOWN_DEPOSIT_TX
-   * and PROCESSING map to 'pending' (PENDING_DEPOSIT past the deadline maps to 'expired');
+   * and PROCESSING map to 'pending'. PENDING_DEPOSIT past the quote deadline maps to 'expired',
+   * with 'derived: true': 'expired' is not a 1Click status, the module derives it from the
+   * deadline ('rawStatus' stays PENDING_DEPOSIT);
    * INCOMPLETE_DEPOSIT maps to 'action-required' with the shortfall and deadline; SUCCESS to
    * 'completed'; REFUNDED to 'refunded'; FAILED to 'failed'; unknown statuses to 'pending'.
    *
@@ -970,6 +981,9 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       minAmountIn !== undefined && deposited !== undefined && deposited < minAmountIn) {
       result.refundReason = 'DEPOSIT_BELOW_MIN_AMOUNT_IN'
     }
+
+    // Not a 1Click status: derived here from PENDING_DEPOSIT and the quote deadline.
+    if (status === 'expired') result.derived = true
 
     if (status === 'action-required') {
       // EXACT_INPUT needs the full amountIn; EXACT_OUTPUT and FLEX_INPUT need minAmountIn.
@@ -1889,7 +1903,16 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     const pair = `${context.originToken.symbol} on '${context.sourceChain}' -> ${context.destinationToken.symbol} on '${context.destinationChain}'`
 
     let text
-    if (/refund/i.test(message)) {
+    if (Array.isArray(request.appFees) && request.appFees.length > 0 && /fee/i.test(message) &&
+      !/too low|too small|minimum/i.test(message)) {
+      // The local K6 check cannot know 1Click's exact share on an authenticated path (split of
+      // the app fee, custom partner terms), so 1Click enforces the 500 bps total cap there.
+      const total = request.appFees.reduce((sum, appFee) => sum + appFee.fee, 0)
+      const limit = this._authenticated
+        ? `with an API key 1Click takes its share from the app fee (50/50 by default, at least 20 bps; custom terms via the Partner Portal) and caps the total at ${MAX_TOTAL_FEE_BPS} bps`
+        : `without an API key 1Click adds ${KEYLESS_ONE_CLICK_FEE_BPS} bps and caps the total at ${MAX_TOTAL_FEE_BPS} bps, so app fees may total at most ${MAX_KEYLESS_APP_FEE_BPS} bps`
+      text = `1Click rejected the 'appFees' (total ${total} bps; ${limit}). Lower the app fees: ${message}`
+    } else if (/refund/i.test(message)) {
       text = `1Click rejected the refund address '${request.refundTo}' for '${context.sourceChain}': ${message}`
     } else if (/recipient/i.test(message)) {
       text = `1Click rejected the recipient '${request.recipient}': it must be a valid address on '${context.destinationChain}' (${message})`

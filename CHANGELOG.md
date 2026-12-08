@@ -15,10 +15,10 @@ Record every release. For each breaking change, add the steps callers need to mi
 - Bare runtime smoke test (`npm run test:bare`).
 - Auth modes: keyless, `apiKey` (`X-API-Key`), `baseUrl` proxy, `quoteProvider` backend, custom `fetch`. The key is held in a private field.
 - Referral tag `tether-wdk` or `<appname>-tether-wdk`, set on every quote and checked on the returned quote.
-- App fees with validation (integer bps, non-empty recipient, total at most 500 bps).
+- App fees with validation (integer bps, non-empty recipient). 1Click caps the total fee, including its own share, at 500 bps: app fees may total at most 475 bps in pure keyless mode (1Click adds 25 bps) and 500 bps on an authenticated path. A 1Click rejection of the fees throws a clear `OneClickRequestError`.
 - Live token list with a 10-minute cache; WDK chain names, EVM chain ids and 1Click chain ids accepted.
 - Source chains: EVM chains listed by 1Click, Bitcoin, Solana, TON, Tron, Aptos.
-- Status mapping, including `action-required` with shortfall and deadline for incomplete deposits and `expired` for deposits never made.
+- Status mapping, including `action-required` with shortfall and deadline for incomplete deposits and `expired` for deposits never made (`expired` is derived by the module from the deadline, not a 1Click status, and the result has `derived: true`).
 - Itemised fees (network, protocol, affiliate) and the optional `maxNetworkFeeBps` / `maxProtocolFeeBps` caps.
 - Request timeouts, bounded GET retries with backoff, and typed errors (`OneClickApiError`, `OneClickRequestError`) with HTTP status, correlation id and a truncated body.
 - Deposit-submit failures reported on the result (`depositSubmitted`, `depositSubmitError`) without losing the transaction hash or deposit address.

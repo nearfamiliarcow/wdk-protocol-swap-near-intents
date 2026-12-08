@@ -1,6 +1,6 @@
 # Plan audit
 
-Audit of `../update-plan.md` (Decisions, sections 1 to 7) against the code and tests, phase 4, 2026-12-08. Not published (excluded from the npm package by `files` in package.json).
+Audit of `../update-plan.md` (Decisions, sections 1 to 7) against the code and tests, phase 4, 2026-12-08. Updated in phase 5 (docs conformance fixes, same day): see "Phase 5" below; rows touched are marked. Not published (excluded from the npm package by `files` in package.json).
 
 Status values:
 - **done**: implemented and covered by unit tests.
@@ -29,7 +29,7 @@ Status values:
 | D12 Partner portal steps | done | README "Get a partner API key" | |
 | D13 Mainnet test last, needs OK | done-not-run | `tests/mainnet/` (see T6) | mainnet-guard (all) |
 | D14 M1-M8, getMaxSwidgeAmount, 1.5x, quote age 2 min | done | see S12; `P:243`, `P:246` | safety > short-deposit protections (S12) (all) |
-| D15 No default fee cap; optional caps; app fees within 500 bps | done | `P:649-652`, `P:2068` _checkFeeCaps; `src/referral.js:100` | near-intents-swidge-protocol > fee caps (D15) (all); referral > validateAppFees (K6) (all) |
+| D15 No default fee cap; optional caps; app fees within 500 bps | done (phase 5: 500 bps includes 1Click's share, see K6) | `P:649-652`, `P:2068` _checkFeeCaps; `src/referral.js:123` | near-intents-swidge-protocol > fee caps (D15) (all); referral > validateAppFees (K6) (all); v1-features > app fee cap (K6 ...) (all) |
 | D16 Tests every phase, docs last | done | README written in phase 4 from code; examples run in `tests/readme-examples.test.js` | readme-examples (all) |
 | D17 Start from the starter tool | done | commit f216551 "Initial commit from create-wdk-module" | |
 | D18 Gasless and smart accounts | done | `src/account-types.js:90` getAccountFeeProfile; `P:1644` _feeSource; `P:1675` _checkBalances; `P:1772` _computeMaxAmount; `P:690-708` operation ids not submitted; `P:794` reportDepositTransaction | v1-features > gasless and smart accounts (D18) (all, 24 tests); T6 `gasless-4337`, `ton-gasless`, `tron-gasfree` |
@@ -43,7 +43,7 @@ Status values:
 | A2 Field mapping | done | `P:1169` _buildQuoteRequest | near-intents-swidge-protocol > quotes an exact-in swidge (A2) and returns the SwidgeQuote shape; maps the slippage decimal to basis points ...; uses explicit recipient and refund addresses; defaults to a same-chain swap when toChain is omitted |
 | A3 Result mapping | done (refund label: done-not-run) | `P:720-745` result; `P:937-946` status transactions. 1Click's status has no refund tx field; transactions are labelled `source` / `destination` by chain side only. Where the refund tx appears is checked in T6 `short-deposit` (U6). | near-intents-swidge-protocol > executes an exact-in token swidge ... (A3); maps origin and destination transactions, labelled with the quoted chains |
 | A4 Itemised fees, drop swapMaxFee | done | `P:2007` _buildFees (network, protocol = withdrawFee, affiliate). 1Click's service fee is inside the quoted rate and not itemised by the API. No swapMaxFee (grep). | near-intents-swidge-protocol > sends app fees and itemises them as affiliate fees (A4); v1-features > the fee is itemised in the token ... |
-| A5 Status mapping | done | `P:913-935` | near-intents-swidge-protocol > maps %s to %s (every status + unknown); maps PENDING_DEPOSIT past the deadline to expired |
+| A5 Status mapping | done | `P:924-946`; `P:986` `derived: true` on `expired` (phase 5: not a 1Click status, module-derived) | near-intents-swidge-protocol > maps %s to %s (every status + unknown, none derived); maps PENDING_DEPOSIT past the deadline to expired, marked as derived ...; a status other than PENDING_DEPOSIT past the deadline is passed through, not derived |
 | A6 Source chain from the account, early ValueError | done | `P:1105` _resolveSourceChain; `src/chains.js:172` detectAccountFamily | near-intents-swidge-protocol > source chain (A6) (all) |
 | A7 Second argument = fee caps only | done | `P:644` `swidge(options, config)`, `P:649` | near-intents-swidge-protocol > the constructor caps apply when the call sets none; the call overrides them |
 | A8 Registration via wdk core | done | | registration > (all, T1) |
@@ -60,7 +60,7 @@ Status values:
 | K3 Auth modes per D3 | done | see D3 | see D3 |
 | K4 Key private, never serialised | done | `P:465`; `src/one-click-client.js:105`, `:435` _scrub | near-intents-swidge-protocol > never keeps the api key in _config, JSON or inspection output (K4); one-click-client > never exposes the key ...; redacts the key if a response echoes it; redacts the key from a transport error cause |
 | K5 Referral per D4 | done | see D4 | see D4 |
-| K6 appFees validation | done | `src/referral.js:100` | referral > validateAppFees (K6) (all) |
+| K6 appFees validation | done (revised phase 5) | `src/referral.js:123`: total <= 475 bps in pure keyless mode (500 cap incl. 1Click's added 25 bps), <= 500 bps on an authenticated path; constants `src/referral.js:34-53`; `P:529` passes `_authenticated`; `P:1901` maps a 1Click 400 about fees to a clear `OneClickRequestError` (ValueError) | referral > validateAppFees (K6) > total cap (474/475/476 keyless; 475/500/501 authenticated); v1-features > app fee cap (K6 ...) (all) |
 | K7 Signing key built in, overridable | done | `src/quote-signature.js:34`; `P:560` | quote-signature > the built-in key is the 1Click SDK key; a quote signed with a configured key verifies with that key only (K7); safety > uses the built-in 1Click key by default ... |
 | K8 Partner portal docs, env name | done | README "Get a partner API key"; `.env.example` `NEAR_INTENTS_API_KEY`, `APP_NAME` | |
 
@@ -69,7 +69,7 @@ Status values:
 | Item | Status | Evidence | Tests |
 |---|---|---|---|
 | S1 Cross-check every quote | done | `P:1433` _verifyQuote; `P:1551` deposit address | safety > quote cross-check (S1) (all); v1-features > S1: ... (3 tests) |
-| S2 Signature on device, always on | done | `src/quote-signature.js:176`; `P:1436` | quote-signature (all); safety > quote signature (S2) (all) |
+| S2 Signature on device, always on | done | `src/quote-signature.js:185`; `P:1436`. Scope comment at `src/quote-signature.js:72` (phase 5): SDK subset, not the whole request the docs describe; confidentiality and appFees rely on the S1 echo | quote-signature (all), incl. signature scope: %s does not verify over the whole request ...; safety > quote signature (S2) (all) |
 | S3 Deadlines | done | see D10 | see D10 |
 | S4 Deposit-submit failures on the result | done | `P:689-708` | near-intents-swidge-protocol > deposit submit (S4) (all) |
 | S5 Timeouts, GET-only retries, Bare AbortSignal | done | `src/one-click-client.js:65`, `:263`; `bare.js:17` | one-click-client > retries / timeouts (all); `npm run test:bare` (tests/bare/smoke.js, Bare 1.40.0) |
@@ -124,10 +124,26 @@ Status values:
 |---|---|---|
 | R0 New README from the code, built around integrator jobs | done | `README.md`: install and register, first swap keyless, API key, auth mode by app type, confidentiality, swap types and max send, attribution, status and action-required, errors, pay in USDT, chains, limits |
 | R1 Section order | done | Install, Quick start (example), Configuration, Supported chains and operations, Fees and caps, Errors, Known limits, Supported WDK versions, Support |
-| R2 Fee text | done | README "Fees and caps": keyless +0.25%; partner about 20 bps, 1 bp stablecoin/same-asset; app fees on top, 500 bps total |
+| R2 Fee text | done (revised phase 5) | README "Fees and caps": keyless 25 bps on top of the app fee; keyed 20 bps, 1 bp USDC/USDT/DAI and same-asset; keyed app fees split 50/50 (1Click half >= 20 bps); 500 bps total incl. 1Click's share, so keyless app fees <= 475; partner terms via the Partner Portal |
 | R3 Every example runs in the tests | done | `examples/` (11 files); `tests/readme-examples.test.js` runs each one and checks the README blocks are exact copies, that every JS block is an example, and that the README has no em dash |
 | R4 No frontend integration guide | done | |
 | R5 Record mainnet tx hashes | done-not-run | The harness prints a Markdown table of deposit addresses and tx hashes per run. Paste it below after T6. |
+
+## Phase 5: docs conformance fixes (2026-12-08)
+
+From the docs-vs-implementation review of 2026-12-08 (docs snapshot docs1208, review `docs-vs-impl.md`, findings numbered there).
+
+| Item | Review # | Status | Change | Tests |
+|---|---|---|---|---|
+| App fee cap includes 1Click's share (docs, Fee configuration: "After 1Click adds its share, the combined total cannot exceed 500 bps"; keyless adds 25) | 3 | done | `src/referral.js`: `MAX_TOTAL_FEE_BPS` 500, `KEYLESS_ONE_CLICK_FEE_BPS` 25, `MAX_KEYLESS_APP_FEE_BPS` 475, `MAX_AUTHENTICATED_APP_FEE_BPS` 500 (replaces `MAX_TOTAL_APP_FEE_BPS`); `validateAppFees(appFees, { authenticated })`, keyless by default. Keyed stays 500 locally because 1Click's share is a split of the app fee there. `_mapQuoteRejection`: a 400 mentioning fees, when app fees were sent and the message is not an amount-too-low one, becomes an `OneClickRequestError` (ValueError) naming the total and the rule for the mode. | referral > total cap (8); v1-features > app fee cap (12); near-intents-swidge-protocol > throws ValueError for keyless app fees above 475 bps |
+| `expired` is module-derived | 9 | done | Kept. JSDoc on `getSwidgeStatus` and `NearIntentsSwidgeStatusExtras.derived`; result has `derived: true` only for `expired` (`rawStatus` stays PENDING_DEPOSIT). No grace period added (owner decision: keep, document). | near-intents-swidge-protocol > getSwidgeStatus (A5): 3 tests changed/added |
+| Signature scope | 5 | done (comment) | Comment on `buildSignedQuoteRequest`: docs describe the whole request; SDK and production sign a subset. Verified on 7 production fixtures: all verify with the subset, none with the whole request. confidentiality, appFees (and depositMode, insured) unsigned, covered by the S1 echo. | quote-signature > signature scope (7, one per production fixture) |
+| README: fees | 3, 4, 16 | done | Keyless 25 bps on top; keyed 50/50 split with 1Click's half >= 20 bps, examples from the docs; 500 bps total cap so keyless app fees <= 475; partner terms via the Partner Portal; `affiliate` item is the charged fee (keyed: recipient gets half). | readme-examples (README checks) |
+| README: minimums | 8 | done | Tron $100 when the origin token is on Tron, with the 400 message; USD valuation per swap type; no other chain minimum listed; bridge "Amount is too low for bridge" case. BNB minimum not mentioned (removed from the docs). The 0.5 USDC Hyperliquid deposit minimum applies only to deposits from Hyperliquid, which is not a source chain here, so it is not listed. | |
+| README: `expired` derived | 9 | done | Status section. | |
+| README: rate limits | 10 | done | None published for 1Click; the Explorer API limit is not cited. Retry behaviour stated. | |
+| README: deposit reuse guard per process | 12 | done | "Checks before every deposit" and Known limits; top-ups are the app's own send. | |
+| Not changed | 1, 2, 6, 7, 11, 13, 14 | open / none | 1 and 2 stay UNVERIFIED (U1, U2) until a keyed quote is run. 15 (plan D8 wording, depositType ORIGIN_CHAIN / recipientType DESTINATION_CHAIN) is in `../update-plan.md`, outside this repo: not edited. | |
 
 ## Out of scope for code
 

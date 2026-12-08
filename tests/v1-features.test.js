@@ -7,6 +7,7 @@ import NearIntentsSwidgeProtocol, {
   ConfidentialSwapErrorReason,
   DEFAULT_QUOTE_SIGNING_PUBLIC_KEY,
   OneClickApiError,
+  OneClickRequestError,
   QuoteAlreadyUsedError,
   QuoteVerificationError,
   verifyQuoteSignature
@@ -744,6 +745,92 @@ describe('one quote, one send across instances (M6)', () => {
       expect(isDepositUsed('a0')).toBe(false)
       expect(isDepositUsed('a1')).toBe(true)
       expect(isDepositUsed('newest')).toBe(true)
+    })
+  })
+})
+
+describe('app fee cap (K6; docs: 500 bps total including 1Click\'s share)', () => {
+  const fees = (total) => [{ recipient: 'fees.near', fee: total }]
+
+  describe('pure keyless mode: 1Click adds 25 bps, so app fees may total at most 475 bps', () => {
+    test.each([474, 475])('%i bps is accepted and sent', async (total) => {
+      const { protocol, fetch } = keyless({ config: { appFees: fees(total) } })
+      await protocol.quoteSwidge(EXACT_IN)
+      expect(fetch.callsTo('quote')[0].body.appFees).toEqual(fees(total))
+    })
+
+    test('476 bps is a ValueError at construction, before any request', () => {
+      const fetch = createFakeApi()
+      jest.spyOn(globalThis, 'fetch').mockImplementation(fetch)
+      expect(() => new NearIntentsSwidgeProtocol(createAccount(), { appFees: fees(476) }))
+        .toThrow(/without an API key 1Click adds 25 bps .*at most 475 bps/)
+      expect(fetch.callsTo('quote')).toHaveLength(0)
+    })
+
+    test('the limit counts the sum of all app fees', () => {
+      expect(() => new NearIntentsSwidgeProtocol(createAccount(), {
+        appFees: [{ recipient: 'a.near', fee: 400 }, { recipient: 'b.near', fee: 76 }]
+      })).toThrow(ValueError)
+    })
+  })
+
+  describe('authenticated path: at most 500 bps locally, 1Click enforces its share', () => {
+    test.each([
+      ['apiKey', { apiKey: SECRET_KEY }],
+      ['baseUrl', { baseUrl: 'https://proxy.example.com' }],
+      ['quoteProvider', { quoteProvider: async () => ({}) }]
+    ])('500 bps is accepted with %s, 501 is a ValueError', (_, config) => {
+      expect(() => new NearIntentsSwidgeProtocol(createAccount(), { ...config, appFees: fees(500) })).not.toThrow()
+      expect(() => new NearIntentsSwidgeProtocol(createAccount(), { ...config, appFees: fees(501) })).toThrow(/at most 500 bps/)
+    })
+
+    test('500 bps is sent with a custom fetch; 501 is refused', async () => {
+      const { protocol, fetch } = setup({ config: { appFees: fees(500) } })
+      await protocol.quoteSwidge(EXACT_IN)
+      expect(fetch.callsTo('quote')[0].body.appFees).toEqual(fees(500))
+      expect(() => setup({ config: { appFees: fees(501) } })).toThrow(ValueError)
+    })
+  })
+
+  describe('a 1Click 400 about the fees maps to a clear ValueError', () => {
+    const FEE_400 = { message: 'Total fee exceeds the maximum of 500 bps', correlationId: 'c-fee' }
+
+    test('keyed: names the total and the split rule, keeps the 1Click message', async () => {
+      const { protocol, fetch } = setup({ config: { appFees: fees(490) }, api: { quote: () => httpError(400, FEE_400) } })
+
+      const error = await protocol.quoteSwidge(EXACT_IN).catch(e => e)
+
+      expect(error).toBeInstanceOf(OneClickRequestError)
+      expect(error).toBeInstanceOf(ValueError)
+      expect(error.status).toBe(400)
+      expect(error.message).toMatch(/rejected the 'appFees' \(total 490 bps; with an API key 1Click takes its share from the app fee/)
+      expect(error.message).toContain(FEE_400.message)
+      expect(error.message).toContain('c-fee')
+      expect(fetch.callsTo('quote')).toHaveLength(1)
+    })
+
+    test('keyless: names the 25 bps addition and the 475 bps limit', async () => {
+      const { protocol } = keyless({ config: { appFees: fees(475) }, api: { quote: () => httpError(400, FEE_400) } })
+      const error = await protocol.quoteSwidge(EXACT_IN).catch(e => e)
+      expect(error).toBeInstanceOf(OneClickRequestError)
+      expect(error.message).toMatch(/total 475 bps; without an API key 1Click adds 25 bps .*at most 475 bps/)
+    })
+
+    test('a fee message without app fees in the request keeps the generic mapping', async () => {
+      const { protocol } = setup({ api: { quote: () => httpError(400, FEE_400) } })
+      const error = await protocol.quoteSwidge(EXACT_IN).catch(e => e)
+      expect(error).toBeInstanceOf(OneClickRequestError)
+      expect(error.message).not.toMatch(/appFees/)
+    })
+
+    test('an amount-too-low message that mentions fees stays an amount error', async () => {
+      const { protocol } = setup({
+        config: { appFees: fees(50) },
+        api: { quote: () => httpError(400, { message: 'Amount is too low to cover fees', correlationId: 'c-2' }) }
+      })
+      const error = await protocol.quoteSwidge(EXACT_IN).catch(e => e)
+      expect(error.message).toMatch(/amount is too low/i)
+      expect(error.message).not.toMatch(/appFees/)
     })
   })
 })
