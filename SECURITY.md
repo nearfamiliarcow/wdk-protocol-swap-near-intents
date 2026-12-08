@@ -4,8 +4,7 @@
 
 Please do not report security vulnerabilities through public issues, pull requests, or discussions.
 
-<!-- TODO(security-contact): placeholder. The Defuse security contact is not decided yet. Replace before the first release. -->
-Report vulnerabilities privately to: **security contact TBD (placeholder, to be set before the first release)**
+Report vulnerabilities privately through the NEAR Intents bug bounty program on HackenProof: https://hackenproof.com/programs/near-intents
 
 Include the affected versions, the steps to reproduce, and the impact you expect. We will acknowledge your report and keep you updated until it is resolved.
 

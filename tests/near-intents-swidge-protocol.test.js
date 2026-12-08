@@ -392,7 +392,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       expect(fetch.callsTo('quote')[0].body.appFees).toEqual(appFees)
       expect(quote.fees.filter(f => f.type === 'affiliate')).toEqual([
-        { type: 'affiliate', amount: 25_000n, token: BASE_USDC_ASSET, chain: 'base', included: true, description: expect.stringContaining('fees.near') },
+        { type: 'affiliate', amount: 25_000n, token: BASE_USDC_ASSET, chain: 'base', included: true, description: expect.stringMatching(/^App fee of 50 bps for fees\.near\. .*fees\.near receives half of it by default\.$/) },
         { type: 'affiliate', amount: 12_500n, token: BASE_USDC_ASSET, chain: 'base', included: true, description: expect.stringContaining('partner.near') }
       ])
     })

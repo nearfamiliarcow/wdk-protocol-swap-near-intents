@@ -438,7 +438,7 @@ The 1Click service fee is part of the quoted rate. It is not a separate item. `f
 
 - `network`: gas of the deposit, estimated by the wallet to the real deposit address. After sending it is replaced by the fee the wallet reports. Not included in the amounts. On Tron and TON the first transfer to a new deposit address can cost more than the estimate (account activation, jetton wallet deployment).
 - `protocol`: the 1Click withdrawal fee, already deducted from the output.
-- `affiliate`: each app fee as charged, taken from the input (`fee` bps of `amountIn`). With a partner key this is the full charged fee; the recipient receives its half and 1Click keeps the rest.
+- `affiliate`: each app fee as charged, taken from the input (`fee` bps of `amountIn`). Keyless, the recipient receives the full fee (1Click adds its 25 bps on top). With a partner key this is the full charged fee; by default the recipient receives half and 1Click keeps the rest. The `description` says which applies.
 
 If a deposit is refunded, 1Click may charge a refund fee. See `quoteResponse.quote.refundFee` on the result.
 
@@ -526,10 +526,10 @@ export function explain (error) {
 
 ## Support
 
-Support contact: **TBD (placeholder, to be set before the first release)**.
-
-Security reports: see `SECURITY.md`.
+- Questions and help: the NEAR Intents Telegram community, https://t.me/near_intents
+- Bugs and feature requests: GitHub issues on [github.com/defuse-protocol/wdk-protocol-swidge-near-intents](https://github.com/defuse-protocol/wdk-protocol-swidge-near-intents/issues) (once the repository is public).
+- Security vulnerabilities: do not open a public issue. Report them privately through the NEAR Intents bug bounty on HackenProof, https://hackenproof.com/programs/near-intents. See `SECURITY.md`.
 
 ## License
 
-Apache-2.0. Copyright 2026 Defuse. See `LICENSE` and `NOTICE`.
+Apache-2.0. Copyright 2026 Defuse Labs. See `LICENSE` and `NOTICE`.

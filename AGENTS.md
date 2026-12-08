@@ -26,7 +26,7 @@ WDK swidge module for NEAR Intents (1Click API). Package `@defuse-protocol/wdk-p
 - `PLAN-AUDIT.md`: plan items, evidence and open points. Not published.
 
 ## Rules
-- Every source file starts with the Apache-2.0 header, `Copyright 2026 Defuse`.
+- Every source file starts with the Apache-2.0 header, `Copyright 2026 Defuse Labs`.
 - Use the typed errors from `@tetherto/wdk-wallet` and document each with `@throws`. Let `PolicyViolationError` and `DisposalError` pass through unchanged.
 - The API key lives only in `OneClickClient`'s private field. Never put it in `_config`, logs, errors or serialised output.
 - Unit tests never touch the network: inject `fetch` (see `tests/helpers.js`).

@@ -33,7 +33,7 @@ Status values:
 | D16 Tests every phase, docs last | done | README written in phase 4 from code; examples run in `tests/readme-examples.test.js` | readme-examples (all) |
 | D17 Start from the starter tool | done | commit f216551 "Initial commit from create-wdk-module" | |
 | D18 Gasless and smart accounts | done | `src/account-types.js:90` getAccountFeeProfile; `P:1644` _feeSource; `P:1675` _checkBalances; `P:1772` _computeMaxAmount; `P:690-708` operation ids not submitted; `P:794` reportDepositTransaction | v1-features > gasless and smart accounts (D18) (all, 24 tests); T6 `gasless-4337`, `ton-gasless`, `tron-gasfree` |
-| D19 Apache-2.0, Defuse | done | `LICENSE`, `NOTICE`, header on every file in `src/`, `index.js`, `bare.js`, `examples/`, `tests/mainnet/`. **Open:** exact registered entity name (ACT2). | |
+| D19 Apache-2.0, Defuse | done | `LICENSE`, `NOTICE`, header on every file in `src/`, `index.js`, `bare.js`, `examples/`, `tests/mainnet/`. Holder "Defuse Labs" (phase 6, Tyler 2026-12-08); `package.json` author matches. | |
 
 ## 1. Architecture
 
@@ -151,7 +151,7 @@ From the docs-vs-implementation review of 2026-12-08 (docs snapshot docs1208, re
 |---|---|
 | P7 repo move and publish | Tyler: not until approval. |
 | ACT1 defuse-protocol repo and npm access | Deferred until approval. |
-| ACT2 exact Defuse entity name for NOTICE | Needs confirmation outside the build. NOTICE says "Defuse". |
+| ACT2 exact Defuse entity name for NOTICE | Resolved in phase 6: "Defuse Labs" (Tyler 2026-12-08), in NOTICE, every header, README, AGENTS.md and `package.json`. |
 | ACT3 listing PR to tetherto/wdk-docs | After publish, with Tyler's approval. |
 | T6 execution | Needs Tyler's OK, wallets and funds. Harness is written, not run. |
 | Q1-Q8 | Tether call 12-16. Q5 (`tether-wdk` in the referral), Q6 (confidential default), Q7 (backend vs local key, gasless use) and Q8 (pay helper) may change code. |
@@ -177,8 +177,7 @@ Also verified live before phase 4 (no T6 case needed): keyless tokens, quote, st
 ## Other open points
 
 - D8a default (basic on any authenticated path, public keyless) needs Tyler's confirmation.
-- Support contact and security contact are placeholders (README "Support", SECURITY.md).
-- Exact registered entity name for NOTICE (ACT2).
+- Phase 6 (Tyler 2026-12-08): security reports go to the NEAR Intents bug bounty on HackenProof (SECURITY.md, README "Support"); support is the NEAR Intents Telegram community and GitHub issues once the repo is public (README "Support"). Copyright holder is "Defuse Labs" (ACT2). Affiliate fee descriptions now state the keyless (full fee to the recipient) and authenticated (50/50 by default) payout; tests in `v1-features > app fee cap > affiliate fee description matches the auth mode` and `near-intents-swidge-protocol > sends app fees ... (A4)`.
 - Wallet package versions for T6: the harness loads `@tetherto/wdk-wallet-*` packages the operator installs with `--no-save`. Their configuration (RPC, paymaster, gas-free provider) is passed as JSON per wallet; see `tests/mainnet/README.md`.
 
 ## T6 results (R5)

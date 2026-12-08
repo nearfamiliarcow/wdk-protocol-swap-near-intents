@@ -792,6 +792,27 @@ describe('app fee cap (K6; docs: 500 bps total including 1Click\'s share)', () =
     })
   })
 
+  describe('affiliate fee description matches the auth mode', () => {
+    const affiliate = (quote) => quote.fees.find(f => f.type === 'affiliate')
+
+    test('keyless: the full fee goes to the recipient, 1Click adds 25 bps on top', async () => {
+      const { protocol } = keyless({ config: { appFees: fees(50) } })
+      const fee = affiliate(await protocol.quoteSwidge(EXACT_IN))
+      expect(fee.description).toMatch(/50 bps, paid in full to fees\.near/)
+      expect(fee.description).toMatch(/1Click adds its own 25 bps on top/)
+      expect(fee.description).not.toMatch(/half/)
+    })
+
+    test('authenticated: 50/50 split by default, the recipient receives half', async () => {
+      const { protocol } = keyless({ config: { apiKey: SECRET_KEY, appFees: fees(50) } })
+      const fee = affiliate(await protocol.quoteSwidge(EXACT_IN))
+      expect(fee.description).toMatch(/50 bps for fees\.near/)
+      expect(fee.description).toMatch(/50\/50 by default/)
+      expect(fee.description).toMatch(/fees\.near receives half of it by default/)
+      expect(fee.description).not.toMatch(/paid in full/)
+    })
+  })
+
   describe('a 1Click 400 about the fees maps to a clear ValueError', () => {
     const FEE_400 = { message: 'Total fee exceeds the maximum of 500 bps', correlationId: 'c-fee' }
 

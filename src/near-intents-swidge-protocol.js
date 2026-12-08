@@ -1,4 +1,4 @@
-// Copyright 2026 Defuse
+// Copyright 2026 Defuse Labs
 //
 // Licensed under the Apache License, Version 2.0 (the "License");
 // you may not use this file except in compliance with the License.
@@ -2070,7 +2070,9 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
         token: context.originToken.assetId,
         chain: context.sourceChain,
         included: true,
-        description: `App fee of ${appFee.fee} bps to ${appFee.recipient}.`
+        description: this._authenticated
+          ? `App fee of ${appFee.fee} bps for ${appFee.recipient}. With an API key 1Click takes its share from this fee (50/50 by default, custom terms via the Partner Portal), so ${appFee.recipient} receives half of it by default.`
+          : `App fee of ${appFee.fee} bps, paid in full to ${appFee.recipient}. Without an API key 1Click adds its own ${KEYLESS_ONE_CLICK_FEE_BPS} bps on top.`
       })
     }
 

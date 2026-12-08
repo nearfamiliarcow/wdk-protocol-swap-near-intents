@@ -31,3 +31,6 @@ Record every release. For each breaking change, add the steps callers need to mi
 - README written from the finished code; every code example lives in `examples/` and runs in the unit tests.
 - Mainnet test harness (`npm run test:mainnet`, not run by `npm test`): opt-in flag, per-run USD cap, seed from the shell only, tx hashes printed for the docs.
 - The npm package ships only `index.js`, `bare.js`, `src/`, `types/` and the license and changelog files (`files` in package.json).
+- Security policy: report vulnerabilities through the NEAR Intents bug bounty on HackenProof. Support via the NEAR Intents Telegram community and GitHub issues.
+- Affiliate fee descriptions state who receives what: keyless, the full fee goes to the recipient (1Click adds 25 bps on top); with an API key, 1Click splits the fee 50/50 by default.
+- Copyright holder: Defuse Labs (license headers, NOTICE, `package.json` author).
