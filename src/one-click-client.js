@@ -17,10 +17,13 @@
 import { ProviderErrorReason } from '@tetherto/wdk-wallet'
 import { ValueError } from '@tetherto/wdk-wallet/protocols'
 
-import { OneClickApiError, OneClickRequestError, truncateBody } from './errors.js'
+import { MS_PER_SECOND } from './constants.js'
+import { NearIntentsErrorReason, OneClickApiError, OneClickRequestError, truncateBody } from './errors.js'
+import { sleep, toIntegerOption } from './utils.js'
 
 /** @typedef {import('./near-intents-swidge-protocol.js').OneClickQuoteRequest} OneClickQuoteRequest */
 /** @typedef {import('./near-intents-swidge-protocol.js').OneClickQuoteResponse} OneClickQuoteResponse */
+/** @typedef {import('./errors.js').OneClickApiPath} OneClickApiPath */
 
 /**
  * A fetch implementation with the signature of the global `fetch`.
@@ -62,7 +65,7 @@ import { OneClickApiError, OneClickRequestError, truncateBody } from './errors.j
  *
  * @internal
  * @typedef {Object} OneClickTransactionDetails
- * @property {string} hash - The transaction hash.
+ * @property {string} hash - The hash of the transaction on its chain.
  * @property {string} [explorerUrl] - The block explorer url of the transaction.
  */
 
@@ -84,11 +87,11 @@ import { OneClickApiError, OneClickRequestError, truncateBody } from './errors.j
  *
  * @internal
  * @typedef {Object} OneClickStatusResponse
- * @property {string} correlationId - The 1Click correlation id, for support requests.
+ * @property {string} [correlationId] - The 1Click correlation id, for support requests.
  * @property {string} status - The swap status: 'KNOWN_DEPOSIT_TX', 'PENDING_DEPOSIT', 'INCOMPLETE_DEPOSIT', 'PROCESSING', 'SUCCESS', 'REFUNDED' or 'FAILED'.
- * @property {string} updatedAt - When the status last changed (ISO 8601).
- * @property {OneClickQuoteResponse} quoteResponse - The quote response of the swap's original quote.
- * @property {OneClickSwapDetails} swapDetails - The details of the executed swaps, withdrawals and refunds.
+ * @property {string} [updatedAt] - When the status last changed (ISO 8601).
+ * @property {OneClickQuoteResponse} [quoteResponse] - The quote response of the swap's original quote.
+ * @property {OneClickSwapDetails} [swapDetails] - The details of the executed swaps, withdrawals and refunds.
  */
 
 /**
@@ -116,7 +119,7 @@ import { OneClickApiError, OneClickRequestError, truncateBody } from './errors.j
  *
  * @internal
  * @typedef {Object} OneClickRequestOptions
- * @property {unknown} [body] - The request body, sent as JSON.
+ * @property {OneClickQuoteRequest | OneClickDepositSubmitRequest} [body] - The request body, sent as JSON.
  * @property {string} [query] - The url-encoded query string, without the leading '?'.
  * @property {number} [timeoutMs] - The timeout of the request, in milliseconds (default: the client's timeout).
  */
@@ -126,7 +129,7 @@ import { OneClickApiError, OneClickRequestError, truncateBody } from './errors.j
  *
  * @internal
  * @typedef {Object} HttpExchange
- * @property {Response} response - The HTTP response.
+ * @property {Response} response - The HTTP response of the request, with its status and headers.
  * @property {string} responseText - The response body, as text.
  */
 
@@ -161,15 +164,8 @@ export const DEFAULT_RETRY_DELAY_MS = 300
 /** The longest delay between two attempts of a GET request, in ms. */
 const MAX_RETRY_DELAY_MS = 5_000
 
-/** Milliseconds per second. */
-const MS_PER_SECOND = 1000
-
 /** The errors of failed attempts that a GET request retries (timeouts, network errors, HTTP 408, 429 and 5xx). */
 const RETRYABLE = new WeakSet()
-
-const INVALID_RESPONSE = 'INVALID_RESPONSE'
-const NOT_FOUND = 'NOT_FOUND'
-const RATE_LIMITED = 'RATE_LIMITED'
 
 /**
  * Creates an abort signal that fires after the given time. Uses `AbortSignal.timeout` when
@@ -187,32 +183,6 @@ export function createTimeoutSignal (ms) {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), ms)
   return { signal: controller.signal, clear: () => clearTimeout(timer) }
-}
-
-/**
- * Waits for the given time.
- *
- * @param {number} ms - The delay, in milliseconds.
- * @returns {Promise<void>} Resolves once the delay has elapsed.
- */
-function sleep (ms) {
-  return new Promise(resolve => setTimeout(resolve, ms))
-}
-
-/**
- * Validates an optional non-negative integer option.
- *
- * @param {number | undefined} value - The option value, if set.
- * @param {string} name - The option name, used in the error message.
- * @returns {number | undefined} The value, or undefined if it is not set.
- * @throws {ValueError} If the value is not a non-negative safe integer.
- */
-function nonNegativeInteger (value, name) {
-  if (value === undefined) return undefined
-  if (!Number.isSafeInteger(value) || value < 0) {
-    throw new ValueError(`The '${name}' option must be a non-negative integer.`)
-  }
-  return value
 }
 
 /**
@@ -273,21 +243,21 @@ export default class OneClickClient {
      *
      * @type {number}
      */
-    this.timeoutMs = nonNegativeInteger(config.timeoutMs, 'timeoutMs') ?? DEFAULT_TIMEOUT_MS
+    this.timeoutMs = toIntegerOption(config.timeoutMs, 'timeoutMs') ?? DEFAULT_TIMEOUT_MS
 
     /**
      * The max. number of retries of a failed GET request.
      *
      * @type {number}
      */
-    this.retries = nonNegativeInteger(config.retries, 'retries') ?? DEFAULT_RETRIES
+    this.retries = toIntegerOption(config.retries, 'retries') ?? DEFAULT_RETRIES
 
     /**
      * The base delay of the exponential retry backoff, in milliseconds.
      *
      * @type {number}
      */
-    this.retryDelayMs = nonNegativeInteger(config.retryDelayMs, 'retryDelayMs') ?? DEFAULT_RETRY_DELAY_MS
+    this.retryDelayMs = toIntegerOption(config.retryDelayMs, 'retryDelayMs') ?? DEFAULT_RETRY_DELAY_MS
 
     this.#apiKey = apiKey?.trim()
     this.#fetch = customFetch ?? ((input, init) => globalThis.fetch(input, init))
@@ -296,7 +266,7 @@ export default class OneClickClient {
   /**
    * Validates and normalises a 1Click API base url.
    *
-   * @param {unknown} baseUrl - The base url to validate.
+   * @param {string} baseUrl - The base url to validate.
    * @returns {string} The base url without trailing slashes.
    * @throws {ValueError} If the base url is not a valid http(s) url.
    * @throws {ValueError} If the base url contains credentials.
@@ -304,7 +274,7 @@ export default class OneClickClient {
   static normalizeBaseUrl (baseUrl) {
     let url
     try {
-      url = new URL(/** @type {string} */ (baseUrl))
+      url = new URL(baseUrl)
     } catch {
       throw new ValueError("The 'baseUrl' option must be a valid http(s) url.")
     }
@@ -347,7 +317,7 @@ export default class OneClickClient {
    * @throws {OneClickApiError} If the request fails with an error.
    */
   async getQuote (request) {
-    const waitMs = Number.isSafeInteger(request?.quoteWaitingTimeMs) ? request.quoteWaitingTimeMs : 0
+    const waitMs = request.quoteWaitingTimeMs ?? 0
     return /** @type {Promise<OneClickQuoteResponse>} */ (this._request('POST', '/v0/quote', { body: request, timeoutMs: this.timeoutMs + waitMs }))
   }
 
@@ -383,7 +353,7 @@ export default class OneClickClient {
    *
    * @private
    * @param {'GET' | 'POST'} method - The HTTP method of the request; only GET requests are retried.
-   * @param {string} path - The API path (e.g., '/v0/quote').
+   * @param {OneClickApiPath} path - The API path (e.g., '/v0/quote').
    * @param {OneClickRequestOptions} [options] - The body, query and timeout of the request.
    * @returns {Promise<unknown>} The parsed JSON body of the response.
    */
@@ -408,7 +378,7 @@ export default class OneClickClient {
    *
    * @private
    * @param {'GET' | 'POST'} method - The HTTP method of the request.
-   * @param {string} path - The API path (e.g., '/v0/quote').
+   * @param {OneClickApiPath} path - The API path (e.g., '/v0/quote').
    * @param {OneClickRequestOptions} options - The body, query and timeout of the request.
    * @returns {Promise<unknown>} The parsed JSON body of the response.
    * @throws {OneClickApiError} If the request fails with an error.
@@ -453,7 +423,7 @@ export default class OneClickClient {
 
       status = response.status
       text = responseText
-      retryAfter = response.headers?.get?.('retry-after')
+      retryAfter = response.headers.get('retry-after')
     } catch (cause) {
       if (signal.aborted) {
         const error = new OneClickApiError(`1Click API ${method} ${path} timed out after ${timeoutMs} ms.`, {
@@ -472,7 +442,7 @@ export default class OneClickClient {
       clear()
     }
 
-    const safeText = this._scrub(typeof text === 'string' ? text : '')
+    const safeText = this._scrub(text)
 
     if (status < 200 || status >= 300) {
       throw this._httpError(method, path, status, safeText, retryAfter)
@@ -489,8 +459,8 @@ export default class OneClickClient {
    * Builds the error for a non-2xx response.
    *
    * @private
-   * @param {string} method - The HTTP method of the failed request, set on the error.
-   * @param {string} path - The API path of the failed request, set on the error.
+   * @param {'GET' | 'POST'} method - The HTTP method of the failed request, set on the error.
+   * @param {OneClickApiPath} path - The API path of the failed request, set on the error.
    * @param {number} status - The HTTP status of the response.
    * @param {string} text - The response body, with the API key removed.
    * @param {string | null} [retryAfter] - The value of the 'Retry-After' header, if any.
@@ -515,11 +485,11 @@ export default class OneClickClient {
     let reason
     if (status === 401) reason = ProviderErrorReason.UNAUTHORIZED
     else if (status === 403) reason = ProviderErrorReason.FORBIDDEN
-    else if (status === 404) reason = NOT_FOUND
+    else if (status === 404) reason = NearIntentsErrorReason.NOT_FOUND
     else if (status === 408) reason = ProviderErrorReason.REQUEST_TIMEOUT
-    else if (status === 429) reason = RATE_LIMITED
+    else if (status === 429) reason = NearIntentsErrorReason.RATE_LIMITED
     else if (status >= 500) reason = ProviderErrorReason.INTERNAL_SERVER_ERROR
-    else reason = INVALID_RESPONSE
+    else reason = NearIntentsErrorReason.INVALID_RESPONSE
 
     const hint = status === 401 ? ' Check the API key.' : ''
     const error = new OneClickApiError(`1Click API ${method} ${path} failed with HTTP ${status}${suffix}.${hint}`, { reason, ...details })
@@ -537,8 +507,8 @@ export default class OneClickClient {
    * Builds the error for a malformed response.
    *
    * @private
-   * @param {string} method - The HTTP method of the request, set on the error.
-   * @param {string} path - The API path of the request, set on the error.
+   * @param {'GET' | 'POST'} method - The HTTP method of the request, set on the error.
+   * @param {OneClickApiPath} path - The API path of the request, set on the error.
    * @param {string} problem - What is wrong with the response.
    * @param {number} [status] - The HTTP status of the response.
    * @param {string} [text] - The response body, truncated onto the error.
@@ -547,7 +517,7 @@ export default class OneClickClient {
    */
   _invalidResponse (method, path, problem, status, text, cause) {
     return new OneClickApiError(`1Click API ${method} ${path} returned a malformed response: ${problem}.`, {
-      reason: INVALID_RESPONSE, method, path, status, body: text === undefined ? undefined : truncateBody(text), cause
+      reason: NearIntentsErrorReason.INVALID_RESPONSE, method, path, status, body: text === undefined ? undefined : truncateBody(text), cause
     })
   }
 

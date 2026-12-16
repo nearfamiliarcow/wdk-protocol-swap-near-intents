@@ -40,6 +40,9 @@ import { base58 } from '@scure/base'
 
 const ED25519_PREFIX = 'ed25519:'
 
+/** The length of an ed25519 public key, in bytes. */
+const ED25519_KEY_LENGTH = 32
+
 /**
  * The public key 1Click signs quotes with, as built into the 1Click TypeScript SDK
  * ('ed25519:' followed by the base58 key). The default key of verifyQuoteSignature.
@@ -192,7 +195,7 @@ function decodeEd25519Base58 (value) {
  */
 export function isValidPublicKey (key) {
   try {
-    return decodeEd25519Base58(key).length === 32
+    return decodeEd25519Base58(key).length === ED25519_KEY_LENGTH
   } catch {
     return false
   }
@@ -201,9 +204,9 @@ export function isValidPublicKey (key) {
 /**
  * Verifies the 1Click signature of a quote response: the ed25519 signature over the hash of the
  * signed request and quote fields and the timestamp, as the 1Click TypeScript SDK computes it.
- * The response is untrusted data from 1Click or a proxy, so its shape is checked at runtime: a
- * response without a string 'signature' or without 'quote' and 'quoteRequest' objects fails
- * verification. Never throws: a malformed response, signature or key yields false.
+ * Checks the response shape at runtime: a response without a string 'signature' or without
+ * 'quote' and 'quoteRequest' objects fails verification. Never throws: a malformed response,
+ * signature or key yields false.
  *
  * @example
  * // 'response' is the parsed JSON body of a 1Click POST /v0/quote response.

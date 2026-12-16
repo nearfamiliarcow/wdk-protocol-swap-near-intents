@@ -352,6 +352,27 @@ describe('NearIntentsSwidgeProtocol', () => {
       expect(quote).toEqual(expectedQuote())
     })
 
+    test('should quote with an account proxy that hides its prototype and its configuration', async () => {
+      stubEvmAccount()
+      stubTokenEstimate()
+      routeFetch(fetchMock)
+      const account = new Proxy(new WalletAccountEvm(), {
+        getPrototypeOf () { throw new Error('dummy-hidden-prototype') },
+        get (target, key, receiver) {
+          if (key === '_config') throw new Error('dummy-hidden-config')
+          return Reflect.get(target, key, receiver)
+        }
+      })
+      const protocol = createProtocol(account)
+
+      const quote = await protocol.quoteSwidge(EXACT_IN)
+
+      expectRequests(quoteRequestBody())
+      expectEvmAccountReads()
+      expectTokenTransferEstimate()
+      expect(quote).toEqual(expectedQuote())
+    })
+
     test('should quote without an account given the source chain, recipient and refund address', async () => {
       routeFetch(fetchMock)
       const protocol = createProtocol(undefined)

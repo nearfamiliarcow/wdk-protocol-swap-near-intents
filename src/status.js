@@ -14,7 +14,9 @@
 
 'use strict'
 
+import { MS_PER_SECOND } from './constants.js'
 import { isIntegerString } from './quote-verification.js'
+import { asRecord, correlationIdOf } from './utils.js'
 
 /** @typedef {import('@tetherto/wdk-wallet/protocols').SwidgeStatus} SwidgeStatus */
 /** @typedef {import('@tetherto/wdk-wallet/protocols').SwidgeTransaction} SwidgeTransaction */
@@ -47,9 +49,6 @@ const STATUS_MAP = new Map([
 /** The swap types a status may report. */
 const SWAP_TYPES = ['EXACT_INPUT', 'EXACT_OUTPUT', 'FLEX_INPUT']
 
-/** Milliseconds per second. */
-const MS_PER_SECOND = 1000
-
 /**
  * Converts an integer string of a 1Click response to a bigint.
  *
@@ -57,7 +56,7 @@ const MS_PER_SECOND = 1000
  * @returns {bigint | undefined} The amount, or undefined if the value is not an integer string.
  */
 function toAmount (value) {
-  return isIntegerString(value) ? BigInt(/** @type {string} */ (value)) : undefined
+  return isIntegerString(value) ? BigInt(value) : undefined
 }
 
 /**
@@ -71,16 +70,6 @@ function toAmount (value) {
 function toTransactions (hashes, chain, type) {
   if (!Array.isArray(hashes)) return []
   return hashes.filter(tx => typeof tx?.hash === 'string').map(tx => ({ hash: tx.hash, chain, type }))
-}
-
-/**
- * Returns an object field of untrusted data, or an empty object.
- *
- * @param {unknown} value - A field of the status response expected to hold an object.
- * @returns {Record<string, unknown>} The field if it is an object, else an empty object.
- */
-function asRecord (value) {
-  return value !== null && typeof value === 'object' ? /** @type {Record<string, unknown>} */ (value) : {}
 }
 
 /**
@@ -121,7 +110,7 @@ export function toStatusResult (response, { depositAddress, depositMemo, fromCha
     ],
     rawStatus,
     updatedAt: typeof response.updatedAt === 'string' ? response.updatedAt : undefined,
-    correlationId: typeof response.correlationId === 'string' ? response.correlationId : undefined,
+    correlationId: correlationIdOf(response),
     swapType,
     minAmountIn,
     depositedAmount: deposited,

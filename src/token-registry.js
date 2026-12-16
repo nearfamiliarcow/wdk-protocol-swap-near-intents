@@ -14,9 +14,9 @@
 
 'use strict'
 
-import { InvalidTokenError, ValueError } from '@tetherto/wdk-wallet/protocols'
+import { InvalidTokenError, NoSuchElementError, ValueError } from '@tetherto/wdk-wallet/protocols'
 
-import { isValidAssetId, looksLikeAssetId } from './addresses.js'
+import { isValidAssetId, looksLikeAssetId, normalizeAddress } from './addresses.js'
 
 /** @typedef {import('./one-click-client.js').default} OneClickClient */
 /** @typedef {import('./one-click-client.js').OneClickToken} OneClickToken */
@@ -45,17 +45,11 @@ export const DEFAULT_TOKEN_CACHE_TTL_MS = 10 * 60 * 1000
  */
 export const NATIVE = 'native'
 
-/**
- * Normalises a token address for lookups: 0x-prefixed (hex) addresses are lowercased,
- * every other format (base58, TON, NEAR account ids) is case-sensitive and kept as-is.
- *
- * @internal
- * @param {string} address - The token address to normalise.
- * @returns {string} The address, lowercased if it is 0x-prefixed.
- */
-export function normalizeAddress (address) {
-  return /^0x/i.test(address) ? address.toLowerCase() : address
-}
+/** The rank penalty of a '(DEPRECATED)' or '(OMNI)' variant of a token. */
+const VARIANT_RANK_PENALTY = 2
+
+/** The rank penalty of a token that is not a nep141 asset. */
+const NON_NEP141_RANK_PENALTY = 1
 
 /**
  * Tells whether a token is its chain's native token, i.e. has no contract address.
@@ -66,6 +60,17 @@ export function normalizeAddress (address) {
  */
 export function isNativeToken (token) {
   return token.contractAddress === undefined || token.contractAddress === null || token.contractAddress === ''
+}
+
+/**
+ * Returns the contract address of a token that is not its chain's native token.
+ *
+ * @internal
+ * @param {OneClickToken} token - A 1Click token with a contract address (see {@link isNativeToken}).
+ * @returns {string} The token's contract address.
+ */
+export function contractAddressOf (token) {
+  return /** @type {string} */ (token.contractAddress)
 }
 
 /**
@@ -90,7 +95,7 @@ function isValidToken (token) {
  * @returns {number} The rank, from 0 to 3 (lower is preferred).
  */
 function nativeRank (token) {
-  return (token.symbol.includes('(') ? 2 : 0) + (token.assetId.startsWith('nep141:') ? 0 : 1)
+  return (token.symbol.includes('(') ? VARIANT_RANK_PENALTY : 0) + (token.assetId.startsWith('nep141:') ? 0 : NON_NEP141_RANK_PENALTY)
 }
 
 /**
@@ -159,7 +164,7 @@ export class TokenSnapshot {
           this.nativeByChain.set(token.blockchain, token)
         }
       } else {
-        const key = `${token.blockchain}:${normalizeAddress(/** @type {string} */ (token.contractAddress))}`
+        const key = `${token.blockchain}:${normalizeAddress(contractAddressOf(token))}`
         const current = this.byAddress.get(key)
         if (current === undefined || nativeRank(token) < nativeRank(current)) {
           this.byAddress.set(key, token)
@@ -230,33 +235,43 @@ export class TokenSnapshot {
    *
    * @param {OneClickToken} token - The token to find on the other chain.
    * @param {string} chain - The 1Click chain id to look on.
-   * @returns {OneClickToken | undefined} The equivalent token, or undefined if there is not exactly one match.
+   * @returns {OneClickToken} The only equivalent token on the chain.
+   * @throws {NoSuchElementError} If there is not exactly one match.
    */
   findEquivalent (token, chain) {
     const candidates = this.tokens.filter(t => t.blockchain === chain && !t.symbol.includes('(') &&
       (token.coingeckoId ? t.coingeckoId === token.coingeckoId : t.symbol === token.symbol))
 
-    return candidates.length === 1 ? candidates[0] : undefined
+    if (candidates.length !== 1) {
+      throw new NoSuchElementError(`1Click lists no single equivalent of '${token.assetId}' on chain '${chain}'.`)
+    }
+    return candidates[0]
   }
 
   /**
    * Finds a token by 1Click asset id.
    *
    * @param {string} assetId - The 1Click asset id to look up.
-   * @returns {OneClickToken | undefined} The token with the asset id, or undefined if it is not listed.
+   * @returns {OneClickToken} The token with the asset id.
+   * @throws {NoSuchElementError} If the asset id is not listed.
    */
   findByAssetId (assetId) {
-    return this.byAssetId.get(assetId)
+    const token = this.byAssetId.get(assetId)
+    if (token === undefined) throw new NoSuchElementError(`1Click lists no asset '${assetId}'.`)
+    return token
   }
 
   /**
    * Finds the native token of a chain.
    *
    * @param {string} chain - The 1Click chain id whose native token is looked up.
-   * @returns {OneClickToken | undefined} The chain's native token, or undefined if the list has none.
+   * @returns {OneClickToken} The chain's native token.
+   * @throws {NoSuchElementError} If the list has no native token on the chain.
    */
   findNative (chain) {
-    return this.nativeByChain.get(chain)
+    const token = this.nativeByChain.get(chain)
+    if (token === undefined) throw new NoSuchElementError(`1Click lists no native token on chain '${chain}'.`)
+    return token
   }
 }
 

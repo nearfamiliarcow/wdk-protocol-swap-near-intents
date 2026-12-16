@@ -41,7 +41,8 @@
  * @typedef {Object} AccountFeeProfile
  * @property {'standard' | 'evm-erc-4337' | 'solana-gasless' | 'ton-gasless' | 'tron-gasfree' | 'gasless'} kind - The detected account kind: 'standard' for a regular account, 'gasless' for a paymaster account of no specific known package.
  * @property {NetworkFeeMode} feeMode - How the account pays network fees.
- * @property {string} [feeToken] - In 'token' mode, the fee token's contract address, or 'source-token' when fees are paid in the transferred token. Undefined if the account does not expose it.
+ * @property {string} [feeToken] - In 'token' mode, the fee token's contract address, if the account exposes it and fees are not paid in the transferred token.
+ * @property {boolean} [feeInSourceToken] - True in 'token' mode if fees are paid in the transferred token itself.
  * @property {boolean} nativeSends - False if the account cannot send the chain's native token.
  * @property {DepositHashType} hashType - What the hash returned by the wallet identifies: an on-chain transaction, an ERC-4337 UserOperation, or a gas-free provider transfer.
  */
@@ -100,7 +101,7 @@ function paymasterToken (config) {
  *
  * @internal
  * @param {IWalletAccountReadOnly} [account] - The wallet account (possibly a policy Proxy), or undefined if none is bound.
- * @returns {AccountFeeProfile} The account's fee profile.
+ * @returns {AccountFeeProfile} How the account pays network fees, which native sends it can make and what its returned hash identifies.
  */
 export function getAccountFeeProfile (account) {
   if (account === undefined) return STANDARD
@@ -120,7 +121,7 @@ export function getAccountFeeProfile (account) {
   }
 
   if (hasMethod(account, '_getGasfreeAccount') || read(config, 'gasFreeProvider') !== undefined) {
-    return { kind: 'tron-gasfree', feeMode: 'token', feeToken: 'source-token', nativeSends: false, hashType: 'gasfree-transfer' }
+    return { kind: 'tron-gasfree', feeMode: 'token', feeInSourceToken: true, nativeSends: false, hashType: 'gasfree-transfer' }
   }
 
   if (hasMethod(account, 'getPaymasterTokenBalance')) {
@@ -138,19 +139,4 @@ export function getAccountFeeProfile (account) {
   }
 
   return STANDARD
-}
-
-/**
- * Compares two token contract addresses: 0x addresses ignore letter case, others are compared
- * exactly.
- *
- * @internal
- * @param {string | undefined} a - The first contract address.
- * @param {string} [b] - The second contract address.
- * @returns {boolean} True if both are set and denote the same contract.
- */
-export function sameToken (a, b) {
-  if (typeof a !== 'string' || typeof b !== 'string') return false
-  if (a.startsWith('0x') && b.startsWith('0x')) return a.toLowerCase() === b.toLowerCase()
-  return a === b
 }

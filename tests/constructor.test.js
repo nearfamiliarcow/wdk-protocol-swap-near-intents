@@ -106,8 +106,8 @@ describe('NearIntentsSwidgeProtocol', () => {
       expect(json).toBe('{"_account":{},' +
         `"_config":{"baseUrl":"${DUMMY_PROXY_URL}","quoteSigningPublicKey":"${TEST_SIGNING_PUBLIC_KEY}","retryDelayMs":0},` +
         `"_client":{"baseUrl":"${DUMMY_PROXY_URL}","timeoutMs":15000,"retries":2,"retryDelayMs":0},` +
-        '"_referral":"tether-wdk","_authenticated":true,' +
-        `"_quoteSigningPublicKey":"${TEST_SIGNING_PUBLIC_KEY}"}`)
+        '"_referral":"tether-wdk","_authenticated":true,"_feeCaps":{},' +
+        `"_quoteSigningPublicKey":"${TEST_SIGNING_PUBLIC_KEY}","_sourceChainCache":{}}`)
     })
 
     test.each([

@@ -26,6 +26,7 @@ import { MAX_KEYLESS_APP_FEE_BPS, MAX_TOTAL_FEE_BPS } from './referral.js'
 import { verifyQuoteSignature } from './quote-signature.js'
 import { sameAddress } from './addresses.js'
 import { isNativeToken } from './token-registry.js'
+import { asRecord, correlationIdOf, findOptional, isRecord } from './utils.js'
 
 /** @typedef {import('./near-intents-swidge-protocol.js').AppFee} AppFee */
 /** @typedef {import('./near-intents-swidge-protocol.js').OneClickQuoteRequest} OneClickQuoteRequest */
@@ -56,35 +57,18 @@ const ECHOED_ADDRESS_FIELDS = ['recipient', 'refundTo']
 /** The quote amounts that must be integer strings. */
 const AMOUNT_FIELDS = ['amountIn', 'amountOut', 'minAmountOut']
 
+/** Keyless quotes may echo each app fee divided by this (1Click halves keyless app fees). */
+const KEYLESS_APP_FEE_DIVISOR = 2
+
 /**
  * Tells whether a value is a string of decimal digits.
  *
  * @internal
  * @param {unknown} value - The value to check.
- * @returns {boolean} True if the value is an integer string.
+ * @returns {value is string} True if the value is an integer string.
  */
 export function isIntegerString (value) {
   return typeof value === 'string' && /^\d+$/.test(value)
-}
-
-/**
- * Tells whether a value of untrusted data is a non-null object.
- *
- * @param {unknown} value - A value of a quote response or of a thrown error.
- * @returns {boolean} True if the value is a non-null object.
- */
-function isRecord (value) {
-  return value !== null && typeof value === 'object'
-}
-
-/**
- * Returns a value of untrusted data as a record, or an empty record.
- *
- * @param {unknown} value - A value of a quote response or of a thrown error, whose fields are read.
- * @returns {Record<string, unknown>} The value if it is a non-null object, else an empty object.
- */
-function asRecord (value) {
-  return isRecord(value) ? /** @type {Record<string, unknown>} */ (value) : {}
 }
 
 /**
@@ -98,8 +82,7 @@ function asRecord (value) {
  * @returns {QuoteVerificationError} The error, with the response's correlation id.
  */
 export function quoteError (problem, reason, response, hint = '') {
-  const id = /** @type {{ correlationId?: unknown } | undefined} */ (response)?.correlationId
-  const correlationId = typeof id === 'string' ? id : undefined
+  const correlationId = correlationIdOf(response)
   return new QuoteVerificationError(`Unusable 1Click quote: ${problem}.${correlationId ? ` (correlationId: ${correlationId})` : ''} Nothing was sent.${hint}`, { reason, correlationId })
 }
 
@@ -122,7 +105,7 @@ export function signatureFailureHint (request, snapshot) {
   for (const id of assets) {
     const token = snapshot?.byAssetId.get(id)
     if (!snapshot || !token || !token.symbol.toUpperCase().includes('DEPRECATED')) continue
-    const replacement = isNativeToken(token) ? snapshot.findNative(token.blockchain) : snapshot.findEquivalent(token, token.blockchain)
+    const replacement = findOptional(() => isNativeToken(token) ? snapshot.findNative(token.blockchain) : snapshot.findEquivalent(token, token.blockchain))
     const suggestion = replacement && replacement.assetId !== id ? ` Use the current asset '${replacement.assetId}' instead.` : ''
     return ` The asset '${id}' is marked deprecated by 1Click, and quotes for deprecated assets fail signature verification.${suggestion}`
   }
@@ -150,7 +133,8 @@ export function appFeesEchoMatches (requested, echoed, authenticated) {
     const echo = got[index]
     if (echo === null || typeof echo !== 'object' || echo.recipient !== appFee.recipient) return false
     if (echo.fee === appFee.fee) return true
-    return !authenticated && (echo.fee === Math.floor(appFee.fee / 2) || echo.fee === Math.ceil(appFee.fee / 2))
+    const halved = appFee.fee / KEYLESS_APP_FEE_DIVISOR
+    return !authenticated && (echo.fee === Math.floor(halved) || echo.fee === Math.ceil(halved))
   })
 }
 
@@ -278,7 +262,8 @@ export function mapConfidentialRejection (error, request) {
   const source = asRecord(error)
   const message = typeof source.apiMessage === 'string' ? source.apiMessage : typeof source.message === 'string' ? source.message : ''
   const status = typeof source.status === 'number' ? source.status : undefined
-  const correlation = typeof source.correlationId === 'string' ? ` (correlationId: ${source.correlationId})` : ''
+  const correlationId = correlationIdOf(error)
+  const correlation = correlationId !== undefined ? ` (correlationId: ${correlationId})` : ''
 
   let mapped
   if (/confidential/i.test(message) && (status === 401 || status === 403 || /authenticat|unauthori[sz]ed|api key/i.test(message))) {
@@ -314,7 +299,7 @@ export function mapQuoteRejection (error, request, pair) {
   const route = `${pair.originToken.symbol} on '${pair.sourceChain}' -> ${pair.destinationToken.symbol} on '${pair.destinationChain}'`
 
   let text
-  if (Array.isArray(request.appFees) && request.appFees.length > 0 && /fee/i.test(message) &&
+  if (request.appFees !== undefined && request.appFees.length > 0 && /fee/i.test(message) &&
     !/too low|too small|minimum/i.test(message)) {
     const total = request.appFees.reduce((sum, appFee) => sum + appFee.fee, 0)
     text = `1Click rejected the 'appFees' (total ${total} bps; the module allows at most ${MAX_KEYLESS_APP_FEE_BPS} bps keyless and ${MAX_TOTAL_FEE_BPS} bps with a key): ${message}`

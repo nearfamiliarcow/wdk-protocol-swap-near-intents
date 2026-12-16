@@ -2221,6 +2221,29 @@ describe('NearIntentsSwidgeProtocol', () => {
         expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST))
         expectEvmTokenDeposit(DUMMY_DEPOSIT_ADDRESS)
       })
+
+      test('should throw ProviderError DEPOSIT_OUTCOME_UNKNOWN with the swidge id for a frozen declared error of the deposit send', async () => {
+        const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
+        const DUMMY_ERROR = Object.freeze(new ProviderError('dummy-frozen', { reason: 'DUMMY_REASON' }))
+        stubEvmTokenAccount()
+        transferMock.mockRejectedValue(DUMMY_ERROR)
+        stubQuote(DUMMY_DEPOSIT_ADDRESS)
+        const protocol = createProtocol(new WalletAccountEvm())
+
+        const promise = protocol.swidge(EXACT_IN)
+
+        await expect(promise).rejects.toBeInstanceOf(ProviderError)
+        await expect(promise).rejects.toMatchObject({
+          reason: 'DEPOSIT_OUTCOME_UNKNOWN',
+          message: `The wallet failed to send the deposit to '${DUMMY_DEPOSIT_ADDRESS}' (dummy-frozen).${SEND_SUFFIX(DUMMY_DEPOSIT_ADDRESS)}`,
+          cause: DUMMY_ERROR,
+          id: DUMMY_DEPOSIT_ADDRESS,
+          depositAddress: DUMMY_DEPOSIT_ADDRESS
+        })
+        expect(DUMMY_ERROR).not.toHaveProperty('id')
+        expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST))
+        expectEvmTokenDeposit(DUMMY_DEPOSIT_ADDRESS)
+      })
     })
   })
 })

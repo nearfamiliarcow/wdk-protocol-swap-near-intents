@@ -14,6 +14,16 @@
 
 'use strict'
 
+import { NoSuchElementError } from '@tetherto/wdk-wallet'
+
+/**
+ * The chain or virtual machine type of a 1Click chain; 'other' for chains without a dedicated
+ * type.
+ *
+ * @internal
+ * @typedef {'evm' | 'utxo' | 'svm' | 'ton' | 'tvm' | 'aptos' | 'near' | 'xrpl' | 'stellar' | 'sui' | 'cardano' | 'starknet' | 'aleo' | 'hypercore' | 'miden' | 'other'} ChainType
+ */
+
 /**
  * The static info of a 1Click chain.
  *
@@ -21,7 +31,7 @@
  * @typedef {Object} ChainInfo
  * @property {string} id - The 1Click chain identifier (e.g., 'eth', 'btc').
  * @property {string} name - The human-readable chain name.
- * @property {string} type - The chain or virtual machine type (e.g., 'evm', 'utxo', 'svm').
+ * @property {ChainType} type - The chain or virtual machine type (e.g., 'evm', 'utxo', 'svm').
  * @property {string} [nativeToken] - The symbol of the chain's native token, used when the token list has none.
  * @property {number} [evmChainId] - The EVM chain id, for evm chains.
  * @property {string[]} aliases - The WDK blockchain names that map to this chain (e.g., 'ethereum').
@@ -138,30 +148,20 @@ export function getChainInfo (id) {
  * @internal
  * @param {string | number} chain - The chain reference: a 1Click id, a WDK blockchain name or an EVM chain id.
  * @param {Iterable<string>} [knownIds] - The 1Click ids from the live token list, accepted as-is (default: none).
- * @returns {string | undefined} The 1Click chain identifier, or undefined if the reference is unknown.
+ * @returns {string} The 1Click chain identifier the reference maps to.
+ * @throws {NoSuchElementError} If the reference is blank or matches no known chain.
  */
 export function toOneClickChainId (chain, knownIds = []) {
-  if (typeof chain === 'number') {
-    return BY_EVM_CHAIN_ID.get(chain)?.id
+  const key = typeof chain === 'number' ? String(chain) : chain.trim().toLowerCase()
+
+  const id = /^\d+$/.test(key)
+    ? BY_EVM_CHAIN_ID.get(Number(key))?.id
+    : BY_ID.has(key) ? key : [...knownIds].find(known => known === key) ?? BY_ALIAS.get(key)?.id
+
+  if (id === undefined) {
+    throw new NoSuchElementError(`The chain '${String(chain)}' is not a chain known to the module.`)
   }
-
-  if (chain.trim() === '') {
-    return undefined
-  }
-
-  const key = chain.trim().toLowerCase()
-
-  if (/^\d+$/.test(key)) {
-    return BY_EVM_CHAIN_ID.get(Number(key))?.id
-  }
-
-  if (BY_ID.has(key)) return key
-
-  for (const id of knownIds) {
-    if (id === key) return id
-  }
-
-  return BY_ALIAS.get(key)?.id
+  return id
 }
 
 /**
