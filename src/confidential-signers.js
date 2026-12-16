@@ -1,0 +1,193 @@
+// Copyright 2026 Defuse Labs
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+'use strict'
+
+import { ProviderError } from '@tetherto/wdk-wallet/protocols'
+import { sha256 } from '@noble/hashes/sha2.js'
+import { base58, base58check, hex } from '@scure/base'
+
+import { detectAccountFamily } from './chains.js'
+import { getAccountFeeProfile } from './account-types.js'
+import { NearIntentsErrorReason } from './errors.js'
+import { walletError } from './wallet-errors.js'
+
+// The owner of a NEAR Confidential Balance is the host account itself: the module signs only
+// with `account.sign(payload)`, the wallet's message signature, and never reads key material.
+// Per standard (1Click MultiPayload):
+// - erc191 (WalletAccountEvm): owner id is the lowercase 0x address; the wallet signs
+//   keccak256("\x19Ethereum Signed Message:\n" + length + payload) and returns 0x r s v, v 27/28.
+// - tip191 (WalletAccountTron): owner id is 0x + the 20 address bytes of the base58check address
+//   (the 0x41 prefix dropped); the wallet signs with the "\x19TRON Signed Message:\n" prefix.
+// - raw_ed25519 (WalletAccountSolana): owner id is the hex of the 32-byte public key; the wallet
+//   signs the UTF-8 payload bytes and returns the 64-byte signature as hex.
+
+/** @typedef {import('@tetherto/wdk-wallet').IWalletAccount} IWalletAccount */
+/** @typedef {import('@tetherto/wdk-wallet').IWalletAccountReadOnly} IWalletAccountReadOnly */
+
+/** @typedef {import('./near-intents-swidge-protocol.js').ConfidentialSigningStandard} ConfidentialSigningStandard */
+
+/**
+ * The NEAR Confidential Balance owner of an account.
+ *
+ * @internal
+ * @typedef {Object} ConfidentialOwner
+ * @property {ConfidentialSigningStandard} standard - The signing standard of the account's family.
+ * @property {string} address - The account's address, as the wallet returns it.
+ * @property {string} accountId - The owner id 1Click knows the account by.
+ */
+
+/**
+ * A payload signed by the account, in the 1Click MultiPayload format.
+ *
+ * @internal
+ * @typedef {Object} SignedPayload
+ * @property {ConfidentialSigningStandard} standard - The signing standard.
+ * @property {string} payload - The signed payload, unchanged.
+ * @property {string} signature - The signature: 'secp256k1:<base58 of 65 bytes>' or 'ed25519:<base58 of 64 bytes>'.
+ * @property {string} [public_key] - The signer's public key, 'ed25519:<base58>', for raw_ed25519 only.
+ */
+
+/**
+ * The signing standard of each supported account family.
+ *
+ * @type {Readonly<Record<string, ConfidentialSigningStandard>>}
+ */
+const STANDARDS = Object.freeze({ evm: 'erc191', sol: 'raw_ed25519', tron: 'tip191' })
+
+/** The length of a secp256k1 signature with its recovery byte. */
+const SECP256K1_SIGNATURE_LENGTH = 65
+
+/** The length of an ed25519 signature. */
+const ED25519_SIGNATURE_LENGTH = 64
+
+/** The recovery byte values the wallets return, which 1Click wants as 0 and 1. */
+const RECOVERY_OFFSET = 27
+
+/** The base58check coder of Tron addresses. */
+const TRON_BASE58CHECK = base58check(sha256)
+
+/** The errors a wallet signature may pass through unchanged: the disposal of the account. */
+const SIGN_CONTRACT = ['DisposalError']
+
+/**
+ * Returns the NEAR Confidential Balance signing standard of an account: erc191 for EVM accounts,
+ * raw_ed25519 for Solana accounts and tip191 for Tron accounts. ERC-4337 smart accounts and every
+ * other family (Bitcoin, TON, Aptos, unknown) have none.
+ *
+ * @internal
+ * @param {IWalletAccountReadOnly} account - The wallet account.
+ * @returns {ConfidentialSigningStandard | undefined} The signing standard, or undefined if the account has none.
+ */
+export function getSigningStandard (account) {
+  if (getAccountFeeProfile(account).kind === 'evm-erc-4337') return undefined
+
+  const family = detectAccountFamily(account)
+  return family === undefined ? undefined : STANDARDS[family]
+}
+
+/**
+ * Returns the NEAR Confidential Balance owner of an account: its standard, its address and the
+ * owner id derived from the address.
+ *
+ * @internal
+ * @param {IWalletAccountReadOnly} account - The wallet account.
+ * @param {ConfidentialSigningStandard} standard - The account's signing standard.
+ * @returns {Promise<ConfidentialOwner>} The owner.
+ */
+export async function getOwner (account, standard) {
+  const address = await account.getAddress()
+
+  let accountId
+  if (standard === 'erc191') accountId = address.toLowerCase()
+  else if (standard === 'raw_ed25519') accountId = hex.encode(base58.decode(address))
+  else accountId = `0x${hex.encode(TRON_BASE58CHECK.decode(address).subarray(1))}`
+
+  return { standard, address, accountId }
+}
+
+/**
+ * Builds the error of a signature in an unexpected format.
+ *
+ * @param {string} problem - What is wrong with the signature.
+ * @returns {ProviderError} A ProviderError with reason INTENT_SIGN_FAILED.
+ */
+function malformedSignature (problem) {
+  return new ProviderError(`The wallet returned a signature in an unexpected format (${problem}). Nothing was sent.`, {
+    reason: NearIntentsErrorReason.INTENT_SIGN_FAILED
+  })
+}
+
+/**
+ * Decodes the hex signature a wallet returns, with or without a '0x' prefix.
+ *
+ * @param {unknown} signature - The wallet's return value.
+ * @param {number} length - The expected length, in bytes.
+ * @returns {Uint8Array} The signature bytes.
+ * @throws {ProviderError} If the value is not a hex string of the expected length (reason INTENT_SIGN_FAILED).
+ */
+function decodeSignature (signature, length) {
+  const text = typeof signature === 'string' ? signature.replace(/^0x/i, '') : ''
+  if (!/^[0-9a-f]*$/i.test(text) || text.length !== length * 2) {
+    throw malformedSignature(`expected ${length} bytes as hex`)
+  }
+  return hex.decode(text.toLowerCase())
+}
+
+/**
+ * Signs a payload with the account's message signature, `account.sign(payload)`, and returns it
+ * in the 1Click MultiPayload format. The payload is passed to the wallet unchanged. For erc191
+ * and tip191 the recovery byte 27 or 28 becomes 0 or 1; raw_ed25519 adds the public key.
+ *
+ * @internal
+ * @param {IWalletAccount} account - The wallet account that signs.
+ * @param {ConfidentialOwner} owner - The account's owner: standard and address.
+ * @param {string} payload - The exact payload string to sign.
+ * @returns {Promise<SignedPayload>} The signed payload.
+ * @throws {DisposalError} If the account has been disposed (the wallet's error, passed through unchanged).
+ * @throws {SwidgeError} If a wallet policy denies the signature (reason POLICY_VIOLATION).
+ * @throws {ProviderError} If the wallet fails to sign, or returns a signature in an unexpected format (reason INTENT_SIGN_FAILED).
+ */
+export async function signPayload (account, owner, payload) {
+  let signature
+  try {
+    signature = await account.sign(payload)
+  } catch (error) {
+    throw walletError(error, {
+      contract: SIGN_CONTRACT,
+      reason: NearIntentsErrorReason.INTENT_SIGN_FAILED,
+      native: true,
+      action: 'sign the NEAR Confidential Balance payload'
+    })
+  }
+
+  if (owner.standard === 'raw_ed25519') {
+    const bytes = decodeSignature(signature, ED25519_SIGNATURE_LENGTH)
+    return {
+      standard: owner.standard,
+      payload,
+      public_key: `ed25519:${owner.address}`,
+      signature: `ed25519:${base58.encode(bytes)}`
+    }
+  }
+
+  const bytes = decodeSignature(signature, SECP256K1_SIGNATURE_LENGTH)
+  const recovery = bytes[SECP256K1_SIGNATURE_LENGTH - 1] - RECOVERY_OFFSET
+  if (recovery !== 0 && recovery !== 1) {
+    throw malformedSignature(`recovery byte ${bytes[SECP256K1_SIGNATURE_LENGTH - 1]}, expected 27 or 28`)
+  }
+  bytes[SECP256K1_SIGNATURE_LENGTH - 1] = recovery
+
+  return { standard: owner.standard, payload, signature: `secp256k1:${base58.encode(bytes)}` }
+}

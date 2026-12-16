@@ -72,13 +72,15 @@ export const NearIntentsErrorReason = {
   /** 1Click answered HTTP 429 (OneClickApiError). */
   RATE_LIMITED: 'RATE_LIMITED',
   /** 1Click returned a malformed response or an unexpected HTTP status (OneClickApiError). */
-  INVALID_RESPONSE: 'INVALID_RESPONSE'
+  INVALID_RESPONSE: 'INVALID_RESPONSE',
+  /** The wallet failed to sign a NEAR Confidential Balance payload, or returned a signature in an unexpected format (ProviderError or SwidgeError). */
+  INTENT_SIGN_FAILED: 'INTENT_SIGN_FAILED'
 }
 
 /**
  * The path of a 1Click API endpoint the module calls.
  *
- * @typedef {'/v0/tokens' | '/v0/quote' | '/v0/status' | '/v0/deposit/submit'} OneClickApiPath
+ * @typedef {'/v0/tokens' | '/v0/quote' | '/v0/status' | '/v0/deposit/submit' | '/v0/auth/authenticate' | '/v0/account/balances'} OneClickApiPath
  */
 
 /**
@@ -158,7 +160,7 @@ export const NearIntentsErrorReason = {
  *
  * @typedef {Object} ConfidentialSwapErrorOptions
  * @property {ConfidentialSwapErrorReason} reason - The reason, a {@link ConfidentialSwapErrorReason} value.
- * @property {unknown} [cause] - The rejection of 1Click or of the quote provider.
+ * @property {unknown} [cause] - The rejection of 1Click or of the quote provider, if any.
  */
 
 /**
@@ -453,12 +455,21 @@ export const ConfidentialSwapErrorReason = {
   /** 1Click quotes confidential swaps for authenticated partners only. */
   AUTHENTICATION_REQUIRED: 'CONFIDENTIAL_AUTHENTICATION_REQUIRED',
   /** 1Click rejected confidentiality for a FLEX_INPUT swap. */
-  FLEX_INPUT_UNSUPPORTED: 'CONFIDENTIAL_FLEX_INPUT_UNSUPPORTED'
+  FLEX_INPUT_UNSUPPORTED: 'CONFIDENTIAL_FLEX_INPUT_UNSUPPORTED',
+  /** The account has no NEAR Confidential Balance session. */
+  SESSION_REQUIRED: 'CONFIDENTIAL_SESSION_REQUIRED',
+  /** The NEAR Confidential Balance session of the account has expired. */
+  SESSION_EXPIRED: 'CONFIDENTIAL_SESSION_EXPIRED',
+  /** 1Click refused the signed authentication payload of the account. */
+  AUTH_REJECTED: 'CONFIDENTIAL_AUTH_REJECTED',
+  /** The account's wallet family has no signing standard for a NEAR Confidential Balance. */
+  OWNER_UNSUPPORTED: 'CONFIDENTIAL_OWNER_UNSUPPORTED'
 }
 
 /**
- * An error that represents a confidential quote 1Click refused: the quote needs a partner key,
- * or 1Click does not support confidentiality for the swap type.
+ * An error that represents a confidential operation 1Click refused or the module could not
+ * start: a confidential quote that needs a partner key or a swap type 1Click does not support
+ * confidentially, or a NEAR Confidential Balance request without a valid session.
  */
 export class ConfidentialSwapError extends ProviderError {
   /**
@@ -550,6 +561,34 @@ export function copyApiDetails (target, source) {
   }
 
   return target
+}
+
+/**
+ * Maps a 1Click refusal of a NEAR Confidential Balance authentication to a ConfidentialSwapError
+ * with reason 'CONFIDENTIAL_AUTH_REJECTED': a rejected request (HTTP 400 or 422, e.g. 'invalid
+ * nonce' or 'timestamp validation failed') or HTTP 401 ('signature verification failed'). The
+ * request body is only the signed payload, so each of these is a refusal of the payload.
+ *
+ * @internal
+ * @param {unknown} error - The error of POST /v0/auth/authenticate.
+ * @returns {unknown} The mapped error, with the request details and the original as 'cause'; any other error unchanged.
+ */
+export function mapAuthRejection (error) {
+  const rejected = error instanceof OneClickRequestError || (error instanceof OneClickApiError && error.status === 401)
+  if (!rejected) return error
+
+  const apiMessage = error.apiMessage
+  const correlation = error.correlationId !== undefined ? ` (correlationId: ${error.correlationId})` : ''
+
+  let hint = ''
+  if (/timestamp validation failed/i.test(apiMessage ?? '')) hint = ' Check the device clock: the payload start time must be within 5 minutes of the 1Click clock.'
+  else if (/invalid nonce/i.test(apiMessage ?? '')) hint = " Check the 'confidentialBalance.nonceSalt' configuration."
+
+  const mapped = new ConfidentialSwapError(
+    `1Click refused the signed NEAR Confidential Balance authentication${apiMessage ? ` (${apiMessage})` : ''}${correlation}. No session was opened.${hint}`,
+    { reason: ConfidentialSwapErrorReason.AUTH_REJECTED, cause: error })
+  assignDetails(mapped, error)
+  return mapped
 }
 
 /**

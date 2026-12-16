@@ -1,0 +1,109 @@
+// Copyright 2026 Defuse Labs
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+'use strict'
+
+// The NEAR Confidential Balance sessions of the process, in memory only. WDK core builds a new
+// protocol instance on every getSwidgeProtocol call, so a session cannot live on the instance:
+// it is keyed by the wallet account object, which the wallet manager caches per path. The
+// access token is held in a closure, never in an enumerable property; no refresh token is kept.
+// A session is dropped when its account reports 'disposed', when it expires, and on request.
+
+/** @typedef {import('./near-intents-swidge-protocol.js').ConfidentialSigningStandard} ConfidentialSigningStandard */
+
+/**
+ * The account fields the session store reads.
+ *
+ * @internal
+ * @typedef {Object} SessionAccount
+ * @property {boolean} [disposed] - True once the account has been disposed, if the account exposes it.
+ */
+
+/**
+ * A NEAR Confidential Balance session to store.
+ *
+ * @internal
+ * @typedef {Object} SessionGrant
+ * @property {string} accountId - The owner id the session was opened for.
+ * @property {ConfidentialSigningStandard} standard - The signing standard of the owner.
+ * @property {number} expiresAtMs - When the access token expires (ms since epoch).
+ * @property {string} accessToken - The User-Session access token.
+ */
+
+/**
+ * A stored NEAR Confidential Balance session.
+ *
+ * @internal
+ * @typedef {Object} StoredSession
+ * @property {string} accountId - The owner id the session was opened for.
+ * @property {ConfidentialSigningStandard} standard - The signing standard of the owner.
+ * @property {number} expiresAtMs - When the access token expires (ms since epoch).
+ * @property {() => string} accessToken - Returns the access token, kept in a closure.
+ */
+
+/**
+ * The sessions of the process, by wallet account.
+ *
+ * @type {WeakMap<object, StoredSession>}
+ */
+const SESSIONS = new WeakMap()
+
+/**
+ * Stores the session of an account, replacing any earlier one.
+ *
+ * @internal
+ * @param {object} account - The wallet account the session belongs to.
+ * @param {SessionGrant} grant - The owner, expiry and access token of the session.
+ * @returns {void} Nothing; the session is stored.
+ */
+export function saveSession (account, { accountId, standard, expiresAtMs, accessToken }) {
+  const token = accessToken
+  SESSIONS.set(account, Object.freeze({ accountId, standard, expiresAtMs, accessToken: () => token }))
+}
+
+/**
+ * Drops the session of an account that has been disposed. Called before every use of a session
+ * and before every signature.
+ *
+ * @internal
+ * @param {object} account - The wallet account.
+ * @returns {boolean} True if the account reports 'disposed' (its session, if any, is gone), false otherwise.
+ */
+export function dropIfDisposed (account) {
+  if (/** @type {SessionAccount} */ (account).disposed !== true) return false
+  SESSIONS.delete(account)
+  return true
+}
+
+/**
+ * Returns the stored session of an account.
+ *
+ * @internal
+ * @param {object} account - The wallet account.
+ * @returns {StoredSession | undefined} The session, or undefined if the account has none.
+ */
+export function readSession (account) {
+  return SESSIONS.get(account)
+}
+
+/**
+ * Drops the session of an account, if it has one.
+ *
+ * @internal
+ * @param {object} account - The wallet account.
+ * @returns {void} Nothing; the account has no session afterwards.
+ */
+export function dropSession (account) {
+  SESSIONS.delete(account)
+}

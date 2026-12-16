@@ -22,11 +22,11 @@ import { asRecord, errorMessage } from './utils.js'
 /** @typedef {import('./errors.js').DepositErrorDetails} DepositErrorDetails */
 
 /**
- * The reason of a wallet operation that failed: a balance read, a fee estimate or the deposit
- * send.
+ * The reason of a wallet operation that failed: a balance read, a fee estimate, the deposit
+ * send or the signature of a NEAR Confidential Balance payload.
  *
  * @internal
- * @typedef {'BALANCE_READ_FAILED' | 'NETWORK_FEE_ESTIMATE_FAILED' | 'DEPOSIT_SEND_FAILED'} WalletOperationReason
+ * @typedef {'BALANCE_READ_FAILED' | 'NETWORK_FEE_ESTIMATE_FAILED' | 'DEPOSIT_SEND_FAILED' | 'INTENT_SIGN_FAILED'} WalletOperationReason
  */
 
 /**
