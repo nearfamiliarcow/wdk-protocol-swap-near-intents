@@ -299,15 +299,6 @@ export default class OneClickClient {
   }
 
   /**
-   * True if an API key is configured.
-   *
-   * @type {boolean}
-   */
-  get hasApiKey () {
-    return this.#apiKey !== undefined
-  }
-
-  /**
    * Fetches the list of supported tokens (GET /v0/tokens).
    *
    * @returns {Promise<OneClickToken[]>} The unfiltered token list, as 1Click returns it.

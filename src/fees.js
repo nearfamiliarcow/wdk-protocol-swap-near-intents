@@ -113,7 +113,7 @@ export function feeSource (account, context) {
     ? (native ? undefined : /** @type {string} */ (context.originToken.contractAddress))
     : profile.feeToken
 
-  if (!native && sameToken(feeToken, context.originToken.contractAddress ?? undefined)) return { profile, inSource: true }
+  if (!native && sameToken(feeToken, /** @type {string} */ (context.originToken.contractAddress))) return { profile, inSource: true }
   return { profile, inSource: false, feeToken }
 }
 
@@ -143,7 +143,7 @@ export function buildFees (account, context, response, networkFee, appFees) {
     if (profile.feeMode === 'sponsored') {
       description = 'Estimated network fee of the deposit, paid by a sponsor.'
     } else if (profile.feeMode === 'token') {
-      const address = inSource ? context.originToken.contractAddress ?? undefined : feeToken
+      const address = inSource ? /** @type {string} */ (context.originToken.contractAddress) : feeToken
       const listed = address === undefined ? undefined : findSourceToken(context, address)
       token = listed?.assetId ?? address ?? 'unknown'
       description = `Estimated network fee of the deposit, paid in ${listed?.symbol ?? address ?? 'a fee token'}.`

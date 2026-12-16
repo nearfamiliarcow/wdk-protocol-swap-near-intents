@@ -4,9 +4,27 @@ All notable changes to `@defuse-protocol/wdk-protocol-swidge-near-intents` are r
 
 Record every release. For each breaking change, add the steps callers need to migrate.
 
-## [Unreleased]
+## [1.0.0-beta.1] - Unreleased
 
 First release. Nothing has been published yet, so there is nothing to migrate from.
+
+### Changed before the first release (WDK review)
+
+These changes follow the WDK review rules. No version was published with the old behaviour; they are listed for integrators who tested pre-release builds.
+
+- Errors follow the base `SwidgeProtocol` contract. Wallet errors that a method does not declare are mapped instead of passed through, with the original as `cause`:
+  - `PolicyViolationError` from the wallet is now `SwidgeError` with reason `POLICY_VIOLATION` (from `quoteSwidge`, `swidge` and `getMaxSwidgeAmount`). Catch `SwidgeError` and check `reason`, or read `error.cause`.
+  - `DisposalError` from the wallet during `quoteSwidge` or `getMaxSwidgeAmount` is now `SwidgeError` with reason `ACCOUNT_DISPOSED`. `swidge` still throws `DisposalError`.
+  - A wallet `TransactionError` or `TransferError` is now `SwidgeError`: a balance reason when it says the balance is short, else the operation's reason (`NETWORK_FEE_ESTIMATE_FAILED`, `DEPOSIT_SEND_FAILED`). After the deposit send it has `id` and `depositAddress`.
+  - A `quoteProvider` error that is not a WDK error the quote methods declare is now `ProviderError` `QUOTE_PROVIDER_ERROR` (before, any WDK error passed through).
+  - `getSupportedTokens` throws `ProviderError` with reason `UNSUPPORTED_CHAIN` (unknown or non-source chain filter) or `UNSUPPORTED_TOKEN` (unknown `fromToken`) instead of `ValueError` / `InvalidTokenError`; the original error is the `cause`.
+  - `waitForCompletion` throws the new `WaitAbortedError` (exported) when its signal aborts; the signal's reason is the `cause`. Before, it threw the reason itself.
+  - Wallet error messages changed to one form: "The wallet failed to <action> (<message>). Nothing was sent." (or the send variant that says to check the status).
+- No runtime checks of argument types any more (the JSDoc and `.d.ts` types are the contract): a `null` config or options object, non-boolean flags, non-function `quoteProvider`/`fetch`/`onStatus`, string amounts and unknown `swapType` strings are no longer rejected with `ValueError`. Value checks stay (ranges, blank strings, address and key formats, app fee limits), and so does every check of 1Click responses.
+- The account's own methods are trusted: the balance pre-check no longer skips accounts without `getBalance`/`getTokenBalance`, and `getMaxSwidgeAmount` no longer throws `ReadOnlyAccountRequiredError` for an account without balance or fee methods. A wallet that returns no fee estimate is `ProviderError` `NETWORK_FEE_ESTIMATE_FAILED`.
+- App fees and fee caps accept `bigint` values (`AppFeeOption.fee`).
+- The protected `_client`, `_referral`, `_appFees` and `_quoteSigningPublicKey` members are private, and the unused protected `_paysNetworkFeeInNative` is removed.
+- Types: `types/` is written by hand and holds only the public API. New public types: the 1Click wire types (`OneClickQuoteRequest`, `OneClickQuote`, `OneClickQuoteResponse`, now used by `QuoteProvider` and `quoteResponse`), `NetworkFeeEstimate` as a union, `NearIntentsSwidgeMaxAmountOptions`, error option types and `OneClickApiError.retryAfterMs`. `npm run build:types` is replaced by `npm run check:types`.
 
 ### Added
 
@@ -29,21 +47,21 @@ First release. Nothing has been published yet, so there is nothing to migrate fr
 - Deposit-submit failures reported on the result (`depositSubmitted`, `depositSubmitError`) without losing the transaction hash or deposit address.
 - Quote verification before any deposit: 1Click ed25519 signature (built-in key, `quoteSigningPublicKey` override), echoed request (assets, recipient, refund, swap type, referral, confidentiality, deposit/recipient/refund types, amount, slippage, app fees), quoted amounts and deposit address format. Typed `QuoteVerificationError`. Every message has the form "Unusable 1Click quote: <problem>. (correlationId: ...) Nothing was sent.", for `INVALID_SIGNATURE` followed by a hint when the cause is likely known (Bitcoin on either side, or a deprecated asset with its current replacement).
 - Address format checks for recipient, refund and deposit addresses (EVM, Solana, Bitcoin, TON, Tron, Aptos, NEAR) and asset id format checks. Bitcoin addresses are checked, but Bitcoin routes are blocked (see Known issues).
-- Short-deposit protections: deposit is always `quote.amountIn` (asserted), balance and gas check before sending, `getMaxSwidgeAmount()` and the `useMaxAmount` option with one requote on drift (`requoted` on the result), `maxQuoteAgeMs` (default 2 min) with `QuoteExpiredError`, one send per deposit address across all protocol instances of the process (`QuoteAlreadyUsedError`).
+- Short-deposit protections: deposit is always `quote.amountIn`, balance and gas check before sending, `getMaxSwidgeAmount()` and the `useMaxAmount` option with one requote on drift (`requoted` on the result), `maxQuoteAgeMs` (default 2 min) with `QuoteExpiredError`, one send per deposit address across all protocol instances of the process (`QuoteAlreadyUsedError`).
 - Deposit memos attached as the TON text comment for native TON deposits; refused elsewhere before sending.
 - `waitForCompletion(id, options)` polling helper with interval, timeout, abort signal and a grace period for deposits 1Click has not seen yet; transient errors are polled through.
-- README written from the finished code and from live dry quotes (2026-12-08); every code example lives in `examples/` and runs in the unit tests. Live responses are unit-test fixtures (`tests/live-quotes.test.js`, `tests/live-keyed.test.js`).
+- README written from the finished code and from live dry quotes (2026-12-08); every code example lives in `examples/` and runs in the unit tests. Live responses are unit-test fixtures, replayed through `quoteSwidge` (`tests/live-fixtures.test.js`).
 - The npm package ships only `index.js`, `bare.js`, `src/`, `types/` and the license and changelog files (`files` in package.json).
 - Security policy: report vulnerabilities through the NEAR Intents bug bounty on HackenProof. Support via the NEAR Intents Telegram community and GitHub issues.
 - Copyright holder: Defuse Labs (license headers, NOTICE, `package.json` author).
-- Quotes before funding: `quoteSwidge` no longer fails when the wallet cannot estimate the deposit's network fee (an unfunded EVM token transfer reverts with "missing revert data"; Tron throws `TransferError` "Insufficient token balance"). The quote is returned without the `network` fee item, and `networkFeeEstimate` (`{ available, reason?, cause? }`, reasons `INSUFFICIENT_BALANCE`, `ESTIMATE_FAILED`, `UNSUPPORTED`) says whether the fee is included. `PolicyViolationError` and `DisposalError` still throw.
-- `swidge` checks the source balance before the live quote, so a wallet that cannot pay gets `SwidgeError` (`INSUFFICIENT_TOKEN_BALANCE` / `INSUFFICIENT_BALANCE`) and no deposit address is created. Skipped when the account cannot read balances. A max send whose balance dropped requotes once from that check.
+- Quotes before funding: `quoteSwidge` no longer fails when the wallet cannot estimate the deposit's network fee (an unfunded EVM token transfer reverts with "missing revert data"; Tron throws `TransferError` "Insufficient token balance"). The quote is returned without the `network` fee item, and `networkFeeEstimate` (`{ available, reason?, cause? }`, reasons `INSUFFICIENT_BALANCE`, `ESTIMATE_FAILED`, `UNSUPPORTED`) says whether the fee is included. A policy denial or a disposed account still throws (`SwidgeError` `POLICY_VIOLATION` / `ACCOUNT_DISPOSED`).
+- `swidge` checks the source balance before the live quote, so a wallet that cannot pay gets `SwidgeError` (`INSUFFICIENT_TOKEN_BALANCE` / `INSUFFICIENT_BALANCE`) and no deposit address is created. A max send whose balance dropped requotes once from that check.
 - `swidge` on an account whose `disposed` is true throws `DisposalError` before any request.
-- Typed wallet failures: non-WDK errors from balance reads, fee estimates (`swidge`, `getMaxSwidgeAmount`) and the deposit send are wrapped (`ProviderError` `BALANCE_READ_FAILED`, `NETWORK_FEE_ESTIMATE_FAILED`, `DEPOSIT_SEND_FAILED`, or `SwidgeError` with a balance reason when the wallet says the balance is short), with the original error as `cause`. WDK errors pass through as the same instance; a failed deposit send adds `id` and `depositAddress` to them. A failed EVM chain id read is `ProviderError` `CHAIN_ID_READ_FAILED`.
+- Typed wallet failures: non-WDK errors from balance reads, fee estimates (`swidge`, `getMaxSwidgeAmount`) and the deposit send are wrapped (`ProviderError` `BALANCE_READ_FAILED`, `NETWORK_FEE_ESTIMATE_FAILED`, `DEPOSIT_SEND_FAILED`, or `SwidgeError` with a balance reason when the wallet says the balance is short), with the original error as `cause`. WDK errors the method declares pass through as the same instance; a failed deposit send adds `id` and `depositAddress` to every error it throws. A failed EVM chain id read is `ProviderError` `CHAIN_ID_READ_FAILED`.
 - `@tetherto/wdk-wallet` dependency range `^1.0.0-beta.28` (was pinned to `1.0.0-beta.28`).
 - Core-path test with the real `@tetherto/wdk` and `@tetherto/wdk-wallet-evm` (devDependencies) and an in-process EIP-1193 stub.
 - `.env.example` lists every variable the examples read.
-- The WDK errors the methods throw (and their reason enums) are re-exported from the package entry. `getMaxSwidgeAmount` and `useMaxAmount` without a usable account throw `ReadOnlyAccountRequiredError` (an `AccountRequiredError`).
+- The WDK errors the methods throw (and their reason enums) are re-exported from the package entry. `getMaxSwidgeAmount` and `useMaxAmount` without an account throw `ReadOnlyAccountRequiredError` (an `AccountRequiredError`).
 - `npm run test:bare-packed`: packs the package, installs it with `@tetherto/wdk` offline, checks one `@tetherto/wdk-wallet`, and runs the main flow from the packed Bare entry with `bare`.
 - README: network requests and telemetry, migration, development commands with caveats; examples use USDT and USDT0.
 

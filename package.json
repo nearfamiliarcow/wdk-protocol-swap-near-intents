@@ -71,9 +71,12 @@
     }
   },
   "jest": {
-    "setupFilesAfterEnv": [
-      "<rootDir>/tests/setup.js"
-    ],
+    "coverageThreshold": {
+      "global": {
+        "lines": 99,
+        "branches": 94
+      }
+    },
     "testPathIgnorePatterns": [
       "/node_modules/"
     ],

@@ -503,17 +503,6 @@ export function errorClassNames (error) {
 }
 
 /**
- * Tells whether an error is a WDK error (a sub-class of `WdkError`).
- *
- * @internal
- * @param {unknown} error - The error to check.
- * @returns {boolean} True if the error is a WDK error.
- */
-export function isWdkError (error) {
-  return errorClassNames(error).has('WdkError')
-}
-
-/**
  * Collects the messages of an error, its ethers details and its causes.
  *
  * @param {WalletErrorShape} error - The error to read, along with up to two levels of causes.

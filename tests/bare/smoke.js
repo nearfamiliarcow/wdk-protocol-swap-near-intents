@@ -7,13 +7,7 @@
 // (TextEncoder, AbortController, fetch, ...) that @noble needs at module evaluation.
 import NearIntentsSwidgeProtocol, { verifyQuoteSignature } from '../../bare.js'
 
-import { ed25519 } from '@noble/curves/ed25519.js'
-import { base58 } from '@scure/base'
-
-import { quoteHash } from '../../src/quote-signature.js'
-
-const SEED = new Uint8Array(32).fill(7)
-const PUBLIC_KEY = `ed25519:${base58.encode(ed25519.getPublicKey(SEED))}`
+import { TEST_SIGNING_PUBLIC_KEY as PUBLIC_KEY, signQuote as sign } from '../quote-signer.js'
 
 const ADDRESS = '0x4838B106FCe9647Bdf1E7877BF73cE8B0BAD5f97'
 const DEPOSIT = '0xA3A80568DA19B015BAdC94C4Bb2c67e821D7f6d7'
@@ -26,12 +20,6 @@ const TOKENS = [
   { assetId: `nep141:arb-${ARB_USDC}.omft.near`, decimals: 6, blockchain: 'arb', symbol: 'USDC', price: 1, contractAddress: ARB_USDC },
   { assetId: 'nep141:arb.omft.near', decimals: 18, blockchain: 'arb', symbol: 'ETH', price: 3000 }
 ]
-
-function sign (response) {
-  const signature = ed25519.sign(new TextEncoder().encode(quoteHash(response)), SEED)
-  response.signature = `ed25519:${base58.encode(signature)}`
-  return response
-}
 
 function quote (request) {
   const live = !request.dry

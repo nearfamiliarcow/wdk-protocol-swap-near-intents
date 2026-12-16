@@ -98,23 +98,3 @@ export function markDepositUsed (id, deadlineMs) {
   prune(now)
   return true
 }
-
-/**
- * Returns the number of entries in the registry, expired entries not yet pruned included.
- *
- * @internal
- * @returns {number} The number of entries.
- */
-export function usedDepositCount () {
-  return used.size
-}
-
-/**
- * Removes every entry from the registry.
- *
- * @internal
- * @returns {void} Returns once the registry is empty.
- */
-export function clearUsedDeposits () {
-  used.clear()
-}

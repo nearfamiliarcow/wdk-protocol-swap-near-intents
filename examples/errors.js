@@ -33,7 +33,8 @@ export function explain (error) {
   if (error instanceof SwidgeError && error.reason === SwidgeErrorReason.INSUFFICIENT_TOKEN_BALANCE) return 'Not enough tokens.'
   if (error instanceof SwidgeError && error.reason === SwidgeErrorReason.INSUFFICIENT_BALANCE) return 'Not enough funds for the amount and the network fee.'
   if (error instanceof SwidgeError && error.reason === SwidgeErrorReason.COULD_NOT_MET_THRESHOLD) return 'The quote is below your minimum output.'
+  if (error instanceof SwidgeError && error.reason === 'POLICY_VIOLATION') return `A wallet policy refused it: ${error.cause.message}`
   if (error instanceof ValueError) return `Check the swap details: ${error.message}`
   if (error instanceof ProviderError) return `NEAR Intents did not answer. Try again later (id: ${error.correlationId ?? 'none'}).`
-  throw error // for example PolicyViolationError or DisposalError from the wallet
+  throw error // for example DisposalError from the wallet
 }

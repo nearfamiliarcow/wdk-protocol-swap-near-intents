@@ -28,7 +28,9 @@ WDK swidge module for NEAR Intents (1Click API). Package `@defuse-protocol/wdk-p
 
 ## Rules
 - Every source file starts with the Apache-2.0 header, `Copyright 2026 Defuse Labs`.
-- Use the typed errors from `@tetherto/wdk-wallet` and document each with `@throws`. Let `PolicyViolationError` and `DisposalError` pass through unchanged. Other WDK errors from the wallet pass through too; wrap any non-WDK wallet error in a typed error with the original as `cause` (never let a raw library error escape).
+- Errors follow the WDK review skills (`../contributing/skills/`): a method throws only the errors its base `SwidgeProtocol` definition declares, or sub-classes of them, and documents each with `@throws`. Wallet errors go through `_walletError`: a declared WDK error passes unchanged; `PolicyViolationError` becomes `SwidgeError` `POLICY_VIOLATION`; an undeclared `DisposalError` becomes `SwidgeError` `ACCOUNT_DISPOSED`; balance errors become `SwidgeError` with a balance reason; `TransactionError`/`TransferError` become `SwidgeError`, raw errors `ProviderError`, both with the operation's reason. The original is always the `cause`; never let a raw library error escape.
+- No runtime guards on typed arguments (WDK C005): trust the JSDoc types. Keep value checks (ranges, blank strings, formats, fee limits) and every check of 1Click responses, which are untrusted data.
+- Tests use the public API only (WDK R4): no `../src/` imports, no `_` members. Mock only `fetch`, the wallet account and the clock (`tests/support.js`).
 - `quoteSwidge` is always dry and must not fail for lack of balance: a failed fee estimate gives `networkFeeEstimate.available: false`. `swidge` checks the balance before the live quote.
 - The API key lives only in `OneClickClient`'s private field. Never put it in `_config`, logs, errors or serialised output.
 - Unit tests never touch the network: inject `fetch` (see `tests/helpers.js`).

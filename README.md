@@ -87,9 +87,9 @@ A quote never needs a balance, so you can show one before the wallet is funded. 
 | `{ available: true }` | `fees` has the `network` item. |
 | `{ available: false, reason: 'INSUFFICIENT_BALANCE', cause }` | The wallet said the balance cannot pay the deposit. |
 | `{ available: false, reason: 'ESTIMATE_FAILED', cause }` | Any other estimate error, for example an EVM revert without data (what an unfunded ERC-20 transfer gives) or an RPC failure. `cause` is the wallet's error. |
-| `{ available: false, reason: 'UNSUPPORTED' }` | No account is bound, or it cannot quote transfers. |
+| `{ available: false, reason: 'UNSUPPORTED' }` | No account is bound, or the wallet returned no fee. |
 
-`PolicyViolationError` and `DisposalError` from the estimate still throw. `swidge` still needs the balance: it checks the balance before it asks for the live quote, so a wallet that cannot pay gets `SwidgeError` (`INSUFFICIENT_TOKEN_BALANCE`, or `INSUFFICIENT_BALANCE` for the native token) and no deposit address is created. An exact-out swap is checked for a non-zero balance first; the exact input and the gas are checked after the quote. If the account cannot read balances, the pre-check is skipped.
+A policy denial or a disposed account still throws: `SwidgeError` with reason `POLICY_VIOLATION` or `ACCOUNT_DISPOSED`, the wallet's error as `cause`. `swidge` still needs the balance: it checks the balance before it asks for the live quote, so a wallet that cannot pay gets `SwidgeError` (`INSUFFICIENT_TOKEN_BALANCE`, or `INSUFFICIENT_BALANCE` for the native token) and no deposit address is created. An exact-out swap is checked for a non-zero balance first; the exact input and the gas are checked after the quote.
 
 ## Configuration
 
@@ -422,7 +422,7 @@ The status also has `rawStatus`, `transactions` (source and destination hashes),
 
 `action-required` means the deposit address got less than needed. `actionRequired` has `requiredAmount`, `depositedAmount`, `shortfall`, `deadline` (unix seconds) and `depositAddress`. Send the shortfall to the same address before the deadline, or 1Click refunds the deposit. The module does not top up on its own.
 
-Right after a deposit, 1Click may not know the address yet. `getSwidgeStatus` then throws `NoSuchElementError`. `waitForCompletion` treats that as pending for `notFoundGraceMs` (2 min). It also polls through network errors, timeouts, 429 and 5xx until `timeoutMs`, then throws `TimeoutError`. Other errors (for example a 401) are thrown at once. Options: `intervalMs` (5 s), `timeoutMs` (1 h), `signal`, `notFoundGraceMs`, `returnOnActionRequired` (true), `onStatus`, and `statusOptions` (`{ fromChain, toChain }`, passed to every `getSwidgeStatus` call).
+Right after a deposit, 1Click may not know the address yet. `getSwidgeStatus` then throws `NoSuchElementError`. `waitForCompletion` treats that as pending for `notFoundGraceMs` (2 min). It also polls through network errors, timeouts, 429 and 5xx until `timeoutMs`, then throws `TimeoutError`. Other errors (for example a 401) are thrown at once. An aborted `signal` throws `WaitAbortedError`, with the signal's reason as `cause`. Options: `intervalMs` (5 s), `timeoutMs` (1 h), `signal`, `notFoundGraceMs`, `returnOnActionRequired` (true), `onStatus`, and `statusOptions` (`{ fromChain, toChain }`, passed to every `getSwidgeStatus` call).
 
 <!-- example: examples/status.js -->
 ```js
@@ -500,10 +500,14 @@ Fee caps: `maxNetworkFeeBps` and `maxProtocolFeeBps` (config or per `swidge` cal
 | `OneClickRequestError` (a `ValueError`) | 1Click rejected the request: pair, amount too low (for example the Tron $100 minimum), recipient, app fees above the cap, a source that needs memo deposits (`Incorrect depositMode`, not supported) | Show the message. It has `status`, `apiMessage` (1Click's raw text), `correlationId`. |
 | `InvalidTokenError` | Token not listed by 1Click on that chain | Use `getSupportedTokens()` |
 | `AccountRequiredError` | `swidge` without an account that can send | Use a full account |
-| `ReadOnlyAccountRequiredError` (an `AccountRequiredError`) | Quote without account and without `refundAddress`; `getMaxSwidgeAmount` or `useMaxAmount` without an account, or with one that cannot read balances or estimate fees | Pass `refundAddress`, or bind an account that can read balances |
+| `ReadOnlyAccountRequiredError` (an `AccountRequiredError`) | Quote without account and without `refundAddress`; `getMaxSwidgeAmount` or `useMaxAmount` without an account | Pass `refundAddress`, or bind an account |
 | `SwidgeError` | `INSUFFICIENT_BALANCE`, `INSUFFICIENT_TOKEN_BALANCE` (from the balance checks, or a wallet balance error during the fee estimate or the send, kept as `cause`), `COULD_NOT_MET_THRESHOLD` | Fund the wallet, or lower the amount or `minAmountOut` |
-| `ProviderError` `BALANCE_READ_FAILED`, `NETWORK_FEE_ESTIMATE_FAILED`, `CHAIN_ID_READ_FAILED` | The wallet failed to read a balance, estimate the fee or (EVM) return its chain id with an untyped error (`cause`). Nothing was sent. | Retry, check the wallet's RPC, or set `fromChain` |
+| `SwidgeError` `POLICY_VIOLATION` | A wallet policy (`@tetherto/wdk-policies`) denied a wallet call; the `PolicyViolationError` is the `cause` | Show the policy message (`error.cause.message`) |
+| `SwidgeError` `ACCOUNT_DISPOSED` | `quoteSwidge` or `getMaxSwidgeAmount` with a disposed account; the wallet's `DisposalError` is the `cause` | Use a live account |
+| `SwidgeError` `NETWORK_FEE_ESTIMATE_FAILED`, `DEPOSIT_SEND_FAILED` | The wallet failed the fee estimate or the send with a `TransactionError` or `TransferError` (`cause`). After the send, it has `id` and `depositAddress`. | As for the `ProviderError` with the same reason |
+| `ProviderError` `BALANCE_READ_FAILED`, `NETWORK_FEE_ESTIMATE_FAILED`, `CHAIN_ID_READ_FAILED` | The wallet failed to read a balance, estimate the fee or (EVM) return its chain id with an untyped error (`cause`), or returned no fee estimate. Nothing was sent. | Retry, check the wallet's RPC, or set `fromChain` |
 | `ProviderError` `DEPOSIT_SEND_FAILED` | The wallet's send failed with an untyped error (`cause`). It may have been broadcast. Has `id` and `depositAddress`. | Check `getSwidgeStatus(error.id)` before a new swap |
+| `ProviderError` `UNSUPPORTED_CHAIN`, `UNSUPPORTED_TOKEN` | `getSupportedTokens`: a chain filter or `fromToken` that 1Click does not list (the `ValueError` or `InvalidTokenError` is the `cause`) | Fix the filter |
 | `MaximumFeeExceededError` | Fee above a cap | Retry later or raise the cap |
 | `QuoteVerificationError` | Bad signature (today: every quote with Bitcoin on either side, and `(DEPRECATED)` assets), mismatch, bad deposit address | Do not retry blindly. Report the `correlationId`. |
 | `QuoteExpiredError` | `QUOTE_EXPIRED` or `QUOTE_STALE` | Get a new quote |
@@ -513,9 +517,10 @@ Fee caps: `maxNetworkFeeBps` and `maxProtocolFeeBps` (config or per `swidge` cal
 | `ProviderError` `QUOTE_PROVIDER_ERROR` | Your `quoteProvider` threw | Check your backend |
 | `NoSuchElementError` | `getSwidgeStatus`: 1Click does not know the id | Wait, or use `waitForCompletion` |
 | `TimeoutError` | `waitForCompletion` timed out | Check the status later |
-| `PolicyViolationError`, `DisposalError` | From the wallet. `swidge` on an account whose `disposed` is true throws `DisposalError` before any request. | Passed through unchanged |
+| `WaitAbortedError` | `waitForCompletion`: its `signal` aborted (the signal's reason is the `cause`) | Nothing to do |
+| `DisposalError` | `swidge` with a disposed account: checked before any request when the account has `disposed: true`, else the wallet's own error | Use a live account |
 
-Wallet errors that are already WDK errors (for example `TransferError`) pass through as the same instance. When the deposit send fails with one, the module adds `id` and `depositAddress` to it, so you can check `getSwidgeStatus(error.id)` before a new swap. Any other error from the wallet is wrapped in a typed error with the original as `cause`; no raw library error escapes `quoteSwidge`, `swidge` or `getMaxSwidgeAmount`.
+Every method throws only the errors its base `SwidgeProtocol` definition declares, or sub-classes of them. A wallet error that the method declares (for example `ProviderError`, `MaximumFeeExceededError`, or `DisposalError` from `swidge`) passes through as the same instance; any other wallet error is mapped as in the table above, with the original as `cause`. When the deposit send fails, the error has `id` and `depositAddress`, so you can check `getSwidgeStatus(error.id)` before a new swap. No raw library error escapes `quoteSwidge`, `swidge` or `getMaxSwidgeAmount`.
 
 Error `reason` values:
 
@@ -526,9 +531,9 @@ Error `reason` values:
 | `QuoteExpiredError` | `QUOTE_EXPIRED`, `QUOTE_STALE` |
 | `QuoteAlreadyUsedError` | `QUOTE_ALREADY_USED` |
 | `OneClickApiError` | `NETWORK_ERROR`, `REQUEST_TIMEOUT`, `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `RATE_LIMITED`, `INTERNAL_SERVER_ERROR`, `INVALID_RESPONSE` |
-| `ProviderError` | `QUOTE_PROVIDER_ERROR` (your `quoteProvider` threw), `BALANCE_READ_FAILED`, `NETWORK_FEE_ESTIMATE_FAILED`, `CHAIN_ID_READ_FAILED`, `DEPOSIT_SEND_FAILED` |
+| `ProviderError` | `QUOTE_PROVIDER_ERROR` (your `quoteProvider` threw), `BALANCE_READ_FAILED`, `NETWORK_FEE_ESTIMATE_FAILED`, `CHAIN_ID_READ_FAILED`, `DEPOSIT_SEND_FAILED`, `UNSUPPORTED_CHAIN`, `UNSUPPORTED_TOKEN` |
 | `depositSubmitError` on a result | `MISSING_TX_HASH`, `NOT_A_CHAIN_TX_HASH`, or the `OneClickApiError` reason |
-| `SwidgeError` | `INSUFFICIENT_BALANCE`, `INSUFFICIENT_TOKEN_BALANCE`, `COULD_NOT_MET_THRESHOLD` (the base library's spelling) |
+| `SwidgeError` | `INSUFFICIENT_BALANCE`, `INSUFFICIENT_TOKEN_BALANCE`, `COULD_NOT_MET_THRESHOLD` (the base library's spelling), `POLICY_VIOLATION`, `ACCOUNT_DISPOSED`, `NETWORK_FEE_ESTIMATE_FAILED`, `DEPOSIT_SEND_FAILED` |
 
 `swap()` and `bridge()` from the base class turn `SwidgeError` into `SwapError` or `BridgeError`.
 
@@ -557,9 +562,10 @@ export function explain (error) {
   if (error instanceof SwidgeError && error.reason === SwidgeErrorReason.INSUFFICIENT_TOKEN_BALANCE) return 'Not enough tokens.'
   if (error instanceof SwidgeError && error.reason === SwidgeErrorReason.INSUFFICIENT_BALANCE) return 'Not enough funds for the amount and the network fee.'
   if (error instanceof SwidgeError && error.reason === SwidgeErrorReason.COULD_NOT_MET_THRESHOLD) return 'The quote is below your minimum output.'
+  if (error instanceof SwidgeError && error.reason === 'POLICY_VIOLATION') return `A wallet policy refused it: ${error.cause.message}`
   if (error instanceof ValueError) return `Check the swap details: ${error.message}`
   if (error instanceof ProviderError) return `NEAR Intents did not answer. Try again later (id: ${error.correlationId ?? 'none'}).`
-  throw error // for example PolicyViolationError or DisposalError from the wallet
+  throw error // for example DisposalError from the wallet
 }
 ```
 
@@ -585,7 +591,7 @@ export function explain (error) {
 
 ## Disposal and state
 
-The module keeps no per-account secrets: no keys, seeds or signatures. The account and its signer stay in the wallet, and disposing them is the wallet's job (`wdk.dispose()` or the wallet manager). After that, `swidge` throws `DisposalError` before any request; `quoteSwidge` still works where the wallet can read its address, and stays dry.
+The module keeps no per-account secrets: no keys, seeds or signatures. The account and its signer stay in the wallet, and disposing them is the wallet's job (`wdk.dispose()` or the wallet manager). After that, `swidge` throws `DisposalError` before any request; `quoteSwidge` still works where the wallet can read its address, and stays dry (a wallet that refuses the fee estimate after disposal gives `SwidgeError` `ACCOUNT_DISPOSED`).
 
 Two caches are process-wide and outlive an account on purpose:
 
@@ -595,6 +601,8 @@ Two caches are process-wide and outlive an account on purpose:
 ## Migration
 
 `1.0.0-beta.1` is the first release of this package, so there are no breaking changes to migrate from. Each release lists its changes, and the steps for any breaking change, in `CHANGELOG.md`.
+
+If you tested a pre-release build: wallet `PolicyViolationError`s now arrive as `SwidgeError` with reason `POLICY_VIOLATION` (the original is `error.cause`), `getSupportedTokens` filter errors are `ProviderError` (`UNSUPPORTED_CHAIN`, `UNSUPPORTED_TOKEN`), and an aborted `waitForCompletion` throws `WaitAbortedError`. `CHANGELOG.md` lists every change.
 
 ## Supported WDK versions
 

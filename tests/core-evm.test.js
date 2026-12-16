@@ -1,115 +1,209 @@
-import { describe, expect, test } from '@jest/globals'
+// Copyright 2026 Defuse Labs
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// The Core path with the real wdk core and wdk-wallet-evm, and an unfunded account (phase 11).
+// The EVM node is an in-process EIP-1193 stub; 1Click is the fetch router of support.js. No
+// network.
+
+import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals'
 
 import WDK from '@tetherto/wdk'
+import { DisposalError } from '@tetherto/wdk-wallet'
+import { SwidgeError } from '@tetherto/wdk-wallet/protocols'
 // The README tests map '@tetherto/wdk-wallet-evm' to a stub (jest moduleNameMapper); this test
 // needs the real package, so it imports it by path.
 import WalletManagerEvm from '../node_modules/@tetherto/wdk-wallet-evm/index.js'
 
 import NearIntentsSwidgeProtocol from '../index.js'
 
-import { ARB_USDC, BASE_USDC, EVM_ADDRESS, TEST_SIGNING_PUBLIC_KEY, createFakeApi } from './helpers.js'
+import {
+  ARB_USDC,
+  BASE_USDC,
+  DEFAULT_BASE_URL,
+  EVM_ADDRESS,
+  TEST_SIGNING_PUBLIC_KEY,
+  fetchInit,
+  quoteRequestBody,
+  routeFetch,
+  useFixedClock
+} from './support.js'
 
 const SEED = 'test test test test test test test test test test test junk'
 
+const fetchMock = jest.fn()
+const requestMock = jest.fn()
+
+/** The address of the seed's first account (m/44'/60'/0'/0/0). */
+const ACCOUNT_ADDRESS = '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266'
+
 const EXACT_IN = { fromToken: BASE_USDC, toToken: ARB_USDC, toChain: 'arbitrum', fromTokenAmount: 5_000_000n, recipient: EVM_ADDRESS }
 
-/**
- * An in-process EIP-1193 provider for Base (chain id 8453) with an unfunded account: zero
- * native and token balances, and eth_estimateGas reverts without data, as a node does for an
- * ERC-20 transfer the sender cannot pay. No network. Records every request.
- */
-function unfundedProvider () {
-  const calls = []
-  const provider = {
-    calls,
-    async request ({ method, params = [] }) {
-      calls.push({ method, params })
-      switch (method) {
-        case 'eth_chainId': return '0x2105'
-        case 'net_version': return '8453'
-        case 'eth_blockNumber': return '0x1'
-        case 'eth_getBalance': return '0x0'
-        case 'eth_call': return '0x' + '0'.repeat(64) // balanceOf: 0
-        case 'eth_estimateGas': throw Object.assign(new Error('execution reverted'), { code: -32000 })
-        default: throw Object.assign(new Error(`unsupported method ${method}`), { code: 4200 })
-      }
+const TOKENS_URL = `${DEFAULT_BASE_URL}/v0/tokens`
+const QUOTE_URL = `${DEFAULT_BASE_URL}/v0/quote`
+
+let wdk
+
+beforeEach(() => {
+  fetchMock.mockReset()
+  requestMock.mockReset()
+  useFixedClock()
+
+  // Base (chain id 8453) with an unfunded account: zero native and token balances, and
+  // eth_estimateGas reverts without data, as a node does for an ERC-20 transfer the sender
+  // cannot pay.
+  requestMock.mockImplementation(async ({ method }) => {
+    switch (method) {
+      case 'eth_chainId': return '0x2105'
+      case 'net_version': return '8453'
+      case 'eth_blockNumber': return '0x1'
+      case 'eth_getBalance': return '0x0'
+      case 'eth_call': return '0x' + '0'.repeat(64)
+      case 'eth_estimateGas': throw Object.assign(new Error('execution reverted'), { code: -32000 })
+      default: throw Object.assign(new Error(`unsupported method ${method}`), { code: 4200 })
     }
-  }
-  return provider
-}
+  })
+  routeFetch(fetchMock)
 
-function setup () {
-  const provider = unfundedProvider()
-  const fetch = createFakeApi()
-  const wdk = new WDK(SEED)
-    .registerWallet('base', WalletManagerEvm, { provider })
-    .registerProtocol('base', 'near-intents', NearIntentsSwidgeProtocol, { fetch, quoteSigningPublicKey: TEST_SIGNING_PUBLIC_KEY })
-  return { wdk, provider, fetch }
-}
+  wdk = new WDK(SEED)
+    .registerWallet('base', WalletManagerEvm, { provider: { request: requestMock } })
+    .registerProtocol('base', 'near-intents', NearIntentsSwidgeProtocol, { fetch: fetchMock, tokenCacheTtlMs: 0, quoteSigningPublicKey: TEST_SIGNING_PUBLIC_KEY })
+})
 
-describe('Core path with the real wdk-wallet-evm and an unfunded account (phase 11)', () => {
-  test('quoteSwidge returns a quote without the network fee; the raw ethers error is the cause', async () => {
-    const { wdk, provider, fetch } = setup()
-    const account = await wdk.getAccount('base', 0)
-    const swidge = account.getSwidgeProtocol('near-intents')
+afterEach(() => {
+  wdk.dispose()
+  jest.useRealTimers()
+})
 
-    const quote = await swidge.quoteSwidge(EXACT_IN)
+describe('NearIntentsSwidgeProtocol', () => {
+  describe('quoteSwidge', () => {
+    // The amounts and the withdrawal fee are those of the recorded dry quote.
+    const QUOTE = {
+      fromTokenAmount: 5_000_000n,
+      toTokenAmount: 4_994_183n,
+      toTokenAmountMin: 4_944_241n,
+      fees: [
+        { type: 'protocol', amount: 5_300n, token: 'nep141:arb-0xaf88d065e77c8cc2239327c5edb3a432268e5831.omft.near', chain: 'arb', included: true, description: '1Click withdrawal fee.' }
+      ],
+      estimatedDuration: 34,
+      expiry: 1_797_424_200, // REQUEST_DEADLINE, in unix seconds
+      minAmountIn: 5_000_000n,
+      swapType: 'EXACT_INPUT',
+      confidential: false,
+      confidentiality: 'public',
+      networkFeeMode: 'native',
+      appFeesEchoed: [],
+      correlationId: 'f428c837-f6de-4712-ae8a-cec721c0f3a2'
+    }
 
-    expect(quote.fromTokenAmount).toBe(5_000_000n)
-    expect(quote.fees.some(fee => fee.type === 'network')).toBe(false)
-    expect(quote.networkFeeEstimate).toMatchObject({ available: false, reason: 'ESTIMATE_FAILED' })
-    expect(quote.networkFeeEstimate.cause).toMatchObject({ code: 'CALL_EXCEPTION', shortMessage: 'missing revert data' })
-    expect(provider.calls.some(call => call.method === 'eth_estimateGas')).toBe(true)
-    expect(fetch.callsTo('quote').map(call => call.body.dry)).toEqual([true])
+    const ESTIMATE_GAS = {
+      method: 'eth_estimateGas',
+      params: [{
+        value: '0x0',
+        from: ACCOUNT_ADDRESS.toLowerCase(),
+        to: BASE_USDC,
+        // transfer(ACCOUNT_ADDRESS, 5000000): the fee estimate simulates a deposit to the account itself.
+        data: '0xa9059cbb000000000000000000000000f39fd6e51aad88f6f4ce6ab8827279cfffb9226600000000000000000000000000000000000000000000000000000000004c4b40'
+      }]
+    }
 
-    wdk.dispose()
+    test('should return a quote without the network fee, with the ethers error as the cause', async () => {
+      const swidge = (await wdk.getAccount('base', 0)).getSwidgeProtocol('near-intents')
+
+      const { networkFeeEstimate: { cause, ...networkFeeEstimate }, ...quote } = await swidge.quoteSwidge(EXACT_IN)
+
+      expect(quote).toEqual(QUOTE)
+      expect(networkFeeEstimate).toEqual({ available: false, reason: 'ESTIMATE_FAILED' })
+      expect(cause).toMatchObject({ code: 'CALL_EXCEPTION', shortMessage: 'missing revert data' })
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(fetchMock).toHaveBeenNthCalledWith(1, TOKENS_URL, fetchInit('GET'))
+      expect(fetchMock).toHaveBeenNthCalledWith(2, QUOTE_URL, fetchInit('POST', {
+        body: quoteRequestBody({ refundTo: ACCOUNT_ADDRESS, confidentiality: 'public' })
+      }))
+      expect(requestMock).toHaveBeenCalledTimes(3)
+      expect(requestMock).toHaveBeenNthCalledWith(1, { method: 'eth_chainId', params: [] })
+      expect(requestMock).toHaveBeenNthCalledWith(2, { method: 'eth_chainId', params: [] })
+      expect(requestMock).toHaveBeenNthCalledWith(3, ESTIMATE_GAS)
+    })
+
+    test('should return a quote without the network fee once wdk is disposed', async () => {
+      const swidge = (await wdk.getAccount('base', 0)).getSwidgeProtocol('near-intents')
+      wdk.dispose()
+
+      const { networkFeeEstimate: { cause, ...networkFeeEstimate }, ...quote } = await swidge.quoteSwidge(EXACT_IN)
+
+      expect(quote).toEqual(QUOTE)
+      expect(networkFeeEstimate).toEqual({ available: false, reason: 'ESTIMATE_FAILED' })
+      expect(cause).toMatchObject({ code: 'CALL_EXCEPTION', shortMessage: 'missing revert data' })
+      expect(fetchMock).toHaveBeenCalledTimes(2)
+      expect(fetchMock).toHaveBeenNthCalledWith(1, TOKENS_URL, fetchInit('GET'))
+      expect(fetchMock).toHaveBeenNthCalledWith(2, QUOTE_URL, fetchInit('POST', {
+        body: quoteRequestBody({ refundTo: ACCOUNT_ADDRESS, confidentiality: 'public' })
+      }))
+      expect(requestMock).toHaveBeenCalledTimes(3)
+      expect(requestMock).toHaveBeenNthCalledWith(3, ESTIMATE_GAS)
+    })
   })
 
-  test('swidge throws INSUFFICIENT_TOKEN_BALANCE before any live quote', async () => {
-    const { wdk, provider, fetch } = setup()
-    const swidge = (await wdk.getAccount('base', 0)).getSwidgeProtocol('near-intents')
+  describe('swidge', () => {
+    test('should throw INSUFFICIENT_TOKEN_BALANCE before any live quote', async () => {
+      const swidge = (await wdk.getAccount('base', 0)).getSwidgeProtocol('near-intents')
 
-    await expect(swidge.swidge(EXACT_IN)).rejects.toMatchObject({ name: 'SwidgeError', reason: 'INSUFFICIENT_TOKEN_BALANCE' })
+      const promise = swidge.swidge(EXACT_IN)
 
-    expect(fetch.callsTo('quote').filter(call => call.body.dry === false)).toHaveLength(0)
-    expect(fetch.callsTo('quote')).toHaveLength(0)
-    expect(fetch.callsTo('submit')).toHaveLength(0)
-    expect(provider.calls.some(call => call.method === 'eth_sendRawTransaction')).toBe(false)
+      await expect(promise).rejects.toBeInstanceOf(SwidgeError)
+      await expect(promise).rejects.toMatchObject({
+        reason: 'INSUFFICIENT_TOKEN_BALANCE',
+        message: 'Insufficient USDC balance: 0 < 5000000 (input). Nothing was sent and no deposit address was requested.'
+      })
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(fetchMock).toHaveBeenCalledWith(TOKENS_URL, fetchInit('GET'))
+      expect(requestMock).toHaveBeenCalledTimes(3)
+      expect(requestMock).toHaveBeenNthCalledWith(1, { method: 'eth_chainId', params: [] })
+      expect(requestMock).toHaveBeenNthCalledWith(2, { method: 'eth_chainId', params: [] })
+      // balanceOf(ACCOUNT_ADDRESS)
+      expect(requestMock).toHaveBeenNthCalledWith(3, {
+        method: 'eth_call',
+        params: [{ to: BASE_USDC, data: '0x70a08231000000000000000000000000f39fd6e51aad88f6f4ce6ab8827279cfffb92266' }, 'latest']
+      })
+    })
 
-    wdk.dispose()
-  })
+    test('should throw a DisposalError before any request once wdk is disposed', async () => {
+      const swidge = (await wdk.getAccount('base', 0)).getSwidgeProtocol('near-intents')
+      wdk.dispose()
 
-  test('after wdk.dispose(): swidge throws DisposalError before any quote; quoteSwidge leaks no raw error', async () => {
-    const { wdk, fetch } = setup()
-    const account = await wdk.getAccount('base', 0)
-    const swidge = account.getSwidgeProtocol('near-intents')
+      const promise = swidge.swidge(EXACT_IN)
 
-    wdk.dispose()
-    expect(account.disposed).toBe(true)
+      await expect(promise).rejects.toBeInstanceOf(DisposalError)
+      await expect(promise).rejects.toMatchObject({ message: 'The account has been disposed. Nothing was sent.' })
+      expect(fetchMock).not.toHaveBeenCalled()
+      expect(requestMock).not.toHaveBeenCalled()
+    })
 
-    const sendError = await swidge.swidge(EXACT_IN).catch(e => e)
-    expect(sendError.name).toBe('DisposalError')
-    expect(sendError.constructor.name).toBe('DisposalError')
-    expect(fetch.callsTo('quote')).toHaveLength(0)
+    test('should pass a disposal error of the wallet through unchanged', async () => {
+      const DUMMY_ERROR = new DisposalError('The signer has been disposed.')
+      const account = await wdk.getAccount('base', 0)
+      // The wallet's own guard (e.g. a disposed signer) throws while 'disposed' is not yet set.
+      account.getTokenBalance = async () => { throw DUMMY_ERROR }
+      const swidge = account.getSwidgeProtocol('near-intents')
 
-    // A disposed EVM account still reads its address and simulates; the quote stays dry and
-    // any failure is typed.
-    const quote = await swidge.quoteSwidge(EXACT_IN)
-    expect(quote.networkFeeEstimate).toMatchObject({ available: false, reason: 'ESTIMATE_FAILED' })
-    expect(fetch.callsTo('quote').every(call => call.body.dry === true)).toBe(true)
-  })
+      const promise = swidge.swidge(EXACT_IN)
 
-  test('a disposal error thrown by the wallet itself passes through unchanged', async () => {
-    const { wdk } = setup()
-    const account = await wdk.getAccount('base', 0)
-    const swidge = account.getSwidgeProtocol('near-intents')
-
-    // The wallet's own guard (e.g. a disposed signer) throws while 'disposed' is not yet set.
-    const { DisposalError } = await import('@tetherto/wdk-wallet')
-    const thrown = new DisposalError('The signer has been disposed.')
-    account.getTokenBalance = async () => { throw thrown }
-
-    await expect(swidge.swidge(EXACT_IN)).rejects.toBe(thrown)
-    wdk.dispose()
+      await expect(promise).rejects.toBe(DUMMY_ERROR)
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(fetchMock).toHaveBeenCalledWith(TOKENS_URL, fetchInit('GET'))
+      expect(requestMock).toHaveBeenCalledTimes(1)
+      expect(requestMock).toHaveBeenCalledWith({ method: 'eth_chainId', params: [] })
+    })
   })
 })

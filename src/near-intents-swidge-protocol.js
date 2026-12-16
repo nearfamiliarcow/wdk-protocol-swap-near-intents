@@ -471,14 +471,14 @@ const DEFAULT_SLIPPAGE = 0.01
  *
  * @internal
  */
-export const DEFAULT_MAX_QUOTE_AGE_MS = 120_000
+const DEFAULT_MAX_QUOTE_AGE_MS = 120_000
 
 /**
  * Default gas reserve of native max sends, as a multiple of the fee estimate.
  *
  * @internal
  */
-export const DEFAULT_MAX_AMOUNT_FEE_MULTIPLIER = 1.5
+const DEFAULT_MAX_AMOUNT_FEE_MULTIPLIER = 1.5
 
 /** The smallest gas reserve multiplier of native max sends. */
 const MIN_FEE_MULTIPLIER = 1
@@ -713,7 +713,7 @@ function sleep (ms, signal) {
  * @param {string} [depositMemo] - The deposit memo, if the quote has one.
  * @returns {string} The swidge id: the deposit address, or '<address>#<memo>' with a memo.
  */
-export function encodeSwidgeId (depositAddress, depositMemo) {
+function encodeSwidgeId (depositAddress, depositMemo) {
   return depositMemo ? `${depositAddress}${ID_MEMO_SEPARATOR}${depositMemo}` : depositAddress
 }
 
@@ -726,7 +726,7 @@ export function encodeSwidgeId (depositAddress, depositMemo) {
  * @throws {ValueError} If the id is empty or blank.
  * @throws {ValueError} If the id has a memo separator with an empty address or memo.
  */
-export function decodeSwidgeId (id) {
+function decodeSwidgeId (id) {
   if (id.trim() === '') {
     throw new ValueError('The swidge id must be a non-empty string (the deposit address returned by swidge).')
   }
@@ -1842,7 +1842,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     const { profile, inSource, feeToken } = feeSource(this._account, context)
 
     const required = inSource ? amountIn + fee : amountIn
-    const balance = await this._readBalance(native ? undefined : context.originToken.contractAddress ?? undefined)
+    const balance = await this._readBalance(native ? undefined : /** @type {string} */ (context.originToken.contractAddress))
 
     if (balance < required) {
       const feeText = !inSource
@@ -1981,7 +1981,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    */
   async _precheckBalance (context) {
     const native = isNativeToken(context.originToken)
-    const balance = await this._readBalance(native ? undefined : context.originToken.contractAddress ?? undefined)
+    const balance = await this._readBalance(native ? undefined : /** @type {string} */ (context.originToken.contractAddress))
 
     const exactOut = context.swapType === 'EXACT_OUTPUT'
     if (exactOut ? balance > 0n : balance >= context.amount) return undefined
@@ -2040,7 +2040,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       action: `estimate the gas reserve of a ${context.originToken.symbol} send`
     })
 
-    const balance = await this._readBalance(native ? undefined : context.originToken.contractAddress ?? undefined, contract)
+    const balance = await this._readBalance(native ? undefined : /** @type {string} */ (context.originToken.contractAddress), contract)
 
     // The fee is reserved only when it comes out of the source token: native gas on a native
     // send, or a gasless fee paid in the source token itself.
@@ -2169,8 +2169,6 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       }
       return account.sendTransaction({ to: depositAddress, value: amount })
     }
-
-    if (depositMemo !== undefined) this._checkMemoSupport(context, depositMemo)
 
     return account.transfer({ token: /** @type {string} */ (context.originToken.contractAddress), recipient: depositAddress, amount })
   }

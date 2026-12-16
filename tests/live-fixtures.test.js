@@ -22,7 +22,7 @@ import { describe, expect, jest, test } from '@jest/globals'
 
 import NearIntentsSwidgeProtocol, { QuoteVerificationError, verifyQuoteSignature } from '../index.js'
 
-import { SECRET_KEY, TOKENS, jsonResponse, loadFixture } from './helpers.js'
+import { DUMMY_API_KEY, TOKENS, jsonResponse, loadFixture } from './support.js'
 
 const BPS_PER_UNIT = 10_000
 
@@ -63,7 +63,7 @@ function protocolFor (response, { keyed = false, appFees } = {}) {
 
   return new NearIntentsSwidgeProtocol(undefined, {
     fetch: fetchMock,
-    ...(keyed ? { apiKey: SECRET_KEY } : {}),
+    ...(keyed ? { apiKey: DUMMY_API_KEY } : {}),
     ...(appFees ? { appFees } : {})
   })
 }

@@ -1,11 +1,26 @@
+// Copyright 2026 Defuse Labs
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
 // R3: every code example in the README runs here. The examples live in examples/; the README
 // holds exact copies (checked below). The package name and '@tetherto/wdk-wallet-evm' are
-// mapped to tests/readme/ stand-ins (jest moduleNameMapper); 1Click is the fake API of
-// tests/helpers.js behind a mocked global fetch. No network.
+// mapped to tests/readme/ stand-ins (jest moduleNameMapper). The examples use the global fetch:
+// it is a jest mock that routes 1Click requests with support.js and the example backend route
+// with quoteHandler(). No network.
 
 import { readFileSync, readdirSync } from 'fs'
 
-import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals'
+import { beforeEach, afterEach, describe, expect, jest, test } from '@jest/globals'
 
 import { MaximumFeeExceededError, ProviderError, SwidgeError, SwidgeErrorReason, ValueError } from '@tetherto/wdk-wallet/protocols'
 
@@ -16,17 +31,21 @@ import {
 } from '../index.js'
 
 import {
+  DEFAULT_BASE_URL,
+  DUMMY_API_KEY,
   EVM_ADDRESS,
-  SECRET_KEY,
-  createAccount as createMockAccount,
-  createFakeApi,
-  echoQuote,
-  httpError,
+  fetchInit,
   jsonResponse,
-  loadFixture
-} from './helpers.js'
+  loadFixture,
+  nextDepositAddress,
+  quoteRequestBody,
+  quoteResponse,
+  routeFetch,
+  statusResponse,
+  useFixedClock
+} from './support.js'
 
-import { created as createdWallets } from './readme/wallet-evm.js'
+import { DUMMY_TX_HASH, WalletAccountEvm, created as createdWallets } from './readme/wallet-evm.js'
 
 import { createNearIntents } from '../examples/setup.js'
 import { firstSwap } from '../examples/first-swap.js'
@@ -41,291 +60,553 @@ import { track } from '../examples/status.js'
 import { explain } from '../examples/errors.js'
 import { reportOnChainHash } from '../examples/gasless.js'
 
+const fetchMock = jest.fn()
+const logMock = jest.fn()
+
+globalThis.fetch = fetchMock
+console.log = logMock
+
 const SEED = 'cook voyage document eight skate token alien guide drink uncle term abuse'
+
 const ETH_USDT = '0xdac17f958d2ee523a2206206994597c13d831ec7'
+const ETH_USDT_ASSET = 'nep141:eth-0xdac17f958d2ee523a2206206994597c13d831ec7.omft.near'
 const ARB_USDT0 = '0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9'
-const MERCHANT = '0x1111111111111111111111111111111111111111'
-const DEPOSIT_ADDRESS = '0xA3A80568DA19B015BAdC94C4Bb2c67e821D7f6d7'
+const ARB_USDT0_ASSET = 'nep141:arb-0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9.omft.near'
+// A fresh deposit address per test: the module refuses a second deposit to an address for the
+// whole process.
+let DEPOSIT_ADDRESS
 const BACKEND_URL = 'https://api.example.com/near-intents/quote'
-const CONFIDENTIAL_401 = loadFixture('error-confidential-unauthenticated.json')
+const PROXY_URL = 'https://near-intents-proxy.example.com'
+
+const TOKENS_URL = `${DEFAULT_BASE_URL}/v0/tokens`
+const QUOTE_URL = `${DEFAULT_BASE_URL}/v0/quote`
+const SUBMIT_URL = `${DEFAULT_BASE_URL}/v0/deposit/submit`
+const statusUrl = () => `${DEFAULT_BASE_URL}/v0/status?depositAddress=${DEPOSIT_ADDRESS}`
 
 const EXACT_IN = { fromToken: ETH_USDT, toToken: ARB_USDT0, toChain: 'arbitrum', fromTokenAmount: 5_000_000n }
 
-/** The examples run on Ethereum (chain id 1), as in examples/setup.js. */
-function createAccount (options = {}) {
-  return createMockAccount({ chainId: 1n, ...options })
+const DUMMY_FEE = 2_000_000_000_000n
+
+const NETWORK_FEE = { type: 'network', amount: DUMMY_FEE, token: 'nep141:eth.omft.near', chain: 'eth', included: false, description: 'Estimated network fee of the deposit.' }
+const WITHDRAW_FEE = { type: 'protocol', amount: 5_300n, token: ARB_USDT0_ASSET, chain: 'arb', included: true, description: '1Click withdrawal fee.' }
+
+const CONFIDENTIAL_401 = loadFixture('error-confidential-unauthenticated.json')
+
+/** The quote request the examples send: USDT on Ethereum to USDT0 on Arbitrum. */
+function quoteBody (overrides = {}) {
+  return quoteRequestBody({ originAsset: ETH_USDT_ASSET, destinationAsset: ARB_USDT0_ASSET, ...overrides })
 }
 
-function statusResponse (status, extra = {}) {
+/**
+ * The quote of EXACT_IN: the amounts and the withdrawal fee are those of the recorded dry quote
+ * that the stubbed 1Click API answers with; the network fee is the stubbed wallet estimate.
+ */
+function dryQuote (overrides = {}) {
   return {
-    status,
-    updatedAt: '2026-12-08T12:00:00.000Z',
-    correlationId: 'corr-1',
-    swapDetails: {
-      originChainTxHashes: [{ hash: '0xdeposit-hash', explorerUrl: '' }],
-      destinationChainTxHashes: status === 'SUCCESS' ? [{ hash: '0xpayout', explorerUrl: '' }] : [],
-      ...extra.swapDetails
-    },
-    quoteResponse: extra.quoteResponse
+    fromTokenAmount: 5_000_000n,
+    toTokenAmount: 4_994_183n,
+    toTokenAmountMin: 4_944_241n,
+    fees: [NETWORK_FEE, WITHDRAW_FEE],
+    estimatedDuration: 34,
+    expiry: 1_797_424_200, // REQUEST_DEADLINE, in unix seconds
+    minAmountIn: 5_000_000n,
+    swapType: 'EXACT_INPUT',
+    confidential: false,
+    confidentiality: 'public',
+    networkFeeMode: 'native',
+    appFeesEchoed: [],
+    networkFeeEstimate: { available: true },
+    correlationId: 'f428c837-f6de-4712-ae8a-cec721c0f3a2',
+    ...overrides
   }
 }
 
 /**
- * Mocks the global fetch: the example backend route answers with quoteHandler(); every other
- * url goes to the fake 1Click API.
+ * The result of a swidge whose live quote is answered with DUMMY_QUOTE_DEADLINE and
+ * DEPOSIT_ADDRESS. The stubbed live quote is returned as 'quoteResponse', unchanged.
+ */
+function liveResult (request, overrides = {}, quote = {}) {
+  const DUMMY_QUOTE_RESPONSE = quoteResponse(request, { depositAddress: DEPOSIT_ADDRESS, quote })
+  return {
+    id: DEPOSIT_ADDRESS,
+    hash: DUMMY_TX_HASH,
+    hashType: 'transaction',
+    fromTokenAmount: 5_000_000n,
+    toTokenAmount: 4_994_183n,
+    toTokenAmountMin: 4_944_241n,
+    fees: [{ ...NETWORK_FEE, description: 'Network fee of the deposit.' }, WITHDRAW_FEE],
+    estimatedDuration: 34,
+    expiry: 1_797_426_000, // DUMMY_QUOTE_DEADLINE, in unix seconds
+    minAmountIn: 5_000_000n,
+    swapType: 'EXACT_INPUT',
+    confidential: false,
+    confidentiality: 'public',
+    networkFeeMode: 'native',
+    appFeesEchoed: [],
+    correlationId: 'f3e6595b-af7d-47a5-978c-1d64a2064fa2',
+    depositAddress: DEPOSIT_ADDRESS,
+    depositMemo: undefined,
+    depositSubmitted: true,
+    depositSubmitError: undefined,
+    initialFromTokenAmount: undefined,
+    requoted: false,
+    quoteResponse: DUMMY_QUOTE_RESPONSE,
+    quoteSignature: DUMMY_QUOTE_RESPONSE.signature,
+    transactions: [{ type: 'source', chain: 'eth', hash: DUMMY_TX_HASH }],
+    ...overrides
+  }
+}
+
+/**
+ * Stubs the global fetch: the example backend route answers with quoteHandler(); every other url
+ * is the 1Click router of support.js. Live quotes get DEPOSIT_ADDRESS.
  */
 function mockNetwork (handlers = {}) {
-  const api = createFakeApi(handlers)
-  const backendCalls = []
+  routeFetch(fetchMock, {
+    quote: (request) => quoteResponse(request, { depositAddress: request.dry ? undefined : DEPOSIT_ADDRESS }),
+    ...handlers
+  })
+  const oneClick = fetchMock.getMockImplementation()
 
-  const router = jest.fn(async (url, init = {}) => {
-    if (String(url) === BACKEND_URL) {
-      backendCalls.push(JSON.parse(init.body))
+  fetchMock.mockImplementation(async (url, init) => {
+    if (url === BACKEND_URL) {
       const { status, body } = await quoteHandler(JSON.parse(init.body))
       return jsonResponse(body, status)
     }
-    return api(url, init)
+    return oneClick(url, init)
   })
-
-  jest.spyOn(globalThis, 'fetch').mockImplementation(router)
-  return { api, backendCalls }
 }
 
-let log
+/** A status response for the swap of EXACT_IN. */
+function swapStatus (status, swapDetails = {}, quote = {}) {
+  return statusResponse(status, {
+    swapDetails,
+    quote,
+    quoteRequest: { originAsset: ETH_USDT_ASSET, destinationAsset: ARB_USDT0_ASSET }
+  })
+}
 
 beforeEach(() => {
-  log = jest.spyOn(console, 'log').mockImplementation(() => {})
+  DEPOSIT_ADDRESS = nextDepositAddress()
+  fetchMock.mockReset()
+  logMock.mockReset()
+  useFixedClock()
   delete process.env.APP_NAME
   delete process.env.NEAR_INTENTS_API_KEY
   createdWallets.length = 0
 })
 
 afterEach(() => {
-  jest.restoreAllMocks()
-  delete process.env.APP_NAME
-  delete process.env.NEAR_INTENTS_API_KEY
+  jest.useRealTimers()
 })
 
 describe('README examples (R3)', () => {
-  test('quick start: register with WDK and run a keyed swap to completion', async () => {
-    const { api } = mockNetwork({ status: () => statusResponse('SUCCESS') })
-    process.env.NEAR_INTENTS_API_KEY = SECRET_KEY
+  describe('quick start', () => {
+    test('should register with WDK and run a keyed swap to completion', async () => {
+      const DUMMY_PAYOUT_HASH = '0x9f4a1d3c7e6b5a4f3d2c1b0a9e8d7c6b5a4f3e2d6d2f0a3c9e1b4f7a8d5c2e0b'
+      mockNetwork({
+        status: () => swapStatus('SUCCESS', {
+          originChainTxHashes: [{ hash: DUMMY_TX_HASH, explorerUrl: '' }],
+          destinationChainTxHashes: [{ hash: DUMMY_PAYOUT_HASH, explorerUrl: '' }]
+        })
+      })
+      process.env.NEAR_INTENTS_API_KEY = DUMMY_API_KEY
 
-    const nearIntents = await createNearIntents(SEED)
-    const status = await firstSwap(nearIntents)
+      const nearIntents = await createNearIntents(SEED)
+      const status = await firstSwap(nearIntents)
 
-    expect(createdWallets[0].config).toEqual({ provider: 'https://ethereum-rpc.publicnode.com' })
-    expect(status.status).toBe('completed')
-    expect(status.transactions).toEqual(expect.arrayContaining([expect.objectContaining({ hash: '0xpayout', type: 'destination' })]))
+      expect(status).toEqual({
+        status: 'completed',
+        rawStatus: 'SUCCESS',
+        updatedAt: '2026-12-07T20:47:06.086Z',
+        correlationId: '1d9dba26-c8fc-4a24-97ba-35c336a24a58',
+        swapType: 'EXACT_INPUT',
+        minAmountIn: 5_000_000n,
+        depositedAmount: undefined,
+        refundedAmount: 0n,
+        refundReason: undefined,
+        transactions: [
+          { type: 'source', chain: 'eth', hash: DUMMY_TX_HASH },
+          { type: 'destination', chain: 'arb', hash: DUMMY_PAYOUT_HASH }
+        ]
+      })
+      expect(createdWallets).toHaveLength(1)
+      expect(createdWallets[0].config).toEqual({ provider: 'https://ethereum-rpc.publicnode.com' })
+      expect(createdWallets[0].account.transfer).toHaveBeenCalledTimes(1)
+      expect(createdWallets[0].account.transfer).toHaveBeenCalledWith({ token: ETH_USDT, recipient: DEPOSIT_ADDRESS, amount: 5_000_000n })
+      expect(fetchMock.mock.calls).toEqual([
+        [TOKENS_URL, fetchInit('GET', { apiKey: DUMMY_API_KEY })],
+        [QUOTE_URL, fetchInit('POST', { body: quoteBody(), apiKey: DUMMY_API_KEY })],
+        [TOKENS_URL, fetchInit('GET', { apiKey: DUMMY_API_KEY })],
+        [QUOTE_URL, fetchInit('POST', { body: quoteBody({ dry: false }), apiKey: DUMMY_API_KEY })],
+        [SUBMIT_URL, fetchInit('POST', { body: { txHash: DUMMY_TX_HASH, depositAddress: DEPOSIT_ADDRESS }, apiKey: DUMMY_API_KEY })],
+        [statusUrl(), fetchInit('GET', { apiKey: DUMMY_API_KEY })],
+        [TOKENS_URL, fetchInit('GET', { apiKey: DUMMY_API_KEY })]
+      ])
+      expect(logMock.mock.calls).toEqual([
+        ['Minimum received:', 4_944_241n, 'Fees:', [NETWORK_FEE, WITHDRAW_FEE]],
+        ['Deposit tx:', DUMMY_TX_HASH, 'Swap id:', DEPOSIT_ADDRESS],
+        ['Status:', 'completed']
+      ])
+    })
 
-    const account = createdWallets[0].account
-    expect(account.transfer).toHaveBeenCalledWith({ token: ETH_USDT, recipient: DEPOSIT_ADDRESS, amount: 5_000_000n })
+    test('should set the referral from APP_NAME', async () => {
+      mockNetwork()
+      process.env.APP_NAME = 'My Wallet'
 
-    const [dry, live] = api.callsTo('quote')
-    expect(dry.body).toMatchObject({ dry: true, referral: 'tether-wdk', confidentiality: 'basic' })
-    expect(live.body).toMatchObject({ dry: false, amount: '5000000' })
-    expect(api.calls.every(call => call.headers['X-API-Key'] === SECRET_KEY)).toBe(true)
-    expect(api.callsTo('submit')[0].body).toEqual({ txHash: '0xdeposit-hash', depositAddress: DEPOSIT_ADDRESS })
-    expect(log).toHaveBeenCalledWith('Status:', 'completed')
-  })
+      const nearIntents = await createNearIntents(SEED)
+      const quote = await nearIntents.quoteSwidge(EXACT_IN)
 
-  test('quick start: APP_NAME sets the referral', async () => {
-    const { api } = mockNetwork()
-    process.env.APP_NAME = 'My Wallet'
+      expect(quote).toEqual(dryQuote())
+      expect(fetchMock.mock.calls).toEqual([
+        [TOKENS_URL, fetchInit('GET')],
+        [QUOTE_URL, fetchInit('POST', { body: quoteBody({ referral: 'my-wallet-tether-wdk', confidentiality: 'public' }) })]
+      ])
+    })
 
-    const nearIntents = await createNearIntents(SEED)
-    await nearIntents.quoteSwidge(EXACT_IN)
+    test('should fall back to keyless public quotes without NEAR_INTENTS_API_KEY', async () => {
+      mockNetwork()
 
-    expect(api.callsTo('quote')[0].body.referral).toBe('my-wallet-tether-wdk')
-  })
+      const nearIntents = await createNearIntents(SEED)
+      const quote = await nearIntents.quoteSwidge(EXACT_IN)
 
-  test('quick start without NEAR_INTENTS_API_KEY falls back to keyless (public, no key header)', async () => {
-    const { api } = mockNetwork()
-
-    const nearIntents = await createNearIntents(SEED)
-    const quote = await nearIntents.quoteSwidge(EXACT_IN)
-
-    expect(quote.confidentiality).toBe('public')
-    expect(api.calls.every(call => call.headers['X-API-Key'] === undefined)).toBe(true)
+      expect(quote).toEqual(dryQuote())
+      expect(fetchMock.mock.calls).toEqual([
+        [TOKENS_URL, fetchInit('GET')],
+        [QUOTE_URL, fetchInit('POST', { body: quoteBody({ confidentiality: 'public' }) })]
+      ])
+    })
   })
 
   describe('auth modes', () => {
-    test('keyless: no key header, public', async () => {
-      const { api } = mockNetwork()
-      const quote = await keyless(createAccount()).quoteSwidge(EXACT_IN)
+    test('keyless: should quote publicly without a key header', async () => {
+      mockNetwork()
+      const account = new WalletAccountEvm()
 
-      expect(quote.confidentiality).toBe('public')
-      expect(api.calls.every(call => call.headers['X-API-Key'] === undefined)).toBe(true)
+      const quote = await keyless(account).quoteSwidge(EXACT_IN)
+
+      expect(quote).toEqual(dryQuote())
+      expect(fetchMock.mock.calls).toEqual([
+        [TOKENS_URL, fetchInit('GET')],
+        [QUOTE_URL, fetchInit('POST', { body: quoteBody({ confidentiality: 'public' }) })]
+      ])
+      expect(account.quoteTransfer).toHaveBeenCalledTimes(1)
+      expect(account.quoteTransfer).toHaveBeenCalledWith({ token: ETH_USDT, recipient: EVM_ADDRESS, amount: 5_000_000n })
     })
 
-    test('local key: X-API-Key on every request, confidential by default', async () => {
-      const { api } = mockNetwork()
-      process.env.NEAR_INTENTS_API_KEY = SECRET_KEY
+    test('local key: should send X-API-Key on every request and quote confidentially', async () => {
+      mockNetwork()
+      process.env.NEAR_INTENTS_API_KEY = DUMMY_API_KEY
+      const protocol = localKey(new WalletAccountEvm())
 
-      const protocol = localKey(createAccount())
       const quote = await protocol.quoteSwidge(EXACT_IN)
 
-      expect(quote.confidentiality).toBe('basic')
-      expect(api.calls.every(call => call.headers['X-API-Key'] === SECRET_KEY)).toBe(true)
-      expect(JSON.stringify(protocol)).not.toContain(SECRET_KEY)
+      expect(quote).toEqual(dryQuote({ confidential: true, confidentiality: 'basic' }))
+      expect(fetchMock.mock.calls).toEqual([
+        [TOKENS_URL, fetchInit('GET', { apiKey: DUMMY_API_KEY })],
+        [QUOTE_URL, fetchInit('POST', { body: quoteBody(), apiKey: DUMMY_API_KEY })]
+      ])
+      expect(JSON.stringify(protocol).includes(DUMMY_API_KEY)).toBe(false)
     })
 
-    test('proxy: every request goes to the proxy, no key in the app', async () => {
-      const { api } = mockNetwork()
-      const quote = await proxy(createAccount()).quoteSwidge(EXACT_IN)
+    test('proxy: should send every request to the proxy without a key', async () => {
+      mockNetwork()
 
-      expect(quote.confidentiality).toBe('basic')
-      expect(api.calls.every(call => call.origin === 'https://near-intents-proxy.example.com')).toBe(true)
-      expect(api.calls.every(call => call.headers['X-API-Key'] === undefined)).toBe(true)
+      const quote = await proxy(new WalletAccountEvm()).quoteSwidge(EXACT_IN)
+
+      expect(quote).toEqual(dryQuote({ confidential: true, confidentiality: 'basic' }))
+      expect(fetchMock.mock.calls).toEqual([
+        [`${PROXY_URL}/v0/tokens`, fetchInit('GET')],
+        [`${PROXY_URL}/v0/quote`, fetchInit('POST', { body: quoteBody() })]
+      ])
     })
 
-    test('backend quotes: the backend adds the key; the device verifies and deposits', async () => {
-      const { api, backendCalls } = mockNetwork()
-      process.env.NEAR_INTENTS_API_KEY = SECRET_KEY
+    test('backend quotes: should get the quote from the backend, which adds the key, then deposit', async () => {
+      mockNetwork()
+      process.env.NEAR_INTENTS_API_KEY = DUMMY_API_KEY
+      const account = new WalletAccountEvm()
 
-      const result = await backendQuotes(createAccount()).swidge(EXACT_IN)
+      const result = await backendQuotes(account).swidge(EXACT_IN)
 
-      expect(result.confidentiality).toBe('basic')
-      expect(backendCalls).toHaveLength(1)
-      expect(backendCalls[0]).toMatchObject({ referral: 'tether-wdk', dry: false })
-      const quoteCall = api.callsTo('quote')[0]
-      expect(quoteCall.origin).toBe('https://1click.chaindefuser.com')
-      expect(quoteCall.headers['X-API-Key']).toBe(SECRET_KEY)
-      expect(api.callsTo('submit')[0].headers['X-API-Key']).toBeUndefined()
+      expect(result).toEqual(liveResult(quoteBody({ dry: false }), { confidential: true, confidentiality: 'basic' }))
+      expect(fetchMock.mock.calls).toEqual([
+        [TOKENS_URL, fetchInit('GET')],
+        [BACKEND_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(quoteBody({ dry: false })) }],
+        [QUOTE_URL, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-API-Key': DUMMY_API_KEY }, body: JSON.stringify(quoteBody({ dry: false })) }],
+        [SUBMIT_URL, fetchInit('POST', { body: { txHash: DUMMY_TX_HASH, depositAddress: DEPOSIT_ADDRESS } })]
+      ])
+      expect(account.transfer).toHaveBeenCalledTimes(1)
+      expect(account.transfer).toHaveBeenCalledWith({ token: ETH_USDT, recipient: DEPOSIT_ADDRESS, amount: 5_000_000n })
     })
 
-    test('backend quotes: a 401 from the backend becomes ConfidentialSwapError', async () => {
-      mockNetwork({ quote: () => httpError(401, CONFIDENTIAL_401) })
-      await expect(backendQuotes(createAccount()).quoteSwidge(EXACT_IN)).rejects.toBeInstanceOf(ConfidentialSwapError)
+    test('backend quotes: should turn a 401 of the backend into a ConfidentialSwapError', async () => {
+      mockNetwork({ quote: () => jsonResponse(CONFIDENTIAL_401, 401) })
+      process.env.NEAR_INTENTS_API_KEY = DUMMY_API_KEY
+
+      const promise = backendQuotes(new WalletAccountEvm()).quoteSwidge(EXACT_IN)
+
+      await expect(promise).rejects.toBeInstanceOf(ConfidentialSwapError)
+      await expect(promise).rejects.toMatchObject({
+        reason: 'CONFIDENTIAL_AUTHENTICATION_REQUIRED',
+        message: "1Click requires partner authentication for confidential swaps (User authentication is required for confidential intent quotes). Configure a partner API key ('apiKey'), or a proxy ('baseUrl') or 'quoteProvider' that adds one; or set 'confidential: false' to swap publicly. Nothing was sent."
+      })
+      expect(fetchMock.mock.calls).toEqual([
+        [TOKENS_URL, fetchInit('GET')],
+        [BACKEND_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(quoteBody()) }],
+        [QUOTE_URL, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-API-Key': DUMMY_API_KEY }, body: JSON.stringify(quoteBody()) }]
+      ])
     })
   })
 
   describe('confidentiality', () => {
-    test('labels a confidential quote', async () => {
+    test('should label a confidential quote', async () => {
       mockNetwork()
-      process.env.NEAR_INTENTS_API_KEY = SECRET_KEY
+      process.env.NEAR_INTENTS_API_KEY = DUMMY_API_KEY
 
-      const quote = await quoteWithPrivacyLabel(localKey(createAccount()), EXACT_IN)
-      expect(quote.confidential).toBe(true)
-      expect(log).toHaveBeenCalledWith('Confidential swap')
+      const quote = await quoteWithPrivacyLabel(localKey(new WalletAccountEvm()), EXACT_IN)
+
+      expect(quote).toEqual(dryQuote({ confidential: true, confidentiality: 'basic' }))
+      expect(logMock.mock.calls).toEqual([['Confidential swap']])
+      expect(fetchMock.mock.calls).toEqual([
+        [TOKENS_URL, fetchInit('GET', { apiKey: DUMMY_API_KEY })],
+        [QUOTE_URL, fetchInit('POST', { body: quoteBody(), apiKey: DUMMY_API_KEY })]
+      ])
     })
 
-    test('a refused confidential quote is reported and rethrown; nothing is retried publicly', async () => {
-      const { api } = mockNetwork({ quote: () => httpError(401, CONFIDENTIAL_401) })
+    test('should report and rethrow a refused confidential quote without retrying publicly', async () => {
+      const MESSAGE = "1Click requires partner authentication for confidential swaps (User authentication is required for confidential intent quotes). Configure a partner API key ('apiKey'), or a proxy ('baseUrl') or 'quoteProvider' that adds one; or set 'confidential: false' to swap publicly. Nothing was sent."
+      mockNetwork({ quote: () => jsonResponse(CONFIDENTIAL_401, 401) })
 
-      await expect(quoteWithPrivacyLabel(proxy(createAccount()), EXACT_IN)).rejects.toBeInstanceOf(ConfidentialSwapError)
-      expect(log).toHaveBeenCalledWith('Confidential swaps are not available:', expect.stringContaining('confidential: false'))
-      expect(api.callsTo('quote')).toHaveLength(1)
+      const promise = quoteWithPrivacyLabel(proxy(new WalletAccountEvm()), EXACT_IN)
+
+      await expect(promise).rejects.toBeInstanceOf(ConfidentialSwapError)
+      await expect(promise).rejects.toMatchObject({ reason: 'CONFIDENTIAL_AUTHENTICATION_REQUIRED', message: MESSAGE })
+      expect(logMock.mock.calls).toEqual([['Confidential swaps are not available:', MESSAGE]])
+      expect(fetchMock.mock.calls).toEqual([
+        [`${PROXY_URL}/v0/tokens`, fetchInit('GET')],
+        [`${PROXY_URL}/v0/quote`, fetchInit('POST', { body: quoteBody() })]
+      ])
     })
 
-    test('quotePublicly turns confidentiality off for one call', async () => {
-      const { api } = mockNetwork()
-      const quote = await quotePublicly(proxy(createAccount()), EXACT_IN)
+    test('should quote publicly for one call', async () => {
+      mockNetwork()
 
-      expect(quote.confidential).toBe(false)
-      expect(api.callsTo('quote')[0].body.confidentiality).toBe('public')
+      const quote = await quotePublicly(proxy(new WalletAccountEvm()), EXACT_IN)
+
+      expect(quote).toEqual(dryQuote())
+      expect(fetchMock.mock.calls).toEqual([
+        [`${PROXY_URL}/v0/tokens`, fetchInit('GET')],
+        [`${PROXY_URL}/v0/quote`, fetchInit('POST', { body: quoteBody({ confidentiality: 'public' }) })]
+      ])
     })
   })
 
-  test('attribution and app fees', async () => {
-    const { api } = mockNetwork()
-    process.env.NEAR_INTENTS_API_KEY = SECRET_KEY
+  test('attribution and app fees: should send the referral and the app fee', async () => {
+    mockNetwork()
+    process.env.NEAR_INTENTS_API_KEY = DUMMY_API_KEY
     process.env.APP_NAME = 'acme'
 
-    const quote = await withAppFee(createAccount()).quoteSwidge(EXACT_IN)
+    const quote = await withAppFee(new WalletAccountEvm()).quoteSwidge(EXACT_IN)
 
-    expect(api.callsTo('quote')[0].body).toMatchObject({ referral: 'acme-tether-wdk', appFees: [{ recipient: 'your-fee-account.near', fee: 30 }] })
-    expect(quote.fees).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'affiliate', amount: 15_000n })]))
+    expect(quote).toEqual(dryQuote({
+      confidential: true,
+      confidentiality: 'basic',
+      fees: [
+        NETWORK_FEE,
+        WITHDRAW_FEE,
+        { type: 'affiliate', amount: 15_000n, token: ETH_USDT_ASSET, chain: 'eth', included: true, description: 'App fee of 30 bps for your-fee-account.near.' }
+      ],
+      appFeesEchoed: [{ recipient: 'your-fee-account.near', fee: 30 }]
+    }))
+    expect(fetchMock.mock.calls).toEqual([
+      [TOKENS_URL, fetchInit('GET', { apiKey: DUMMY_API_KEY })],
+      [QUOTE_URL, fetchInit('POST', {
+        body: quoteBody({ referral: 'acme-tether-wdk', appFees: [{ recipient: 'your-fee-account.near', fee: 30 }] }),
+        apiKey: DUMMY_API_KEY
+      })]
+    ])
   })
 
-  test('max send: the whole ETH balance minus 1.5x the gas estimate', async () => {
+  test('max send: should swap the whole ETH balance minus 1.5 times the gas estimate', async () => {
+    const BALANCE = 10n ** 18n
+    const FEE = 10n ** 12n
+    const AMOUNT = BALANCE - 15n * 10n ** 11n
     mockNetwork()
-    const account = createAccount({ balance: 10n ** 18n, fee: 10n ** 12n })
+    const account = new WalletAccountEvm({ balance: BALANCE, fee: FEE })
 
     const result = await swapAllEth(keyless(account))
 
-    expect(result.fromTokenAmount).toBe(10n ** 18n - 15n * 10n ** 11n)
-    expect(account.sendTransaction).toHaveBeenCalledWith({ to: DEPOSIT_ADDRESS, value: result.fromTokenAmount })
-    expect(result.requoted).toBe(false)
+    expect(result).toEqual(liveResult(quoteBody({ dry: false, originAsset: 'nep141:eth.omft.near', amount: AMOUNT.toString(), confidentiality: 'public' }), {
+      fromTokenAmount: AMOUNT,
+      minAmountIn: AMOUNT,
+      fees: [{ ...NETWORK_FEE, amount: FEE, description: 'Network fee of the deposit.' }, WITHDRAW_FEE]
+    }))
+    expect(account.sendTransaction).toHaveBeenCalledTimes(1)
+    expect(account.sendTransaction).toHaveBeenCalledWith({ to: DEPOSIT_ADDRESS, value: AMOUNT })
+    expect(logMock.mock.calls).toEqual([['Spendable ETH after the gas reserve:', AMOUNT]])
+    expect(fetchMock.mock.calls).toEqual([
+      [TOKENS_URL, fetchInit('GET')],
+      [TOKENS_URL, fetchInit('GET')],
+      [TOKENS_URL, fetchInit('GET')],
+      [QUOTE_URL, fetchInit('POST', { body: quoteBody({ dry: false, originAsset: 'nep141:eth.omft.near', amount: AMOUNT.toString(), confidentiality: 'public' }) })],
+      [SUBMIT_URL, fetchInit('POST', { body: { txHash: DUMMY_TX_HASH, depositAddress: DEPOSIT_ADDRESS } })]
+    ])
   })
 
-  test('FLEX_INPUT: minAmountIn is shown, amountIn is sent', async () => {
-    const { api } = mockNetwork({
-      quote: (request) => echoQuote(request.dry ? 'quote-dry-base-usdc-arb-usdc.json' : 'quote-live-base-usdc-arb-usdc.json', request, {
-        quote: { minAmountIn: '99000000' }
-      })
+  test('FLEX_INPUT: should show minAmountIn and send amountIn', async () => {
+    const FLEX_BODY = quoteBody({ dry: false, swapType: 'FLEX_INPUT', amount: '100000000', confidentiality: 'public' })
+    mockNetwork({
+      quote: (request) => quoteResponse(request, { depositAddress: request.dry ? undefined : DEPOSIT_ADDRESS, quote: { minAmountIn: '99000000' } })
     })
-    const account = createAccount({ tokenBalance: 10n ** 9n })
+    const account = new WalletAccountEvm({ tokenBalance: 10n ** 9n })
 
     const result = await flexSwap(keyless(account))
 
-    expect(api.callsTo('quote')[0].body.swapType).toBe('FLEX_INPUT')
-    expect(log).toHaveBeenCalledWith('Any total deposit from', 99_000_000n, 'is swapped')
-    expect(result.minAmountIn).toBe(99_000_000n)
+    expect(result).toEqual(liveResult(FLEX_BODY, { fromTokenAmount: 100_000_000n, minAmountIn: 99_000_000n, swapType: 'FLEX_INPUT' }, { minAmountIn: '99000000' }))
+    expect(logMock.mock.calls).toEqual([['Any total deposit from', 99_000_000n, 'is swapped']])
+    expect(account.transfer).toHaveBeenCalledTimes(1)
     expect(account.transfer).toHaveBeenCalledWith({ token: ETH_USDT, recipient: DEPOSIT_ADDRESS, amount: 100_000_000n })
+    expect(fetchMock.mock.calls).toEqual([
+      [TOKENS_URL, fetchInit('GET')],
+      [QUOTE_URL, fetchInit('POST', { body: { ...FLEX_BODY, dry: true } })],
+      [TOKENS_URL, fetchInit('GET')],
+      [QUOTE_URL, fetchInit('POST', { body: FLEX_BODY })],
+      [SUBMIT_URL, fetchInit('POST', { body: { txHash: DUMMY_TX_HASH, depositAddress: DEPOSIT_ADDRESS } })]
+    ])
   })
 
-  test('pay in USDT: exact-out to the merchant', async () => {
-    const { api } = mockNetwork()
-    const account = createAccount()
+  test('pay in USDT: should pay the merchant an exact output', async () => {
+    const MERCHANT = '0x1111111111111111111111111111111111111111'
+    const EXACT_OUT_BODY = quoteBody({ dry: false, swapType: 'EXACT_OUTPUT', amount: '4000000', recipient: MERCHANT, confidentiality: 'public' })
+    mockNetwork()
+    const account = new WalletAccountEvm()
 
     const result = await payInUsdt(keyless(account), { merchant: MERCHANT, price: 4_000_000n })
 
-    expect(api.callsTo('quote')[1].body).toMatchObject({ swapType: 'EXACT_OUTPUT', amount: '4000000', recipient: MERCHANT, refundTo: EVM_ADDRESS })
-    expect(result.toTokenAmount).toBeGreaterThanOrEqual(4_000_000n)
-    expect(account.transfer).toHaveBeenCalledWith({ token: ETH_USDT, recipient: DEPOSIT_ADDRESS, amount: result.fromTokenAmount })
-    expect(api.callsTo('quote')[1].body.destinationAsset).toBe(`nep141:arb-${ARB_USDT0}.omft.near`)
+    // The stubbed quote asks for the recorded 5 USDT input and quotes the recorded output.
+    expect(result).toEqual(liveResult(EXACT_OUT_BODY, { swapType: 'EXACT_OUTPUT' }))
+    expect(account.transfer).toHaveBeenCalledTimes(1)
+    expect(account.transfer).toHaveBeenCalledWith({ token: ETH_USDT, recipient: DEPOSIT_ADDRESS, amount: 5_000_000n })
+    expect(logMock.mock.calls).toEqual([['The user pays', 5_000_000n, 'USDT (base units)']])
+    expect(fetchMock.mock.calls).toEqual([
+      [TOKENS_URL, fetchInit('GET')],
+      [QUOTE_URL, fetchInit('POST', { body: { ...EXACT_OUT_BODY, dry: true } })],
+      [TOKENS_URL, fetchInit('GET')],
+      [QUOTE_URL, fetchInit('POST', { body: EXACT_OUT_BODY })],
+      [SUBMIT_URL, fetchInit('POST', { body: { txHash: DUMMY_TX_HASH, depositAddress: DEPOSIT_ADDRESS } })]
+    ])
   })
 
   describe('status', () => {
-    test('reports the shortfall of an incomplete deposit', async () => {
-      const deadline = new Date(Date.now() + 10 * 60 * 1000).toISOString()
-      mockNetwork({
-        status: () => statusResponse('INCOMPLETE_DEPOSIT', {
-          swapDetails: { depositedAmount: '3000000' },
-          quoteResponse: { quoteRequest: { swapType: 'EXACT_INPUT' }, quote: { amountIn: '5000000', minAmountIn: '5000000', deadline } }
-        })
+    test('should report the shortfall of an incomplete deposit', async () => {
+      mockNetwork({ status: () => swapStatus('INCOMPLETE_DEPOSIT', { depositedAmount: '3000000' }, { amountIn: '5000000', minAmountIn: '5000000' }) })
+
+      const status = await track(keyless(new WalletAccountEvm()), DEPOSIT_ADDRESS)
+
+      expect(status).toEqual({
+        status: 'action-required',
+        rawStatus: 'INCOMPLETE_DEPOSIT',
+        updatedAt: '2026-12-07T20:47:06.086Z',
+        correlationId: '1d9dba26-c8fc-4a24-97ba-35c336a24a58',
+        swapType: 'EXACT_INPUT',
+        minAmountIn: 5_000_000n,
+        depositedAmount: 3_000_000n,
+        refundedAmount: 0n,
+        refundReason: undefined,
+        transactions: [],
+        actionRequired: {
+          reason: 'INCOMPLETE_DEPOSIT',
+          requiredAmount: 5_000_000n,
+          depositedAmount: 3_000_000n,
+          shortfall: 2_000_000n,
+          deadline: 1_797_426_000, // DUMMY_QUOTE_DEADLINE, in unix seconds
+          depositAddress: DEPOSIT_ADDRESS,
+          depositMemo: undefined
+        }
       })
-
-      const status = await track(keyless(createAccount()), DEPOSIT_ADDRESS)
-
-      expect(status.status).toBe('action-required')
-      expect(status.actionRequired.shortfall).toBe(2_000_000n)
-      expect(log).toHaveBeenCalledWith(`Send 2000000 more to ${DEPOSIT_ADDRESS} before ${new Date(Math.floor(Date.parse(deadline) / 1000) * 1000).toISOString()}, or the deposit is refunded.`)
+      expect(logMock.mock.calls).toEqual([
+        ['Status:', 'action-required'],
+        [`Send 2000000 more to ${DEPOSIT_ADDRESS} before 2026-12-16T13:00:00.000Z, or the deposit is refunded.`]
+      ])
+      expect(fetchMock.mock.calls).toEqual([
+        [statusUrl(), fetchInit('GET')],
+        [TOKENS_URL, fetchInit('GET')]
+      ])
     })
 
-    test('returns a final status', async () => {
-      mockNetwork({ status: () => statusResponse('REFUNDED', { swapDetails: { refundedAmount: '5000000' } }) })
-      const status = await track(keyless(createAccount()), DEPOSIT_ADDRESS)
-      expect(status.status).toBe('refunded')
-      expect(log).toHaveBeenCalledWith('Status:', 'refunded')
+    test('should return a final status', async () => {
+      mockNetwork({ status: () => swapStatus('REFUNDED', { refundedAmount: '5000000' }) })
+
+      const status = await track(keyless(new WalletAccountEvm()), DEPOSIT_ADDRESS)
+
+      expect(status).toEqual({
+        status: 'refunded',
+        rawStatus: 'REFUNDED',
+        updatedAt: '2026-12-07T20:47:06.086Z',
+        correlationId: '1d9dba26-c8fc-4a24-97ba-35c336a24a58',
+        swapType: 'EXACT_INPUT',
+        minAmountIn: 5_000_000n,
+        depositedAmount: undefined,
+        refundedAmount: 5_000_000n,
+        refundReason: undefined,
+        transactions: []
+      })
+      expect(logMock.mock.calls).toEqual([['Status:', 'refunded']])
+      expect(fetchMock.mock.calls).toEqual([
+        [statusUrl(), fetchInit('GET')],
+        [TOKENS_URL, fetchInit('GET')]
+      ])
     })
   })
 
-  test('errors: one message per error type; other errors are rethrown', () => {
-    expect(explain(new QuoteExpiredError('x', { reason: 'QUOTE_EXPIRED' }))).toMatch(/expired/)
-    expect(explain(new QuoteVerificationError('x', { reason: 'QUOTE_MISMATCH' }))).toMatch(/safety checks/)
-    expect(explain(new ConfidentialSwapError('x', { reason: 'CONFIDENTIAL_AUTHENTICATION_REQUIRED' }))).toMatch(/partner key/)
-    expect(explain(new MaximumFeeExceededError('x', {}))).toMatch(/limit/)
-    expect(explain(new SwidgeError('x', { reason: SwidgeErrorReason.INSUFFICIENT_TOKEN_BALANCE }))).toMatch(/Not enough tokens/)
-    expect(explain(new SwidgeError('x', { reason: SwidgeErrorReason.INSUFFICIENT_BALANCE }))).toMatch(/network fee/)
-    expect(explain(new SwidgeError('x', { reason: SwidgeErrorReason.COULD_NOT_MET_THRESHOLD }))).toMatch(/minimum output/)
-    expect(explain(new ValueError('bad recipient'))).toMatch(/bad recipient/)
-    expect(explain(Object.assign(new ProviderError('x', { reason: 'NETWORK_ERROR' }), { correlationId: 'c-1' }))).toMatch(/c-1/)
+  describe('errors', () => {
+    test.each([
+      ['QuoteExpiredError', new QuoteExpiredError('dummy-expired', { reason: 'QUOTE_EXPIRED' }), 'The quote expired. Get a new quote.'],
+      ['QuoteVerificationError', new QuoteVerificationError('dummy-mismatch', { reason: 'QUOTE_MISMATCH' }), 'The quote failed the safety checks. Nothing was sent.'],
+      ['ConfidentialSwapError', new ConfidentialSwapError('dummy-confidential', { reason: 'CONFIDENTIAL_AUTHENTICATION_REQUIRED' }), 'Confidential swaps need a partner key. Nothing was sent.'],
+      ['MaximumFeeExceededError', new MaximumFeeExceededError('dummy-fee', {}), 'Fees are above your limit. Nothing was sent.'],
+      ['INSUFFICIENT_TOKEN_BALANCE', new SwidgeError('dummy-balance', { reason: SwidgeErrorReason.INSUFFICIENT_TOKEN_BALANCE }), 'Not enough tokens.'],
+      ['INSUFFICIENT_BALANCE', new SwidgeError('dummy-balance', { reason: SwidgeErrorReason.INSUFFICIENT_BALANCE }), 'Not enough funds for the amount and the network fee.'],
+      ['COULD_NOT_MET_THRESHOLD', new SwidgeError('dummy-threshold', { reason: SwidgeErrorReason.COULD_NOT_MET_THRESHOLD }), 'The quote is below your minimum output.'],
+      ['ValueError', new ValueError('dummy-bad-recipient'), 'Check the swap details: dummy-bad-recipient'],
+      ['ProviderError', Object.assign(new ProviderError('dummy-down', { reason: 'NETWORK_ERROR' }), { correlationId: 'dummy-correlation-id' }), 'NEAR Intents did not answer. Try again later (id: dummy-correlation-id).']
+    ])('should explain a %s', (_, error, message) => {
+      expect(explain(error)).toBe(message)
+    })
 
-    const policy = Object.assign(new Error('denied'), { name: 'PolicyViolationError' })
-    expect(() => explain(policy)).toThrow(policy)
+    test('should rethrow other errors', () => {
+      const ERROR = Object.assign(new Error('dummy-denied'), { name: 'PolicyViolationError' })
+
+      let thrown
+      try {
+        explain(ERROR)
+      } catch (error) {
+        thrown = error
+      }
+
+      expect(thrown).toBe(ERROR)
+    })
   })
 
-  test('gasless: reports the on-chain hash only for operation ids', async () => {
-    const { api } = mockNetwork()
-    const protocol = keyless(createAccount())
+  describe('gasless', () => {
+    test('should not report the hash of a transaction', async () => {
+      mockNetwork()
 
-    await reportOnChainHash(protocol, { id: DEPOSIT_ADDRESS, hashType: 'transaction', hash: '0x1' }, '0x1')
-    expect(api.callsTo('submit')).toHaveLength(0)
+      await reportOnChainHash(keyless(new WalletAccountEvm()), { id: DEPOSIT_ADDRESS, hashType: 'transaction', hash: DUMMY_TX_HASH }, DUMMY_TX_HASH)
 
-    await reportOnChainHash(protocol, { id: DEPOSIT_ADDRESS, hashType: 'user-operation', hash: '0xuserop' }, '0xonchain')
-    expect(api.callsTo('submit')[0].body).toEqual({ txHash: '0xonchain', depositAddress: DEPOSIT_ADDRESS })
+      expect(fetchMock).not.toHaveBeenCalled()
+    })
+
+    test('should report the on-chain hash of a user operation', async () => {
+      const DUMMY_USER_OPERATION_HASH = '0x1b4f7a8d5c2e0b9f4a1d3c7e6b5a4f3d2c1b0a9e8d7c6b5a4f3e2d6d2f0a3c9e'
+      mockNetwork()
+
+      await reportOnChainHash(keyless(new WalletAccountEvm()), { id: DEPOSIT_ADDRESS, hashType: 'user-operation', hash: DUMMY_USER_OPERATION_HASH }, DUMMY_TX_HASH)
+
+      expect(fetchMock.mock.calls).toEqual([
+        [SUBMIT_URL, fetchInit('POST', { body: { txHash: DUMMY_TX_HASH, depositAddress: DEPOSIT_ADDRESS } })]
+      ])
+    })
   })
 })
 
@@ -342,15 +623,11 @@ describe('README text (R3)', () => {
   const blocks = [...readme.matchAll(/<!-- example: examples\/([\w-]+\.js) -->\n```js\n([\s\S]*?)```/g)]
 
   test('every README code block is an exact copy of an example file', () => {
-    expect(blocks.length).toBeGreaterThan(0)
-    for (const [, file, code] of blocks) {
-      expect({ file, code: code.trim() }).toEqual({ file, code: body(file) })
-    }
+    expect(blocks.map(([, file, code]) => ({ file, code: code.trim() }))).toEqual(blocks.map(([, file]) => ({ file, code: body(file) })))
   })
 
   test('every JavaScript block in the README is a tested example', () => {
-    const jsBlocks = readme.match(/```(js|javascript)\n/g) ?? []
-    expect(jsBlocks.length).toBe(blocks.length)
+    expect((readme.match(/```(js|javascript)\n/g) ?? []).length).toBe(blocks.length)
   })
 
   test('every example file is in the README', () => {
@@ -359,6 +636,6 @@ describe('README text (R3)', () => {
   })
 
   test('plain style: no em dashes', () => {
-    expect(readme).not.toContain('—')
+    expect(readme.includes(String.fromCharCode(0x2014))).toBe(false)
   })
 })
