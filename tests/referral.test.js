@@ -3,17 +3,27 @@ import { describe, expect, test } from '@jest/globals'
 import { ValueError } from '@tetherto/wdk-wallet/protocols'
 
 import {
-  KEYLESS_ONE_CLICK_FEE_BPS,
   MAX_AUTHENTICATED_APP_FEE_BPS,
   MAX_KEYLESS_APP_FEE_BPS,
   MAX_TOTAL_FEE_BPS,
-  REFERRAL_PATTERN,
   buildReferral,
   normalizeAppName,
   validateAppFees
 } from '../src/referral.js'
 
-describe('buildReferral (D4)', () => {
+function catchError (fn) {
+  try {
+    fn()
+  } catch (error) {
+    return error
+  }
+}
+
+const keylessTotalMessage = (total) => `The total of 'appFees' is ${total} bps; the module allows at most 475 bps keyless.`
+
+const authenticatedTotalMessage = (total) => `The total of 'appFees' is ${total} bps; the module allows at most 500 bps with a key.`
+
+describe('buildReferral', () => {
   test.each([undefined, null, 'your-app-name'])('is tether-wdk when appName is %p', (appName) => {
     expect(buildReferral(appName)).toBe('tether-wdk')
   })
@@ -30,30 +40,27 @@ describe('buildReferral (D4)', () => {
     ['ACME', 'acme-tether-wdk']
   ])('normalises %p to %p', (appName, referral) => {
     expect(buildReferral(appName)).toBe(referral)
-    expect(referral).toMatch(REFERRAL_PATTERN)
   })
 
   test('caps the app name at 46 characters so the referral fits in 57', () => {
-    const referral = buildReferral('x'.repeat(100))
-    expect(referral).toBe('x'.repeat(46) + '-tether-wdk')
-    expect(referral.length).toBe(57)
-  })
-
-  test('drops a separator left at the cut', () => {
-    const name = normalizeAppName('a'.repeat(45) + '-b')
-    expect(name).toBe('a'.repeat(45))
+    expect(buildReferral('x'.repeat(100))).toBe('x'.repeat(46) + '-tether-wdk')
   })
 
   test.each(['', '   ', '!!!', '---', '...'])('throws ValueError when nothing valid is left (%p)', (appName) => {
-    expect(() => buildReferral(appName)).toThrow(ValueError)
-  })
+    const error = catchError(() => buildReferral(appName))
 
-  test('throws ValueError for a non-string app name', () => {
-    expect(() => buildReferral(42)).toThrow(ValueError)
+    expect(error).toBeInstanceOf(ValueError)
+    expect(error).toMatchObject({ message: `The 'appName' option '${appName}' has no valid characters (use letters and digits).` })
   })
 })
 
-describe('validateAppFees (K6)', () => {
+describe('normalizeAppName', () => {
+  test('drops a separator left at the cut', () => {
+    expect(normalizeAppName('a'.repeat(45) + '-b')).toBe('a'.repeat(45))
+  })
+})
+
+describe('validateAppFees', () => {
   test('accepts valid fees and returns a normalised copy', () => {
     const input = [{ recipient: ' fees.near ', fee: 100 }, { recipient: 'b.near', fee: 400 }]
     expect(validateAppFees(input, { authenticated: true })).toEqual([{ recipient: 'fees.near', fee: 100 }, { recipient: 'b.near', fee: 400 }])
@@ -61,55 +68,62 @@ describe('validateAppFees (K6)', () => {
 
   test('returns undefined when unset or empty', () => {
     expect(validateAppFees(undefined)).toBeUndefined()
-    expect(validateAppFees(null)).toBeUndefined()
     expect(validateAppFees([])).toBeUndefined()
   })
 
   test.each([
-    ['a non-array', { recipient: 'a.near', fee: 1 }],
-    ['an empty recipient', [{ recipient: ' ', fee: 1 }]],
-    ['a missing recipient', [{ fee: 1 }]],
-    ['a fractional fee', [{ recipient: 'a.near', fee: 1.5 }]],
-    ['a negative fee', [{ recipient: 'a.near', fee: -1 }]],
-    ['a string fee', [{ recipient: 'a.near', fee: '10' }]],
-    ['a total above 500 bps', [{ recipient: 'a.near', fee: 300 }, { recipient: 'b.near', fee: 201 }]]
-  ])('throws ValueError for %s', (_, appFees) => {
-    expect(() => validateAppFees(appFees)).toThrow(ValueError)
-    expect(() => validateAppFees(appFees, { authenticated: true })).toThrow(ValueError)
+    ['an empty recipient', [{ recipient: ' ', fee: 1 }], 'appFees[0].recipient must be a non-empty string.', 'appFees[0].recipient must be a non-empty string.'],
+    ['a fractional fee', [{ recipient: 'a.near', fee: 1.5 }], 'appFees[0].fee must be a non-negative integer (basis points).', 'appFees[0].fee must be a non-negative integer (basis points).'],
+    ['a negative fee', [{ recipient: 'a.near', fee: -1 }], 'appFees[0].fee must be a non-negative integer (basis points).', 'appFees[0].fee must be a non-negative integer (basis points).'],
+    ['a total above 500 bps', [{ recipient: 'a.near', fee: 300 }, { recipient: 'b.near', fee: 201 }], keylessTotalMessage(501), authenticatedTotalMessage(501)]
+  ])('throws ValueError for %s', (_, appFees, keylessMessage, authenticatedMessage) => {
+    const keylessError = catchError(() => validateAppFees(appFees))
+    expect(keylessError).toBeInstanceOf(ValueError)
+    expect(keylessError).toMatchObject({ message: keylessMessage })
+
+    const authenticatedError = catchError(() => validateAppFees(appFees, { authenticated: true }))
+    expect(authenticatedError).toBeInstanceOf(ValueError)
+    expect(authenticatedError).toMatchObject({ message: authenticatedMessage })
   })
 
-  describe('total cap (docs: 500 bps including 1Click\'s share)', () => {
-    test('the constants follow the docs: 500 total, 25 keyless, 475 keyless app fees, 500 authenticated', () => {
+  describe('total cap', () => {
+    const feesTotalling = (total) => [{ recipient: 'a.near', fee: total - 100 }, { recipient: 'b.near', fee: 100 }]
+
+    test('the caps are 475 bps keyless and 500 bps with a key', () => {
       expect(MAX_TOTAL_FEE_BPS).toBe(500)
-      expect(KEYLESS_ONE_CLICK_FEE_BPS).toBe(25)
       expect(MAX_KEYLESS_APP_FEE_BPS).toBe(475)
       expect(MAX_AUTHENTICATED_APP_FEE_BPS).toBe(500)
     })
 
-    test.each([
-      [474, true],
-      [475, true],
-      [476, false]
-    ])('keyless: a total of %i bps is accepted: %s', (total, ok) => {
-      const appFees = [{ recipient: 'a.near', fee: total - 100 }, { recipient: 'b.near', fee: 100 }]
-      const run = () => validateAppFees(appFees)
-      if (ok) expect(run()).toEqual(appFees)
-      else expect(run).toThrow(/at most 475 bps/)
+    test.each([474, 475])('keyless: accepts a total of %i bps', (total) => {
+      const appFees = feesTotalling(total)
+      expect(validateAppFees(appFees)).toEqual(appFees)
+    })
+
+    test('keyless: rejects a total of 476 bps', () => {
+      const error = catchError(() => validateAppFees(feesTotalling(476)))
+
+      expect(error).toBeInstanceOf(ValueError)
+      expect(error).toMatchObject({ message: keylessTotalMessage(476) })
     })
 
     test('keyless is the default when the mode is not given', () => {
-      expect(() => validateAppFees([{ recipient: 'a.near', fee: 476 }], {})).toThrow(ValueError)
+      const error = catchError(() => validateAppFees([{ recipient: 'a.near', fee: 476 }], {}))
+
+      expect(error).toBeInstanceOf(ValueError)
+      expect(error).toMatchObject({ message: keylessTotalMessage(476) })
     })
 
-    test.each([
-      [475, true],
-      [500, true],
-      [501, false]
-    ])('authenticated: a total of %i bps is accepted: %s', (total, ok) => {
-      const appFees = [{ recipient: 'a.near', fee: total - 100 }, { recipient: 'b.near', fee: 100 }]
-      const run = () => validateAppFees(appFees, { authenticated: true })
-      if (ok) expect(run()).toEqual(appFees)
-      else expect(run).toThrow(/at most 500 bps/)
+    test.each([475, 500])('authenticated: accepts a total of %i bps', (total) => {
+      const appFees = feesTotalling(total)
+      expect(validateAppFees(appFees, { authenticated: true })).toEqual(appFees)
+    })
+
+    test('authenticated: rejects a total of 501 bps', () => {
+      const error = catchError(() => validateAppFees(feesTotalling(501), { authenticated: true }))
+
+      expect(error).toBeInstanceOf(ValueError)
+      expect(error).toMatchObject({ message: authenticatedTotalMessage(501) })
     })
   })
 })

@@ -1,4 +1,4 @@
-import { describe, expect, test } from '@jest/globals'
+import { afterEach, describe, expect, jest, test } from '@jest/globals'
 
 import { ProviderError, SwidgeError } from '@tetherto/wdk-wallet/protocols'
 import { DisposalError, TransferError, TransferErrorReason, WdkError } from '@tetherto/wdk-wallet'
@@ -9,18 +9,163 @@ import { clearUsedDeposits } from '../src/deposit-registry.js'
 
 import {
   ARB_USDC,
+  ARB_USDC_ASSET,
   AUTH_PROXY,
+  BASE_ETH_ASSET,
   BASE_USDC,
+  BASE_USDC_ASSET,
   EVM_ADDRESS,
   TEST_SIGNING_PUBLIC_KEY,
   createAccount,
   createFakeApi
 } from './helpers.js'
 
-const DEPOSIT_ADDRESS = '0xA3A80568DA19B015BAdC94C4Bb2c67e821D7f6d7'
+/** The deposit address the fake API returns for live quotes. */
+const DUMMY_DEPOSIT_ADDRESS = '0xA3A80568DA19B015BAdC94C4Bb2c67e821D7f6d7'
+/** The deposit hash and fee the mock account returns. */
+const DUMMY_HASH = '0xdeposit-hash'
+const DUMMY_FEE = 2_000_000_000_000n
+/** The correlation ids of the recorded dry and live quote fixtures. */
+const DUMMY_DRY_CORRELATION_ID = 'f428c837-f6de-4712-ae8a-cec721c0f3a2'
+const DUMMY_LIVE_CORRELATION_ID = 'f3e6595b-af7d-47a5-978c-1d64a2064fa2'
+
 const EXACT_IN = { fromToken: BASE_USDC, toToken: ARB_USDC, toChain: 'arbitrum', fromTokenAmount: 5_000_000n }
 const EXACT_OUT = { fromToken: BASE_USDC, toToken: ARB_USDC, toChain: 'arbitrum', toTokenAmount: 4_000_000n }
 const NATIVE = { fromToken: 'native', toToken: ARB_USDC, toChain: 'arbitrum', fromTokenAmount: 10n ** 15n }
+
+/** Quote deadlines and expiries are derived from the clock: tests that assert them pin it. */
+const FIXED_NOW = new Date('2026-01-01T00:00:00.000Z')
+const DRY_EXPIRY = 1767227400
+const LIVE_EXPIRY = 1767229200
+
+function pinTime () {
+  jest.useFakeTimers({ now: FIXED_NOW, advanceTimers: true })
+}
+
+afterEach(() => {
+  jest.useRealTimers()
+})
+
+const PROTOCOL_FEE = {
+  type: 'protocol',
+  amount: 5300n,
+  token: ARB_USDC_ASSET,
+  chain: 'arb',
+  included: true,
+  description: '1Click withdrawal fee.'
+}
+
+const ESTIMATED_NETWORK_FEE = {
+  type: 'network',
+  amount: DUMMY_FEE,
+  token: BASE_ETH_ASSET,
+  chain: 'base',
+  included: false,
+  description: 'Estimated network fee of the deposit.'
+}
+
+/** The quote quoteSwidge returns for the dry fixture (exact-in 5 USDC by default). */
+function dryQuote (overrides = {}) {
+  return {
+    fromTokenAmount: 5_000_000n,
+    toTokenAmount: 4_994_183n,
+    toTokenAmountMin: 4_944_241n,
+    fees: [ESTIMATED_NETWORK_FEE, PROTOCOL_FEE],
+    estimatedDuration: 34,
+    expiry: DRY_EXPIRY,
+    minAmountIn: 5_000_000n,
+    swapType: 'EXACT_INPUT',
+    confidential: true,
+    confidentiality: 'basic',
+    networkFeeMode: 'native',
+    appFeesEchoed: [],
+    networkFeeEstimate: { available: true },
+    correlationId: DUMMY_DRY_CORRELATION_ID,
+    ...overrides
+  }
+}
+
+/** The 1Click quote request body for the swaps above (dry exact-in 5 USDC by default). */
+function quoteRequest (overrides = {}) {
+  return {
+    dry: true,
+    swapType: 'EXACT_INPUT',
+    slippageTolerance: 100,
+    originAsset: BASE_USDC_ASSET,
+    depositType: 'ORIGIN_CHAIN',
+    destinationAsset: ARB_USDC_ASSET,
+    amount: '5000000',
+    refundTo: EVM_ADDRESS,
+    refundType: 'ORIGIN_CHAIN',
+    recipient: EVM_ADDRESS,
+    recipientType: 'DESTINATION_CHAIN',
+    deadline: '2026-01-01T00:30:00.000Z',
+    referral: 'tether-wdk',
+    confidentiality: 'basic',
+    ...overrides
+  }
+}
+
+/** The result swidge returns for a 5 USDC deposit on the live fixture. */
+function swidgeResult ({ swapType, amount, signature }) {
+  return {
+    id: DUMMY_DEPOSIT_ADDRESS,
+    hash: DUMMY_HASH,
+    hashType: 'transaction',
+    fees: [
+      { type: 'network', amount: DUMMY_FEE, token: BASE_ETH_ASSET, chain: 'base', included: false, description: 'Network fee of the deposit.' },
+      PROTOCOL_FEE
+    ],
+    transactions: [{ hash: DUMMY_HASH, chain: 'base', type: 'source' }],
+    fromTokenAmount: 5_000_000n,
+    toTokenAmount: 4_994_183n,
+    toTokenAmountMin: 4_944_241n,
+    depositAddress: DUMMY_DEPOSIT_ADDRESS,
+    depositMemo: undefined,
+    swapType,
+    minAmountIn: 5_000_000n,
+    confidential: true,
+    confidentiality: 'basic',
+    networkFeeMode: 'native',
+    appFeesEchoed: [],
+    depositSubmitted: true,
+    depositSubmitError: undefined,
+    correlationId: DUMMY_LIVE_CORRELATION_ID,
+    quoteSignature: signature,
+    quoteResponse: {
+      quote: {
+        amountIn: '5000000',
+        amountInFormatted: '5.0',
+        amountInUsd: '4.999500000000',
+        minAmountIn: '5000000',
+        amountOut: '4994183',
+        amountOutFormatted: '4.994183',
+        amountOutUsd: '4.993683581700',
+        minAmountOut: '4944241',
+        timeEstimate: 34,
+        refundFee: '2400',
+        withdrawFee: '5300',
+        deadline: '2026-01-01T01:00:00.000Z',
+        timeWhenInactive: '2026-01-01T01:00:00.000Z',
+        depositAddress: DUMMY_DEPOSIT_ADDRESS
+      },
+      quoteRequest: {
+        ...quoteRequest({ dry: false, swapType, amount }),
+        depositMode: 'SIMPLE',
+        quoteWaitingTimeMs: 0,
+        insured: false,
+        appFees: []
+      },
+      signature,
+      timestamp: '2026-01-01T00:00:00.000Z',
+      correlationId: DUMMY_LIVE_CORRELATION_ID
+    },
+    expiry: LIVE_EXPIRY,
+    estimatedDuration: 34,
+    requoted: false,
+    initialFromTokenAmount: undefined
+  }
+}
 
 class PolicyViolationError extends Error {
   constructor (message) {
@@ -42,6 +187,8 @@ function missingRevertData () {
   })
 }
 
+const MISSING_REVERT_DATA_MESSAGE = 'missing revert data (action="estimateGas", data=null, reason=null, transaction={ "data": "0xa9059cbb", "to": "0xdAC17F958D2ee523a2206206994597C13D831ec7" }, invocation=null, revert=null, code=CALL_EXCEPTION, version=6.15.0)'
+
 /** The ethers v6 error of a native send the balance cannot pay. */
 function insufficientFunds () {
   return Object.assign(new Error('insufficient funds for intrinsic transaction cost (transaction="0x", info={ "error": { "code": -32000, "message": "insufficient funds for gas * price + value" } }, code=INSUFFICIENT_FUNDS, version=6.15.0)'), {
@@ -49,6 +196,8 @@ function insufficientFunds () {
     shortMessage: 'insufficient funds for intrinsic transaction cost'
   })
 }
+
+const INSUFFICIENT_FUNDS_MESSAGE = 'insufficient funds for intrinsic transaction cost (transaction="0x", info={ "error": { "code": -32000, "message": "insufficient funds for gas * price + value" } }, code=INSUFFICIENT_FUNDS, version=6.15.0)'
 
 /** wdk-wallet-tron's quoteTransfer error for an unfunded TRC-20 transfer. */
 function tronInsufficientToken () {
@@ -69,36 +218,33 @@ function nothingSent (account, fetch) {
   expect(fetch.callsTo('submit')).toHaveLength(0)
 }
 
-describe('quotes before funding (phase 11)', () => {
+describe('NearIntentsSwidgeProtocol: quotes before funding', () => {
   describe('quoteSwidge', () => {
-    test('is always dry: no live quote, no deposit address, no balance read', async () => {
+    test.each([
+      ['exact-in', EXACT_IN, dryQuote(), quoteRequest()],
+      ['exact-out', EXACT_OUT, dryQuote({ swapType: 'EXACT_OUTPUT' }), quoteRequest({ swapType: 'EXACT_OUTPUT', amount: '4000000' })],
+      ['native', NATIVE, dryQuote({ fromTokenAmount: 10n ** 15n, minAmountIn: 10n ** 15n }), quoteRequest({ originAsset: BASE_ETH_ASSET, amount: '1000000000000000' })]
+    ])('%s: returns the dry quote with the network fee, without reading a balance', async (_, options, expected, request) => {
+      pinTime()
       const { protocol, fetch, account } = setup()
-      const quote = await protocol.quoteSwidge(EXACT_IN)
-      await protocol.quoteSwidge(EXACT_OUT)
-      await protocol.quoteSwidge(NATIVE)
 
-      expect(fetch.callsTo('quote')).toHaveLength(3)
-      for (const call of fetch.callsTo('quote')) expect(call.body.dry).toBe(true)
-      expect(quote).not.toHaveProperty('depositAddress')
+      const quote = await protocol.quoteSwidge(options)
+
+      expect(quote).toEqual(expected)
+      expect(fetch.callsTo('quote').map(call => call.body)).toEqual([request])
       expect(account.getBalance).not.toHaveBeenCalled()
       expect(account.getTokenBalance).not.toHaveBeenCalled()
       nothingSent(account, fetch)
     })
 
-    test('a working estimate: network fee listed, networkFeeEstimate.available true', async () => {
-      const { protocol } = setup()
-      const quote = await protocol.quoteSwidge(EXACT_IN)
-      expect(quote.networkFeeEstimate).toEqual({ available: true })
-      expect(quote.fees.find(fee => fee.type === 'network')).toBeDefined()
-    })
-
     test.each([
-      ['an ethers revert without data (unfunded ERC-20, Ethereum)', missingRevertData, EXACT_IN, 'quoteTransfer', 'ESTIMATE_FAILED'],
-      ['a TransferError "Insufficient token balance" (Tron)', tronInsufficientToken, EXACT_IN, 'quoteTransfer', 'INSUFFICIENT_BALANCE'],
-      ['an ethers INSUFFICIENT_FUNDS (native)', insufficientFunds, NATIVE, 'quoteSendTransaction', 'INSUFFICIENT_BALANCE'],
-      ['a generic Error', () => new Error('rpc down'), EXACT_IN, 'quoteTransfer', 'ESTIMATE_FAILED'],
-      ['a non-Error value', () => 'boom', EXACT_IN, 'quoteTransfer', 'ESTIMATE_FAILED']
-    ])('%s: the quote is returned without the network fee', async (_, makeError, options, method, reason) => {
+      ['an ethers revert without data (unfunded ERC-20, Ethereum)', missingRevertData, EXACT_IN, {}, 'quoteTransfer', 'ESTIMATE_FAILED'],
+      ['a TransferError "Insufficient token balance" (Tron)', tronInsufficientToken, EXACT_IN, {}, 'quoteTransfer', 'INSUFFICIENT_BALANCE'],
+      ['an ethers INSUFFICIENT_FUNDS (native)', insufficientFunds, NATIVE, { fromTokenAmount: 10n ** 15n, minAmountIn: 10n ** 15n }, 'quoteSendTransaction', 'INSUFFICIENT_BALANCE'],
+      ['a generic Error', () => new Error('rpc down'), EXACT_IN, {}, 'quoteTransfer', 'ESTIMATE_FAILED'],
+      ['a non-Error value', () => 'boom', EXACT_IN, {}, 'quoteTransfer', 'ESTIMATE_FAILED']
+    ])('%s: the quote is returned without the network fee', async (_, makeError, options, overrides, method, reason) => {
+      pinTime()
       const account = createAccount({ balance: 0n, tokenBalance: 0n })
       const error = makeError()
       account[method].mockRejectedValue(error)
@@ -106,29 +252,42 @@ describe('quotes before funding (phase 11)', () => {
 
       const quote = await protocol.quoteSwidge(options)
 
-      expect(quote.toTokenAmount).toBeGreaterThan(0n)
-      expect(quote.fees.some(fee => fee.type === 'network')).toBe(false)
-      expect(quote.networkFeeEstimate).toEqual({ available: false, reason, cause: error })
+      expect(quote).toEqual(dryQuote({ ...overrides, fees: [PROTOCOL_FEE], networkFeeEstimate: { available: false, reason, cause: error } }))
       expect(liveQuotes(fetch)).toHaveLength(0)
     })
 
-    test('no account or no estimator: networkFeeEstimate UNSUPPORTED', async () => {
-      const none = new NearIntentsSwidgeProtocol(undefined, { fetch: createFakeApi(), quoteSigningPublicKey: TEST_SIGNING_PUBLIC_KEY })
-      const quote = await none.quoteSwidge({ ...EXACT_IN, fromChain: 'base', recipient: EVM_ADDRESS, refundAddress: EVM_ADDRESS })
-      expect(quote.networkFeeEstimate).toEqual({ available: false, reason: 'UNSUPPORTED' })
+    test('no account: networkFeeEstimate UNSUPPORTED', async () => {
+      pinTime()
+      const protocol = new NearIntentsSwidgeProtocol(undefined, { fetch: createFakeApi(), quoteSigningPublicKey: TEST_SIGNING_PUBLIC_KEY })
 
-      const account = createAccount()
-      delete account.quoteTransfer
-      const noEstimator = await setup({ account }).protocol.quoteSwidge(EXACT_IN)
-      expect(noEstimator.networkFeeEstimate).toEqual({ available: false, reason: 'UNSUPPORTED' })
+      const quote = await protocol.quoteSwidge({ ...EXACT_IN, fromChain: 'base', recipient: EVM_ADDRESS, refundAddress: EVM_ADDRESS })
+
+      expect(quote).toEqual(dryQuote({
+        fees: [PROTOCOL_FEE],
+        confidential: false,
+        confidentiality: 'public',
+        networkFeeEstimate: { available: false, reason: 'UNSUPPORTED' }
+      }))
     })
 
-    test('PolicyViolationError and DisposalError pass through unchanged', async () => {
-      for (const error of [new PolicyViolationError('denied'), new DisposalError('The account has been disposed.')]) {
-        const account = createAccount()
-        account.quoteTransfer.mockRejectedValue(error)
-        await expect(setup({ account }).protocol.quoteSwidge(EXACT_IN)).rejects.toBe(error)
-      }
+    test('an account without a fee estimator: networkFeeEstimate UNSUPPORTED', async () => {
+      pinTime()
+      const account = createAccount()
+      delete account.quoteTransfer
+
+      const quote = await setup({ account }).protocol.quoteSwidge(EXACT_IN)
+
+      expect(quote).toEqual(dryQuote({ fees: [PROTOCOL_FEE], networkFeeEstimate: { available: false, reason: 'UNSUPPORTED' } }))
+    })
+
+    test.each([
+      ['PolicyViolationError', () => new PolicyViolationError('denied')],
+      ['DisposalError', () => new DisposalError('The account has been disposed.')]
+    ])('a %s from the estimate passes through unchanged', async (_, makeError) => {
+      const error = makeError()
+      const account = createAccount()
+      account.quoteTransfer.mockRejectedValue(error)
+      await expect(setup({ account }).protocol.quoteSwidge(EXACT_IN)).rejects.toBe(error)
     })
   })
 
@@ -137,7 +296,11 @@ describe('quotes before funding (phase 11)', () => {
       const account = createAccount()
       account.disposed = true
       const { protocol, fetch } = setup({ account })
-      await expect(protocol.swidge(EXACT_IN)).rejects.toMatchObject({ name: 'DisposalError', message: expect.stringMatching(/Nothing was sent/) })
+
+      const promise = protocol.swidge(EXACT_IN)
+
+      await expect(promise).rejects.toBeInstanceOf(DisposalError)
+      await expect(promise).rejects.toMatchObject({ message: 'The account has been disposed. Nothing was sent.' })
       expect(fetch.calls).toHaveLength(0)
       expect(account.getTokenBalance).not.toHaveBeenCalled()
     })
@@ -146,11 +309,14 @@ describe('quotes before funding (phase 11)', () => {
   describe('swidge: balance pre-check before the live quote', () => {
     test('a token balance below the input: INSUFFICIENT_TOKEN_BALANCE, no live quote', async () => {
       const { protocol, fetch, account } = setup({ account: createAccount({ tokenBalance: 0n, balance: 0n }) })
-      const error = await protocol.swidge(EXACT_IN).catch(e => e)
 
-      expect(error).toBeInstanceOf(SwidgeError)
-      expect(error.reason).toBe('INSUFFICIENT_TOKEN_BALANCE')
-      expect(error.message).toMatch(/Nothing was sent and no deposit address was requested/)
+      const promise = protocol.swidge(EXACT_IN)
+
+      await expect(promise).rejects.toBeInstanceOf(SwidgeError)
+      await expect(promise).rejects.toMatchObject({
+        reason: 'INSUFFICIENT_TOKEN_BALANCE',
+        message: 'Insufficient USDC balance: 0 < 5000000 (input). Nothing was sent and no deposit address was requested.'
+      })
       expect(account.getTokenBalance).toHaveBeenCalledWith(BASE_USDC)
       expect(fetch.callsTo('quote')).toHaveLength(0)
       expect(account.quoteTransfer).not.toHaveBeenCalled()
@@ -159,29 +325,61 @@ describe('quotes before funding (phase 11)', () => {
 
     test('a native balance below the input: INSUFFICIENT_BALANCE, no live quote', async () => {
       const { protocol, fetch, account } = setup({ account: createAccount({ balance: NATIVE.fromTokenAmount - 1n }) })
-      await expect(protocol.swidge(NATIVE)).rejects.toMatchObject({ name: 'SwidgeError', reason: 'INSUFFICIENT_BALANCE' })
-      expect(account.getBalance).toHaveBeenCalled()
+
+      const promise = protocol.swidge(NATIVE)
+
+      await expect(promise).rejects.toBeInstanceOf(SwidgeError)
+      await expect(promise).rejects.toMatchObject({
+        reason: 'INSUFFICIENT_BALANCE',
+        message: 'Insufficient ETH balance: 999999999999999 < 1000000000000000 (input). Nothing was sent and no deposit address was requested.'
+      })
+      expect(account.getBalance).toHaveBeenCalledWith()
       expect(fetch.callsTo('quote')).toHaveLength(0)
       nothingSent(account, fetch)
     })
 
-    test('exact-out: a zero balance is refused before the quote; a positive one goes on', async () => {
-      const empty = setup({ account: createAccount({ tokenBalance: 0n }) })
-      await expect(empty.protocol.swidge(EXACT_OUT)).rejects.toMatchObject({ name: 'SwidgeError', reason: 'INSUFFICIENT_TOKEN_BALANCE', message: expect.stringMatching(/exact-out/) })
-      expect(empty.fetch.callsTo('quote')).toHaveLength(0)
+    test('exact-out: a zero balance is refused before the quote', async () => {
+      const { protocol, fetch } = setup({ account: createAccount({ tokenBalance: 0n }) })
 
-      const funded = setup()
-      await funded.protocol.swidge(EXACT_OUT)
-      expect(liveQuotes(funded.fetch)).toHaveLength(1)
+      const promise = protocol.swidge(EXACT_OUT)
+
+      await expect(promise).rejects.toBeInstanceOf(SwidgeError)
+      await expect(promise).rejects.toMatchObject({
+        reason: 'INSUFFICIENT_TOKEN_BALANCE',
+        message: 'Insufficient USDC balance: 0; an exact-out swap needs a USDC balance. Nothing was sent and no deposit address was requested.'
+      })
+      expect(fetch.callsTo('quote')).toHaveLength(0)
+    })
+
+    test('exact-out: a positive balance goes on to the live quote', async () => {
+      pinTime()
+      const { protocol, fetch } = setup()
+
+      const result = await protocol.swidge(EXACT_OUT)
+
+      expect(result).toEqual(swidgeResult({
+        swapType: 'EXACT_OUTPUT',
+        amount: '4000000',
+        signature: 'ed25519:2YfunvqmU4f66TyGQFVbiJaNkkXvZjpd2s1714PFY429bYDATiyk3AmdFRRFzAhW6E78tFeVTVXNzeATikhZ5jFT'
+      }))
+      expect(liveQuotes(fetch)).toHaveLength(1)
     })
 
     test('skipped when the account cannot read the balance', async () => {
+      pinTime()
       const account = createAccount({ tokenBalance: 0n })
       delete account.getTokenBalance
       const { protocol, fetch } = setup({ account })
-      await protocol.swidge(EXACT_IN)
+
+      const result = await protocol.swidge(EXACT_IN)
+
+      expect(result).toEqual(swidgeResult({
+        swapType: 'EXACT_INPUT',
+        amount: '5000000',
+        signature: 'ed25519:4vksf4k7TLm3g31fimtUG9LdraHDTgm8Nf6midpU4UkdSTcpggFJJCgRS64TjwmEsmcSPXe72NoHCxS8qsC5yfFd'
+      }))
       expect(liveQuotes(fetch)).toHaveLength(1)
-      expect(account.transfer).toHaveBeenCalledTimes(1)
+      expect(account.transfer).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
     })
 
     test('a raw balance read error is typed (ProviderError BALANCE_READ_FAILED, cause kept); no quote', async () => {
@@ -190,18 +388,25 @@ describe('quotes before funding (phase 11)', () => {
       account.getTokenBalance.mockRejectedValue(raw)
       const { protocol, fetch } = setup({ account })
 
-      const error = await protocol.swidge(EXACT_IN).catch(e => e)
-      expect(error).toBeInstanceOf(ProviderError)
-      expect(error).toMatchObject({ reason: 'BALANCE_READ_FAILED', cause: raw })
+      const promise = protocol.swidge(EXACT_IN)
+
+      await expect(promise).rejects.toBeInstanceOf(ProviderError)
+      await expect(promise).rejects.toMatchObject({
+        reason: 'BALANCE_READ_FAILED',
+        message: "The wallet failed to read the '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913' balance: socket hang up. Nothing was sent.",
+        cause: raw
+      })
       expect(fetch.callsTo('quote')).toHaveLength(0)
     })
 
-    test('a WDK error or DisposalError from the balance read passes through unchanged', async () => {
-      for (const thrown of [new WdkError('typed'), new DisposalError('The account has been disposed.')]) {
-        const account = createAccount()
-        account.getTokenBalance.mockRejectedValue(thrown)
-        await expect(setup({ account }).protocol.swidge(EXACT_IN)).rejects.toBe(thrown)
-      }
+    test.each([
+      ['WdkError', () => new WdkError('typed')],
+      ['DisposalError', () => new DisposalError('The account has been disposed.')]
+    ])('a %s from the balance read passes through unchanged', async (_, makeError) => {
+      const thrown = makeError()
+      const account = createAccount()
+      account.getTokenBalance.mockRejectedValue(thrown)
+      await expect(setup({ account }).protocol.swidge(EXACT_IN)).rejects.toBe(thrown)
     })
   })
 
@@ -212,10 +417,14 @@ describe('quotes before funding (phase 11)', () => {
       account.quoteTransfer.mockRejectedValue(raw)
       const { protocol, fetch } = setup({ account })
 
-      const error = await protocol.swidge(EXACT_IN).catch(e => e)
-      expect(error).toBeInstanceOf(ProviderError)
-      expect(error).toMatchObject({ reason: 'NETWORK_FEE_ESTIMATE_FAILED', cause: raw })
-      expect(error.message).toMatch(/Nothing was sent/)
+      const promise = protocol.swidge(EXACT_IN)
+
+      await expect(promise).rejects.toBeInstanceOf(ProviderError)
+      await expect(promise).rejects.toMatchObject({
+        reason: 'NETWORK_FEE_ESTIMATE_FAILED',
+        message: `The deposit was not sent: the wallet failed to estimate the network fee (${MISSING_REVERT_DATA_MESSAGE}). Nothing was sent.`,
+        cause: raw
+      })
       nothingSent(account, fetch)
     })
 
@@ -225,7 +434,14 @@ describe('quotes before funding (phase 11)', () => {
       account.quoteSendTransaction.mockRejectedValue(raw)
       const { protocol, fetch } = setup({ account })
 
-      await expect(protocol.swidge(NATIVE)).rejects.toMatchObject({ name: 'SwidgeError', reason: 'INSUFFICIENT_BALANCE', cause: raw, message: expect.stringMatching(/Nothing was sent/) })
+      const promise = protocol.swidge(NATIVE)
+
+      await expect(promise).rejects.toBeInstanceOf(SwidgeError)
+      await expect(promise).rejects.toMatchObject({
+        reason: 'INSUFFICIENT_BALANCE',
+        message: `The wallet could not simulate the ETH deposit for lack of balance (${INSUFFICIENT_FUNDS_MESSAGE}). Nothing was sent.`,
+        cause: raw
+      })
       nothingSent(account, fetch)
     })
 
@@ -246,33 +462,62 @@ describe('quotes before funding (phase 11)', () => {
       account.transfer.mockRejectedValue(raw)
       const { protocol } = setup({ account })
 
-      const error = await protocol.swidge(EXACT_IN).catch(e => e)
-      expect(error).toBeInstanceOf(ProviderError)
-      expect(error).toMatchObject({ reason: 'DEPOSIT_SEND_FAILED', cause: raw, depositAddress: DEPOSIT_ADDRESS, id: DEPOSIT_ADDRESS })
-      expect(error.message).toMatch(/may have been broadcast/)
-      expect(error.message).not.toMatch(/Nothing was sent/)
+      const promise = protocol.swidge(EXACT_IN)
+
+      await expect(promise).rejects.toBeInstanceOf(ProviderError)
+      await expect(promise).rejects.toMatchObject({
+        reason: 'DEPOSIT_SEND_FAILED',
+        message: `The deposit to '${DUMMY_DEPOSIT_ADDRESS}' failed (timeout after broadcast). It may have been broadcast: check getSwidgeStatus('${DUMMY_DEPOSIT_ADDRESS}') before retrying. The quote is marked used.`,
+        cause: raw,
+        depositAddress: DUMMY_DEPOSIT_ADDRESS,
+        id: DUMMY_DEPOSIT_ADDRESS
+      })
     })
 
-    test('an ethers balance error on send: SwidgeError with the balance reason', async () => {
+    test('an ethers balance error on a native send: SwidgeError INSUFFICIENT_BALANCE', async () => {
       const account = createAccount()
       const raw = insufficientFunds()
       account.sendTransaction.mockRejectedValue(raw)
       const { protocol } = setup({ account })
-      await expect(protocol.swidge(NATIVE)).rejects.toMatchObject({ name: 'SwidgeError', reason: 'INSUFFICIENT_BALANCE', cause: raw, depositAddress: DEPOSIT_ADDRESS })
 
-      clearUsedDeposits()
-      const tokenAccount = createAccount()
-      tokenAccount.transfer.mockRejectedValue(new Error('execution reverted: ERC20: transfer amount exceeds balance'))
-      await expect(setup({ account: tokenAccount }).protocol.swidge(EXACT_IN)).rejects.toMatchObject({ name: 'SwidgeError', reason: 'INSUFFICIENT_TOKEN_BALANCE' })
+      const promise = protocol.swidge(NATIVE)
+
+      await expect(promise).rejects.toBeInstanceOf(SwidgeError)
+      await expect(promise).rejects.toMatchObject({
+        reason: 'INSUFFICIENT_BALANCE',
+        message: `The wallet refused the deposit to '${DUMMY_DEPOSIT_ADDRESS}' for lack of balance (${INSUFFICIENT_FUNDS_MESSAGE}); it was most likely not broadcast. The quote is marked used: request a new quote.`,
+        cause: raw,
+        depositAddress: DUMMY_DEPOSIT_ADDRESS
+      })
     })
 
-    test('WDK, policy and disposal errors on send pass through unchanged', async () => {
-      for (const thrown of [tronInsufficientToken(), new PolicyViolationError('denied'), new DisposalError('The account has been disposed.')]) {
-        clearUsedDeposits()
-        const account = createAccount()
-        account.transfer.mockRejectedValue(thrown)
-        await expect(setup({ account }).protocol.swidge(EXACT_IN)).rejects.toBe(thrown)
-      }
+    test('an ERC-20 balance revert on a token send: SwidgeError INSUFFICIENT_TOKEN_BALANCE', async () => {
+      clearUsedDeposits()
+      const account = createAccount()
+      const raw = new Error('execution reverted: ERC20: transfer amount exceeds balance')
+      account.transfer.mockRejectedValue(raw)
+
+      const promise = setup({ account }).protocol.swidge(EXACT_IN)
+
+      await expect(promise).rejects.toBeInstanceOf(SwidgeError)
+      await expect(promise).rejects.toMatchObject({
+        reason: 'INSUFFICIENT_TOKEN_BALANCE',
+        message: `The wallet refused the deposit to '${DUMMY_DEPOSIT_ADDRESS}' for lack of balance (execution reverted: ERC20: transfer amount exceeds balance); it was most likely not broadcast. The quote is marked used: request a new quote.`,
+        cause: raw,
+        depositAddress: DUMMY_DEPOSIT_ADDRESS
+      })
+    })
+
+    test.each([
+      ['a TransferError', tronInsufficientToken],
+      ['a PolicyViolationError', () => new PolicyViolationError('denied')],
+      ['a DisposalError', () => new DisposalError('The account has been disposed.')]
+    ])('%s on send passes through unchanged', async (_, makeError) => {
+      clearUsedDeposits()
+      const thrown = makeError()
+      const account = createAccount()
+      account.transfer.mockRejectedValue(thrown)
+      await expect(setup({ account }).protocol.swidge(EXACT_IN)).rejects.toBe(thrown)
     })
   })
 
@@ -281,17 +526,33 @@ describe('quotes before funding (phase 11)', () => {
       const account = createAccount()
       const raw = missingRevertData()
       account.quoteSendTransaction.mockRejectedValue(raw)
-      const error = await setup({ account }).protocol.getMaxSwidgeAmount({ fromToken: 'native' }).catch(e => e)
-      expect(error).toBeInstanceOf(ProviderError)
-      expect(error).toMatchObject({ reason: 'NETWORK_FEE_ESTIMATE_FAILED', cause: raw })
+
+      const promise = setup({ account }).protocol.getMaxSwidgeAmount({ fromToken: 'native' })
+
+      await expect(promise).rejects.toBeInstanceOf(ProviderError)
+      await expect(promise).rejects.toMatchObject({
+        reason: 'NETWORK_FEE_ESTIMATE_FAILED',
+        message: `The max. amount cannot be computed: the wallet failed to estimate the network fee (${MISSING_REVERT_DATA_MESSAGE}). Nothing was sent.`,
+        cause: raw
+      })
       expect(account.quoteSendTransaction).toHaveBeenCalledTimes(2)
+      expect(account.quoteSendTransaction).toHaveBeenNthCalledWith(1, { to: EVM_ADDRESS, value: 10n ** 21n })
+      expect(account.quoteSendTransaction).toHaveBeenNthCalledWith(2, { to: EVM_ADDRESS, value: 5n * 10n ** 20n })
     })
 
     test('insufficient funds on both estimates: SwidgeError INSUFFICIENT_BALANCE', async () => {
       const account = createAccount()
       const raw = insufficientFunds()
       account.quoteSendTransaction.mockRejectedValue(raw)
-      await expect(setup({ account }).protocol.getMaxSwidgeAmount({ fromToken: 'native' })).rejects.toMatchObject({ name: 'SwidgeError', reason: 'INSUFFICIENT_BALANCE', cause: raw })
+
+      const promise = setup({ account }).protocol.getMaxSwidgeAmount({ fromToken: 'native' })
+
+      await expect(promise).rejects.toBeInstanceOf(SwidgeError)
+      await expect(promise).rejects.toMatchObject({
+        reason: 'INSUFFICIENT_BALANCE',
+        message: 'The wallet could not estimate the gas of a ETH send: the balance (1000000000000000000000) does not cover the network fee. Nothing was sent.',
+        cause: raw
+      })
     })
 
     test('a WDK error from the estimate passes through unchanged', async () => {
@@ -303,15 +564,31 @@ describe('quotes before funding (phase 11)', () => {
 
     test('a raw balance read error: ProviderError BALANCE_READ_FAILED', async () => {
       const account = createAccount()
-      account.getBalance.mockRejectedValue(new Error('rpc down'))
-      await expect(setup({ account }).protocol.getMaxSwidgeAmount({ fromToken: 'native' })).rejects.toMatchObject({ name: 'ProviderError', reason: 'BALANCE_READ_FAILED' })
+      const raw = new Error('rpc down')
+      account.getBalance.mockRejectedValue(raw)
+
+      const promise = setup({ account }).protocol.getMaxSwidgeAmount({ fromToken: 'native' })
+
+      await expect(promise).rejects.toBeInstanceOf(ProviderError)
+      await expect(promise).rejects.toMatchObject({
+        reason: 'BALANCE_READ_FAILED',
+        message: 'The wallet failed to read the native balance: rpc down. Nothing was sent.',
+        cause: raw
+      })
     })
 
     test('a max send whose estimate fails is typed too, before any live quote', async () => {
       const account = createAccount()
       account.quoteSendTransaction.mockRejectedValue(missingRevertData())
       const { protocol, fetch } = setup({ account })
-      await expect(protocol.swidge({ ...NATIVE, fromTokenAmount: undefined, useMaxAmount: true })).rejects.toMatchObject({ name: 'ProviderError', reason: 'NETWORK_FEE_ESTIMATE_FAILED' })
+
+      const promise = protocol.swidge({ ...NATIVE, fromTokenAmount: undefined, useMaxAmount: true })
+
+      await expect(promise).rejects.toBeInstanceOf(ProviderError)
+      await expect(promise).rejects.toMatchObject({
+        reason: 'NETWORK_FEE_ESTIMATE_FAILED',
+        message: `The max. amount cannot be computed: the wallet failed to estimate the network fee (${MISSING_REVERT_DATA_MESSAGE}). Nothing was sent.`
+      })
       expect(fetch.callsTo('quote')).toHaveLength(0)
     })
   })

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-const ARB_USDC = '0xaf88d065e77c8cc2239327c5edb3a432268e5831'
+const ARB_USDT0 = '0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9'
 
 export async function swapAllEth (nearIntents) {
   const max = await nearIntents.getMaxSwidgeAmount({ fromToken: 'native' })
@@ -20,7 +20,7 @@ export async function swapAllEth (nearIntents) {
 
   const result = await nearIntents.swidge({
     fromToken: 'native',
-    toToken: ARB_USDC,
+    toToken: ARB_USDT0,
     toChain: 'arbitrum',
     useMaxAmount: true
   })

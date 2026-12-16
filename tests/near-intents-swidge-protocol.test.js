@@ -394,7 +394,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       expect(fetch.callsTo('quote')[0].body.appFees).toEqual(appFees)
       expect(quote.appFeesEchoed).toEqual(appFees)
       expect(quote.fees.filter(f => f.type === 'affiliate')).toEqual([
-        { type: 'affiliate', amount: 25_000n, token: BASE_USDC_ASSET, chain: 'base', included: true, description: expect.stringMatching(/^App fee of 50 bps for fees\.near\. .*50\/50 by default, custom terms via the Partner Portal\.$/) },
+        { type: 'affiliate', amount: 25_000n, token: BASE_USDC_ASSET, chain: 'base', included: true, description: 'App fee of 50 bps for fees.near.' },
         { type: 'affiliate', amount: 12_500n, token: BASE_USDC_ASSET, chain: 'base', included: true, description: expect.stringContaining('partner.near') }
       ])
     })
@@ -702,7 +702,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       expect(result.quoteResponse.quote.depositAddress).toBe(DEPOSIT_ADDRESS)
       expect(result.expiry).toBe(Math.floor(Date.parse(result.quoteResponse.quote.deadline) / 1000))
       expect(result.fees.map(f => f.type)).toEqual(['network', 'protocol'])
-      expect(result.fees[0].description).toMatch(/paid/)
+      expect(result.fees[0].description).toBe('Network fee of the deposit.')
     })
 
     test('executes a native TON swidge with sendTransaction', async () => {

@@ -14,8 +14,7 @@
 
 import NearIntentsSwidgeProtocol from '@defuse-protocol/wdk-protocol-swidge-near-intents'
 
-// Prototyping only. No 1Click partner key: public swaps only, the keyless 1Click fee,
-// app fees up to 475 bps. Use a key in production (see "Get a 1Click partner key").
+// Prototyping only. No 1Click partner key: public swaps only, app fees up to 475 bps. Use a key in production (see "Get a 1Click partner key").
 export function keyless (account) {
   return new NearIntentsSwidgeProtocol(account)
 }

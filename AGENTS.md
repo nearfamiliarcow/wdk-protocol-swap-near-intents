@@ -23,7 +23,7 @@ WDK swidge module for NEAR Intents (1Click API). Package `@defuse-protocol/wdk-p
 - `src/errors.js`: `OneClickApiError`, `OneClickRequestError`, `QuoteVerificationError`, `QuoteExpiredError`, `QuoteAlreadyUsedError`, `ConfidentialSwapError`.
 - `tests/`: unit tests; `tests/fixtures/`: recorded 1Click responses; `tests/bare/`: Bare smoke test.
 - `examples/`: the README code examples. The README holds exact copies; `tests/readme-examples.test.js` runs every example and checks the copies match. Change both together.
-- `tests/mainnet/`: the mainnet harness (T6). Spends real funds. Never run it without explicit approval; it refuses without `NEAR_INTENTS_MAINNET_TEST=I_UNDERSTAND_THIS_SPENDS_FUNDS`. Not part of `npm test`.
+- `tests/bare/packed-flow.js` and `scripts/test-bare-packed.mjs`: the main flow from the packed Bare entry (`npm run test:bare-packed`, offline install into the ignored `tmp/`).
 - `PLAN-AUDIT.md`: plan items, evidence and open points. Not published.
 
 ## Rules

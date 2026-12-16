@@ -12,15 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-const BASE_USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913'
-const ARB_USDC = '0xaf88d065e77c8cc2239327c5edb3a432268e5831'
+const ETH_USDT = '0xdac17f958d2ee523a2206206994597c13d831ec7'
+const ARB_USDT0 = '0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9'
 
 export async function flexSwap (nearIntents) {
   const options = {
-    fromToken: BASE_USDC,
-    toToken: ARB_USDC,
+    fromToken: ETH_USDT,
+    toToken: ARB_USDT0,
     toChain: 'arbitrum',
-    fromTokenAmount: 100_000_000n, // 100 USDC
+    fromTokenAmount: 100_000_000n, // 100 USDT
     swapType: 'FLEX_INPUT',
     slippage: 0.01
   }

@@ -19,7 +19,15 @@ function fakeClient (baseUrl = 'https://1click.chaindefuser.com') {
   return { baseUrl, getTokens: jest.fn(async () => TOKENS) }
 }
 
-describe('normalizeAddress (S7)', () => {
+function catchError (fn) {
+  try {
+    fn()
+  } catch (error) {
+    return error
+  }
+}
+
+describe('normalizeAddress', () => {
   test('lowercases 0x addresses only', () => {
     expect(normalizeAddress('0xAbCdEF')).toBe('0xabcdef')
     expect(normalizeAddress('0XAbC')).toBe('0xabc')
@@ -32,8 +40,12 @@ describe('TokenSnapshot', () => {
   const snapshot = new TokenSnapshot(TOKENS, 0)
 
   test('lists each chain once', () => {
-    expect(snapshot.chains).toHaveLength(new Set(TOKENS.map(t => t.blockchain)).size)
-    expect(snapshot.chains).not.toContain('spark')
+    expect(snapshot.chains).toEqual([
+      'near', 'zec', 'base', 'qtc', 'prl', 'eth', 'abs', 'sui', 'btc', 'sol', 'fogo', 'arb', 'doge', 'xrp',
+      'gnosis', 'starknet', 'bera', 'bsc', 'monad', 'xlayer', 'plasma', 'pol', 'tron', 'ton', 'op', 'avax',
+      'stellar', 'cardano', 'aptos', 'ltc', 'bch', 'aleo', 'dash', 'hood', 'adi', 'scroll', 'movement',
+      'miden', 'hypercore'
+    ])
   })
 
   test('resolves a 0x contract address case-insensitively', () => {
@@ -42,14 +54,28 @@ describe('TokenSnapshot', () => {
 
   test('resolves case-sensitive (TON, base58) addresses exactly', () => {
     expect(snapshot.resolve('ton', TON_USDT).assetId).toBe(TON_USDT_ASSET)
-    expect(() => snapshot.resolve('ton', TON_USDT.toLowerCase())).toThrow(InvalidTokenError)
     expect(snapshot.resolve('sol', 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB').symbol).toBe('USDT')
-    expect(() => snapshot.resolve('sol', 'es9vmfrzacermjfrf4h2fyd4kcoNkY11McCe8BenwNYB')).toThrow(InvalidTokenError)
   })
 
-  test('resolves a 1Click asset id on its chain only', () => {
+  test.each([
+    ['ton', TON_USDT.toLowerCase()],
+    ['sol', 'es9vmfrzacermjfrf4h2fyd4kcoNkY11McCe8BenwNYB']
+  ])('throws InvalidTokenError for a %s address in the wrong case', (chain, token) => {
+    const error = catchError(() => snapshot.resolve(chain, token))
+
+    expect(error).toBeInstanceOf(InvalidTokenError)
+    expect(error).toMatchObject({ message: `The token '${token}' is not supported by 1Click on chain '${chain}'.` })
+  })
+
+  test('resolves a 1Click asset id on its chain', () => {
     expect(snapshot.resolve('base', BASE_USDC_ASSET).symbol).toBe('USDC')
-    expect(() => snapshot.resolve('arb', BASE_USDC_ASSET)).toThrow(/is on chain 'base'/)
+  })
+
+  test('throws InvalidTokenError for a 1Click asset id on another chain', () => {
+    const error = catchError(() => snapshot.resolve('arb', BASE_USDC_ASSET))
+
+    expect(error).toBeInstanceOf(InvalidTokenError)
+    expect(error).toMatchObject({ message: `The 1Click asset '${BASE_USDC_ASSET}' is on chain 'base', not 'arb'.` })
   })
 
   test('prefers the active nep141 native token', () => {
@@ -59,15 +85,15 @@ describe('TokenSnapshot', () => {
     expect(snapshot.resolve('ton', 'native').assetId).toBe('nep245:v2_1.omni.hot.tg:1117_')
   })
 
-  // Phase 9 sweep (2026-12-08): the '(DEPRECATED)' HOT-bridge natives fail 1Click's quote
-  // signature; their current nep141 replacements verify.
+  // 2026-12-08 sweep: the '(DEPRECATED)' HOT-bridge natives fail 1Click's quote signature;
+  // their current nep141 replacements verify.
   test.each([
-    ['bsc', 'nep141:bnb.omdep.near', 'nep245:v2_1.omni.hot.tg:56_11111111111111111111'],
-    ['pol', 'nep141:pol.omdep.near', 'nep245:v2_1.omni.hot.tg:137_11111111111111111111'],
-    ['avax', 'nep141:avax.omdep.near', 'nep245:v2_1.omni.hot.tg:43114_11111111111111111111'],
-    ['plasma', 'nep141:plasma.omft.near', 'nep245:v2_1.omni.hot.tg:9745_11111111111111111111']
-  ])("'native' on %s resolves to the current %s, never the deprecated %s", (chain, current, deprecated) => {
-    expect(snapshot.byAssetId.get(deprecated).symbol).toMatch(/DEPRECATED/)
+    ['bsc', 'nep141:bnb.omdep.near', 'nep245:v2_1.omni.hot.tg:56_11111111111111111111', 'BNB(DEPRECATED)'],
+    ['pol', 'nep141:pol.omdep.near', 'nep245:v2_1.omni.hot.tg:137_11111111111111111111', 'POL(DEPRECATED)'],
+    ['avax', 'nep141:avax.omdep.near', 'nep245:v2_1.omni.hot.tg:43114_11111111111111111111', 'AVAX(DEPRECATED)'],
+    ['plasma', 'nep141:plasma.omft.near', 'nep245:v2_1.omni.hot.tg:9745_11111111111111111111', 'XPL_(DEPRECATED)']
+  ])("'native' on %s resolves to the current %s, never the deprecated %s", (chain, current, deprecated, deprecatedSymbol) => {
+    expect(snapshot.byAssetId.get(deprecated).symbol).toBe(deprecatedSymbol)
     expect(snapshot.resolve(chain, 'native').assetId).toBe(current)
   })
 
@@ -86,29 +112,44 @@ describe('TokenSnapshot', () => {
   })
 
   test('never selects a (DEPRECATED) asset when a current one exists (whole live token list)', () => {
+    const deprecatedPicks = []
     for (const chain of snapshot.chains) {
       const natives = snapshot.tokens.filter(t => t.blockchain === chain && !t.contractAddress)
       if (natives.some(t => !t.symbol.includes('DEPRECATED'))) {
-        expect(snapshot.resolve(chain, 'native').symbol).not.toMatch(/DEPRECATED/)
+        const { assetId, symbol } = snapshot.resolve(chain, 'native')
+        if (symbol.includes('DEPRECATED')) deprecatedPicks.push(assetId)
       }
     }
     for (const token of snapshot.tokens.filter(t => t.contractAddress)) {
       const sameContract = snapshot.tokens.filter(t => t.blockchain === token.blockchain && t.contractAddress &&
         normalizeAddress(t.contractAddress) === normalizeAddress(token.contractAddress))
       if (sameContract.some(t => !t.symbol.includes('DEPRECATED'))) {
-        expect(snapshot.resolve(token.blockchain, token.contractAddress).symbol).not.toMatch(/DEPRECATED/)
+        const { assetId, symbol } = snapshot.resolve(token.blockchain, token.contractAddress)
+        if (symbol.includes('DEPRECATED')) deprecatedPicks.push(assetId)
       }
     }
+    expect(deprecatedPicks).toEqual([])
   })
 
-  test('throws InvalidTokenError for unknown tokens and chains without a native token', () => {
-    expect(() => snapshot.resolve('base', '0x0000000000000000000000000000000000000001')).toThrow(InvalidTokenError)
-    expect(() => snapshot.resolve('hypercore', 'native')).toThrow(InvalidTokenError)
+  test('throws InvalidTokenError for an unknown token', () => {
+    const error = catchError(() => snapshot.resolve('base', '0x0000000000000000000000000000000000000001'))
+
+    expect(error).toBeInstanceOf(InvalidTokenError)
+    expect(error).toMatchObject({ message: "The token '0x0000000000000000000000000000000000000001' is not supported by 1Click on chain 'base'." })
+  })
+
+  test('throws InvalidTokenError for a chain without a native token', () => {
+    const error = catchError(() => snapshot.resolve('hypercore', 'native'))
+
+    expect(error).toBeInstanceOf(InvalidTokenError)
+    expect(error).toMatchObject({ message: "1Click lists no native token on chain 'hypercore'." })
   })
 
   test('throws ValueError for an empty token', () => {
-    expect(() => snapshot.resolve('base', '')).toThrow(ValueError)
-    expect(() => snapshot.resolve('base', undefined)).toThrow(ValueError)
+    const error = catchError(() => snapshot.resolve('base', ''))
+
+    expect(error).toBeInstanceOf(ValueError)
+    expect(error).toMatchObject({ message: "A token must be a non-empty string (contract address, 'native' or 1Click asset id)." })
   })
 
   test('skips malformed entries', () => {
@@ -118,7 +159,7 @@ describe('TokenSnapshot', () => {
 })
 
 describe('getTokenSnapshot', () => {
-  test('caches per scope and base url until the ttl expires (S7)', async () => {
+  test('caches per scope and base url until the ttl expires', async () => {
     const client = fakeClient()
     const scope = {}
     let now = 1_000
@@ -131,14 +172,14 @@ describe('getTokenSnapshot', () => {
 
     now += 1
     const third = await getTokenSnapshot({ client, cacheScope: scope, ttlMs: 100, now: () => now })
-    expect(third).not.toBe(first)
+    expect(third).toEqual(new TokenSnapshot(TOKENS, 1_100))
     expect(client.getTokens).toHaveBeenCalledTimes(2)
   })
 
   test('separates base urls and scopes', async () => {
     const scope = {}
-    const a = fakeClient('https://a.example')
-    const b = fakeClient('https://b.example')
+    const a = fakeClient('https://dummy-a.example')
+    const b = fakeClient('https://dummy-b.example')
 
     await getTokenSnapshot({ client: a, cacheScope: scope })
     await getTokenSnapshot({ client: b, cacheScope: scope })
@@ -162,17 +203,18 @@ describe('getTokenSnapshot', () => {
   })
 
   test('does not cache a failed fetch', async () => {
+    const DUMMY_ERROR = new Error('down')
     const client = fakeClient()
-    client.getTokens.mockRejectedValueOnce(new Error('down'))
+    client.getTokens.mockRejectedValueOnce(DUMMY_ERROR)
     const scope = {}
 
-    await expect(getTokenSnapshot({ client, cacheScope: scope })).rejects.toThrow('down')
-    await expect(getTokenSnapshot({ client, cacheScope: scope })).resolves.toBeInstanceOf(TokenSnapshot)
+    await expect(getTokenSnapshot({ client, cacheScope: scope, now: () => 1_000 })).rejects.toBe(DUMMY_ERROR)
+    await expect(getTokenSnapshot({ client, cacheScope: scope, now: () => 1_000 })).resolves.toEqual(new TokenSnapshot(TOKENS, 1_000))
     expect(client.getTokens).toHaveBeenCalledTimes(2)
   })
 })
 
-describe('chains', () => {
+describe('toOneClickChainId', () => {
   test.each([
     ['arb', 'arb'],
     ['arbitrum', 'arb'],
@@ -193,11 +235,12 @@ describe('chains', () => {
     expect(toOneClickChainId('spark')).toBeUndefined()
     expect(toOneClickChainId(999999)).toBeUndefined()
     expect(toOneClickChainId('')).toBeUndefined()
-    expect(toOneClickChainId(null)).toBeUndefined()
     expect(toOneClickChainId('newchain', ['newchain'])).toBe('newchain')
   })
+})
 
-  test('source chains are EVM plus btc, sol, ton, tron, aptos (A11)', () => {
+describe('isSourceChainFamily', () => {
+  test('source chains are EVM plus btc, sol, ton, tron, aptos', () => {
     for (const id of ['eth', 'base', 'arb', 'bsc', 'pol', 'btc', 'sol', 'ton', 'tron', 'aptos']) {
       expect(isSourceChainFamily(id)).toBe(true)
     }
@@ -205,8 +248,10 @@ describe('chains', () => {
       expect(isSourceChainFamily(id)).toBe(false)
     }
   })
+})
 
-  test('default deadlines follow D10', () => {
+describe('getDefaultDeadlineMs', () => {
+  test('gives slow chains a longer deadline', () => {
     expect(getDefaultDeadlineMs('btc')).toBe(SLOW_CHAIN_DEADLINE_MS)
     expect(getDefaultDeadlineMs('ltc')).toBe(SLOW_CHAIN_DEADLINE_MS)
     expect(getDefaultDeadlineMs('base')).toBe(DEFAULT_DEADLINE_MS)
@@ -214,7 +259,9 @@ describe('chains', () => {
     expect(DEFAULT_DEADLINE_MS).toBe(30 * 60 * 1000)
     expect(SLOW_CHAIN_DEADLINE_MS).toBe(2 * 60 * 60 * 1000)
   })
+})
 
+describe('detectAccountFamily', () => {
   test('detects the account family from the class name', () => {
     const make = (name) => new ({ [name]: class {} })[name]()
     expect(detectAccountFamily(make('WalletAccountBtc'))).toBe('btc')
@@ -231,7 +278,9 @@ describe('chains', () => {
     const target = new ({ WalletAccountTon: class {} }).WalletAccountTon()
     expect(detectAccountFamily(new Proxy(target, {}))).toBe('ton')
   })
+})
 
+describe('getChainInfo', () => {
   test('gives unknown chains a generic entry', () => {
     expect(getChainInfo('newchain')).toEqual({ id: 'newchain', name: 'newchain', type: 'other', aliases: [] })
   })

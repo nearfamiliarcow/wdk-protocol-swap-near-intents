@@ -41,8 +41,8 @@
     "lint:fix": "standard --fix",
     "test": "cross-env NODE_OPTIONS=--experimental-vm-modules jest",
     "test:bare": "bare tests/bare/smoke.js",
-    "test:coverage": "cross-env NODE_OPTIONS=--experimental-vm-modules jest --coverage",
-    "test:mainnet": "node tests/mainnet/run.js"
+    "test:bare-packed": "node scripts/test-bare-packed.mjs",
+    "test:coverage": "cross-env NODE_OPTIONS=--experimental-vm-modules jest --coverage"
   },
   "dependencies": {
     "@noble/curves": "2.5.0",
@@ -75,8 +75,7 @@
       "<rootDir>/tests/setup.js"
     ],
     "testPathIgnorePatterns": [
-      "/node_modules/",
-      "<rootDir>/tests/mainnet/"
+      "/node_modules/"
     ],
     "coveragePathIgnorePatterns": [
       "/node_modules/",

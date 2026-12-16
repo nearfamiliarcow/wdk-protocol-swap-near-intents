@@ -16,11 +16,9 @@ import {
 } from '../index.js'
 
 import {
-  ARB_USDC,
-  BASE_USDC,
   EVM_ADDRESS,
   SECRET_KEY,
-  createAccount,
+  createAccount as createMockAccount,
   createFakeApi,
   echoQuote,
   httpError,
@@ -43,14 +41,20 @@ import { track } from '../examples/status.js'
 import { explain } from '../examples/errors.js'
 import { reportOnChainHash } from '../examples/gasless.js'
 
-const SEED = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'
+const SEED = 'cook voyage document eight skate token alien guide drink uncle term abuse'
+const ETH_USDT = '0xdac17f958d2ee523a2206206994597c13d831ec7'
 const ARB_USDT0 = '0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9'
 const MERCHANT = '0x1111111111111111111111111111111111111111'
 const DEPOSIT_ADDRESS = '0xA3A80568DA19B015BAdC94C4Bb2c67e821D7f6d7'
 const BACKEND_URL = 'https://api.example.com/near-intents/quote'
 const CONFIDENTIAL_401 = loadFixture('error-confidential-unauthenticated.json')
 
-const EXACT_IN = { fromToken: BASE_USDC, toToken: ARB_USDC, toChain: 'arbitrum', fromTokenAmount: 5_000_000n }
+const EXACT_IN = { fromToken: ETH_USDT, toToken: ARB_USDT0, toChain: 'arbitrum', fromTokenAmount: 5_000_000n }
+
+/** The examples run on Ethereum (chain id 1), as in examples/setup.js. */
+function createAccount (options = {}) {
+  return createMockAccount({ chainId: 1n, ...options })
+}
 
 function statusResponse (status, extra = {}) {
   return {
@@ -110,12 +114,12 @@ describe('README examples (R3)', () => {
     const nearIntents = await createNearIntents(SEED)
     const status = await firstSwap(nearIntents)
 
-    expect(createdWallets[0].config).toEqual({ provider: 'https://mainnet.base.org' })
+    expect(createdWallets[0].config).toEqual({ provider: 'https://ethereum-rpc.publicnode.com' })
     expect(status.status).toBe('completed')
     expect(status.transactions).toEqual(expect.arrayContaining([expect.objectContaining({ hash: '0xpayout', type: 'destination' })]))
 
     const account = createdWallets[0].account
-    expect(account.transfer).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DEPOSIT_ADDRESS, amount: 5_000_000n })
+    expect(account.transfer).toHaveBeenCalledWith({ token: ETH_USDT, recipient: DEPOSIT_ADDRESS, amount: 5_000_000n })
 
     const [dry, live] = api.callsTo('quote')
     expect(dry.body).toMatchObject({ dry: true, referral: 'tether-wdk', confidentiality: 'basic' })
@@ -258,7 +262,7 @@ describe('README examples (R3)', () => {
     expect(api.callsTo('quote')[0].body.swapType).toBe('FLEX_INPUT')
     expect(log).toHaveBeenCalledWith('Any total deposit from', 99_000_000n, 'is swapped')
     expect(result.minAmountIn).toBe(99_000_000n)
-    expect(account.transfer).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DEPOSIT_ADDRESS, amount: 100_000_000n })
+    expect(account.transfer).toHaveBeenCalledWith({ token: ETH_USDT, recipient: DEPOSIT_ADDRESS, amount: 100_000_000n })
   })
 
   test('pay in USDT: exact-out to the merchant', async () => {
@@ -269,7 +273,7 @@ describe('README examples (R3)', () => {
 
     expect(api.callsTo('quote')[1].body).toMatchObject({ swapType: 'EXACT_OUTPUT', amount: '4000000', recipient: MERCHANT, refundTo: EVM_ADDRESS })
     expect(result.toTokenAmount).toBeGreaterThanOrEqual(4_000_000n)
-    expect(account.transfer).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DEPOSIT_ADDRESS, amount: result.fromTokenAmount })
+    expect(account.transfer).toHaveBeenCalledWith({ token: ETH_USDT, recipient: DEPOSIT_ADDRESS, amount: result.fromTokenAmount })
     expect(api.callsTo('quote')[1].body.destinationAsset).toBe(`nep141:arb-${ARB_USDT0}.omft.near`)
   })
 

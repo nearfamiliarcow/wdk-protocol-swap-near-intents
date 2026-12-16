@@ -526,7 +526,7 @@ describe('gasless and smart accounts (D18)', () => {
       const result = await protocol.swidge(EXACT_IN)
 
       expect(result.networkFeeMode).toBe('token')
-      expect(result.fees.find(f => f.type === 'network')).toMatchObject({ amount: 30_000n, token: BASE_USDC_ASSET, description: expect.stringMatching(/paid by the evm-erc-4337 account in USDC/) })
+      expect(result.fees.find(f => f.type === 'network')).toMatchObject({ amount: 30_000n, token: BASE_USDC_ASSET, description: 'Network fee of the deposit, paid in USDC.' })
       expect(result).toMatchObject({ hash: USER_OP_HASH, hashType: 'user-operation', transactions: [], depositSubmitted: false })
       expect(result.depositSubmitError.reason).toBe('NOT_A_CHAIN_TX_HASH')
       expect(fetch.callsTo('submit')).toHaveLength(0)
@@ -595,7 +595,7 @@ describe('gasless and smart accounts (D18)', () => {
       const { protocol } = setup({ account })
       const result = await protocol.swidge(EXACT_IN, { maxNetworkFeeBps: 0 })
       expect(result.networkFeeMode).toBe('sponsored')
-      expect(result.fees.find(f => f.type === 'network')).toMatchObject({ amount: 0n, description: expect.stringMatching(/sponsored/) })
+      expect(result.fees.find(f => f.type === 'network')).toMatchObject({ amount: 0n, description: 'Network fee of the deposit, paid by a sponsor.' })
     })
 
     test('the token balance must still cover amountIn', async () => {
@@ -806,10 +806,10 @@ describe('one quote, one send across instances (M6)', () => {
   })
 })
 
-describe('app fee cap (K6; docs: 500 bps total including 1Click\'s share)', () => {
+describe('app fee cap (K6)', () => {
   const fees = (total) => [{ recipient: 'fees.near', fee: total }]
 
-  describe('pure keyless mode: 1Click adds 25 bps, so app fees may total at most 475 bps', () => {
+  describe('pure keyless mode: app fees may total at most 475 bps', () => {
     test.each([474, 475])('%i bps is accepted and sent', async (total) => {
       const { protocol, fetch } = keyless({ config: { appFees: fees(total) } })
       await protocol.quoteSwidge(EXACT_IN)
@@ -820,7 +820,7 @@ describe('app fee cap (K6; docs: 500 bps total including 1Click\'s share)', () =
       const fetch = createFakeApi()
       jest.spyOn(globalThis, 'fetch').mockImplementation(fetch)
       expect(() => new NearIntentsSwidgeProtocol(createAccount(), { appFees: fees(476) }))
-        .toThrow(/without an API key 1Click adds 25 bps .*at most 475 bps/)
+        .toThrow("The total of 'appFees' is 476 bps; the module allows at most 475 bps keyless.")
       expect(fetch.callsTo('quote')).toHaveLength(0)
     })
 
@@ -858,32 +858,23 @@ describe('app fee cap (K6; docs: 500 bps total including 1Click\'s share)', () =
     })
   })
 
-  describe('affiliate fee description matches the auth mode', () => {
+  describe('affiliate fee description', () => {
     const affiliate = (quote) => quote.fees.find(f => f.type === 'affiliate')
 
-    test('keyless: says 1Click echoes half and the split is unconfirmed', async () => {
-      const { protocol } = keyless({ config: { appFees: fees(50) } })
+    test.each([
+      ['keyless', {}],
+      ['authenticated', { apiKey: SECRET_KEY }]
+    ])('%s: one plain line with the fee and the recipient', async (_, config) => {
+      const { protocol } = keyless({ config: { ...config, appFees: fees(50) } })
       const fee = affiliate(await protocol.quoteSwidge(EXACT_IN))
-      expect(fee.description).toMatch(/50 bps for fees\.near/)
-      expect(fee.description).toMatch(/echoes half of it in the quote/)
-      expect(fee.description).toMatch(/not yet confirmed/)
-      expect(fee.description).not.toMatch(/paid in full/)
-    })
-
-    test('authenticated: 50/50 split by default, per 1Click docs and not yet confirmed', async () => {
-      const { protocol } = keyless({ config: { apiKey: SECRET_KEY, appFees: fees(50) } })
-      const fee = affiliate(await protocol.quoteSwidge(EXACT_IN))
-      expect(fee.description).toMatch(/50 bps for fees\.near/)
-      expect(fee.description).toMatch(/50\/50 by default/)
-      expect(fee.description).toMatch(/per 1Click docs \(to be confirmed in the mainnet test\)/)
-      expect(fee.description).not.toMatch(/paid in full/)
+      expect(fee.description).toBe('App fee of 50 bps for fees.near.')
     })
   })
 
   describe('a 1Click 400 about the fees maps to a clear ValueError', () => {
     const FEE_400 = { message: 'Total fee exceeds the maximum of 500 bps', correlationId: 'c-fee' }
 
-    test('keyed: names the total and the split rule, keeps the 1Click message', async () => {
+    test('keyed: names the total and the module caps, keeps the 1Click message', async () => {
       const { protocol, fetch } = setup({ config: { appFees: fees(490) }, api: { quote: () => httpError(400, FEE_400) } })
 
       const error = await protocol.quoteSwidge(EXACT_IN).catch(e => e)
@@ -891,17 +882,15 @@ describe('app fee cap (K6; docs: 500 bps total including 1Click\'s share)', () =
       expect(error).toBeInstanceOf(OneClickRequestError)
       expect(error).toBeInstanceOf(ValueError)
       expect(error.status).toBe(400)
-      expect(error.message).toMatch(/rejected the 'appFees' \(total 490 bps; with an API key 1Click takes its share from the app fee/)
-      expect(error.message).toContain(FEE_400.message)
-      expect(error.message).toContain('c-fee')
+      expect(error.message).toBe("1Click rejected the 'appFees' (total 490 bps; the module allows at most 475 bps keyless and 500 bps with a key): Total fee exceeds the maximum of 500 bps (correlationId: c-fee)")
       expect(fetch.callsTo('quote')).toHaveLength(1)
     })
 
-    test('keyless: names the 25 bps addition and the 475 bps limit', async () => {
+    test('keyless: names the total and the module caps', async () => {
       const { protocol } = keyless({ config: { appFees: fees(475) }, api: { quote: () => httpError(400, FEE_400) } })
       const error = await protocol.quoteSwidge(EXACT_IN).catch(e => e)
       expect(error).toBeInstanceOf(OneClickRequestError)
-      expect(error.message).toMatch(/total 475 bps; without an API key 1Click adds 25 bps .*at most 475 bps/)
+      expect(error.message).toBe("1Click rejected the 'appFees' (total 475 bps; the module allows at most 475 bps keyless and 500 bps with a key): Total fee exceeds the maximum of 500 bps (correlationId: c-fee)")
     })
 
     test('a fee message without app fees in the request keeps the generic mapping', async () => {

@@ -1,25 +1,36 @@
 /**
- * Encodes a deposit address and optional memo into a swidge id (A3).
+ * Encodes a deposit address and optional memo into a swidge id.
  *
- * @param {string} depositAddress - The deposit address.
- * @param {string} [depositMemo] - The deposit memo.
- * @returns {string} The swidge id.
+ * @internal
+ * @param {string} depositAddress - The 1Click deposit address.
+ * @param {string} [depositMemo] - The deposit memo, if the quote has one.
+ * @returns {string} The swidge id: the deposit address, or '<address>#<memo>' with a memo.
  */
 export function encodeSwidgeId(depositAddress: string, depositMemo?: string): string;
 /**
  * Decodes a swidge id into deposit address and memo.
  *
- * @param {unknown} id - The swidge id.
- * @returns {{ depositAddress: string, depositMemo?: string }} The deposit address and memo.
- * @throws {ValueError} If the id is not valid.
+ * @internal
+ * @param {unknown} id - The swidge id: the deposit address, or '<address>#<memo>'.
+ * @returns {{ depositAddress: string, depositMemo?: string }} The deposit address and, if the id has one, the memo.
+ * @throws {ValueError} If the id is not a non-empty string.
+ * @throws {ValueError} If the id has a memo separator with an empty address or memo.
  */
 export function decodeSwidgeId(id: unknown): {
     depositAddress: string;
     depositMemo?: string;
 };
-/** Default max. age of a quote when its deposit is sent (M5): 2 minutes. */
+/**
+ * Default max. age of a quote when its deposit is sent: 2 minutes.
+ *
+ * @internal
+ */
 export const DEFAULT_MAX_QUOTE_AGE_MS: 120000;
-/** Default gas reserve of native max sends, as a multiple of the fee estimate (M3). */
+/**
+ * Default gas reserve of native max sends, as a multiple of the fee estimate.
+ *
+ * @internal
+ */
 export const DEFAULT_MAX_AMOUNT_FEE_MULTIPLIER: 1.5;
 /**
  * WDK swidge protocol for NEAR Intents (1Click API). Swaps and bridges between any pair of
@@ -64,7 +75,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
      */
     protected _client: OneClickClient;
     /**
-     * The 1Click referral tag (D4).
+     * The 1Click referral tag sent with every quote ('tether-wdk' or '<appname>-tether-wdk').
      *
      * @protected
      * @type {string}
@@ -72,9 +83,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     protected _referral: string;
     /**
      * True if the integrator configured an authenticated path to 1Click (an API key, a proxy
-     * base url or a quote provider). A custom fetch alone is not one (D8a): it may only log or
-     * wrap requests. Sets the confidentiality default (D8), the app fee limit (K6) and the app
-     * fee echo rule (W1).
+     * base url or a quote provider). A custom fetch alone is not one. Sets the confidentiality
+     * default, the app fee limit and the app fee echo rule.
      *
      * @private
      * @type {boolean}
@@ -82,14 +92,14 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     private _authenticated;
     /**
      * The validated app fees: at most 475 bps in total in pure keyless mode (1Click adds 25 bps,
-     * 500 bps total cap), at most 500 bps on an authenticated path (K6).
+     * 500 bps total cap), at most 500 bps on an authenticated path. Undefined if none are configured.
      *
      * @protected
      * @type {AppFee[] | undefined}
      */
     protected _appFees: AppFee[] | undefined;
     /**
-     * The 1Click quote signing public key (K7).
+     * The 1Click quote signing public key ('ed25519:<base58>') quotes are verified against.
      *
      * @protected
      * @type {string}
@@ -110,19 +120,23 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
      */
     private _detectedChain;
     /**
-     * Quotes the estimated costs and output of a swidge operation. Uses a dry 1Click quote: no
-     * deposit address is created. The quote's signature and echoed request are verified (S1, S2).
-     * The network fee is estimated with the account (if it can). A quote does not need a balance:
-     * if the estimate fails (e.g. the wallet cannot simulate a transfer it cannot pay), the quote
-     * is returned without the network fee and 'networkFeeEstimate' says why.
+     * Quotes the estimated costs and output of a swidge operation. Returns a non-binding quote; the
+     * actual execution is performed by {@link swidge}.
+     *
+     * Uses a dry 1Click quote: no deposit address is created. The quote's signature and echoed
+     * request are verified. The network fee is estimated with the account (if it can). A quote
+     * does not need a balance: if the estimate fails (e.g. the wallet cannot simulate a transfer it
+     * cannot pay), the quote is returned without the network fee and 'networkFeeEstimate' says why.
      *
      * @param {NearIntentsSwidgeOptions} options - The swidge options.
      * @returns {Promise<NearIntentsSwidgeQuote>} The quoted swidge details.
      * @throws {DisposalError} If the account has been disposed (passed through unchanged).
      * @throws {PolicyViolationError} If a wallet policy denies the estimate (passed through unchanged).
-     * @throws {AccountRequiredError} If 'useMaxAmount' is set and no account is bound.
      * @throws {ReadOnlyAccountRequiredError} If no account is bound and the 'refundAddress' option is missing.
-     * @throws {ValueError} If the swidge options are not valid (including recipient and refund address formats), or 1Click rejects the request (unsupported pair, amount too low, invalid recipient).
+     * @throws {ReadOnlyAccountRequiredError} If 'useMaxAmount' is set and no account is bound.
+     * @throws {ReadOnlyAccountRequiredError} If 'useMaxAmount' is set and the account cannot read balances or estimate fees.
+     * @throws {ValueError} If the swidge options are not valid (including recipient and refund address formats).
+     * @throws {OneClickRequestError} If 1Click rejects the request (unsupported pair, amount too low, invalid recipient).
      * @throws {InvalidTokenError} If the from or to token is not supported by 1Click on its chain.
      * @throws {QuoteVerificationError} If the quote's signature is invalid or the quote does not match the request.
      * @throws {ProviderError} If the 1Click API (or the quote provider) fails.
@@ -130,11 +144,13 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
      */
     quoteSwidge(options: NearIntentsSwidgeOptions): Promise<NearIntentsSwidgeQuote>;
     /**
-     * Executes a swidge operation: requests a live 1Click quote, verifies it (signature, echoed
-     * request, amounts, deposit address, age), checks the balance covers the quoted input and the
-     * gas, sends exactly the quoted input amount to the quote's deposit address, then reports the
-     * deposit to 1Click. Resolves when the deposit is broadcast, not when the swap settles;
-     * follow it with {@link getSwidgeStatus} or {@link waitForCompletion}.
+     * Executes a swidge operation.
+     *
+     * Requests a live 1Click quote, verifies it (signature, echoed request, amounts, deposit
+     * address, age), checks the balance covers the quoted input and the gas, sends exactly the
+     * quoted input amount to the quote's deposit address, then reports the deposit to 1Click.
+     * Resolves when the deposit is broadcast, not when the swap settles; follow it with
+     * {@link getSwidgeStatus} or {@link waitForCompletion}.
      *
      * @param {NearIntentsSwidgeOptions} options - The swidge options.
      * @param {SwidgeProtocolConfig} [config] - Optional fee caps for this call (maxNetworkFeeBps, maxProtocolFeeBps).
@@ -142,7 +158,9 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
      * @throws {AccountRequiredError} If no account able to send transactions is bound.
      * @throws {DisposalError} If the account has been disposed: checked before any quote when the account exposes 'disposed', otherwise the wallet's error is passed through unchanged.
      * @throws {PolicyViolationError} If a wallet policy denies the deposit (passed through unchanged).
-     * @throws {ValueError} If the swidge options are not valid, the deposit needs a memo the account cannot attach, or 1Click rejects the request.
+     * @throws {ValueError} If the swidge options are not valid.
+     * @throws {ValueError} If the deposit needs a memo the account cannot attach.
+     * @throws {OneClickRequestError} If 1Click rejects the request (unsupported pair, amount too low, invalid recipient).
      * @throws {InvalidTokenError} If the from or to token is not supported by 1Click on its chain.
      * @throws {QuoteVerificationError} If the quote's signature is invalid, the quote does not match the request, or the deposit address is not valid.
      * @throws {QuoteExpiredError} If the quote is past its deadline or older than 'maxQuoteAgeMs'; request a new quote.
@@ -150,21 +168,25 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
      * @throws {ProviderError} If the 1Click API (or the quote provider) fails.
      * @throws {SwidgeError} If the quoted minimum output is below 'minAmountOut' (COULD_NOT_MET_THRESHOLD), the token balance does not cover the input (INSUFFICIENT_TOKEN_BALANCE), or the native balance does not cover the input and gas (INSUFFICIENT_BALANCE). The balance is checked before the live quote, so an account that cannot pay gets no deposit address; the check is skipped if the account cannot read balances.
      * @throws {ProviderError} If the wallet fails to read a balance (reason BALANCE_READ_FAILED), to estimate the deposit's network fee (NETWORK_FEE_ESTIMATE_FAILED) or to send the deposit (DEPOSIT_SEND_FAILED) with an error that is not a WDK error; the original error is the 'cause'. WDK errors from the wallet pass through unchanged.
-     * @throws {MaximumFeeExceededError} If the network or protocol fee exceeds the configured cap.
+     * @throws {MaximumFeeExceededError} Only when a fee cap is set ('maxNetworkFeeBps' or 'maxProtocolFeeBps', per call or in the configuration): if the capped fee exceeds it.
+     * @throws {MaximumFeeExceededError} Only when a fee cap is set: if a capped fee in another token than the input cannot be priced (1Click has no USD price for it).
      */
     swidge(options: NearIntentsSwidgeOptions, config?: SwidgeProtocolConfig): Promise<NearIntentsSwidgeResult>;
     /**
-     * Computes the max. amount of a token the bound account can swidge (M3): the balance minus
-     * the network fee estimate times 'maxAmountFeeMultiplier' (default 1.5), never negative, when
-     * the fee is paid from that token (native gas on a native send, or a gasless account paying
-     * its fee in the same token); otherwise the full balance (token deposits with native gas,
-     * sponsored accounts, gasless fees paid in another token). Works with read-only accounts. Pass the result as
-     * 'fromTokenAmount', or use the 'useMaxAmount' swidge option to also requote on drift (M4).
+     * Computes the max. amount of a token the bound account can swidge: the balance minus the
+     * network fee estimate times 'maxAmountFeeMultiplier' (default 1.5), never negative, when the
+     * fee is paid from that token (native gas on a native send, or a gasless account paying its
+     * fee in the same token); otherwise the full balance (token deposits with native gas,
+     * sponsored accounts, gasless fees paid in another token). Works with read-only accounts. Pass
+     * the result as 'fromTokenAmount', or use the 'useMaxAmount' swidge option to also requote when
+     * the balance or gas changes before the deposit.
      *
-     * @param {MaxSwidgeAmountOptions} options - The options.
+     * @param {MaxSwidgeAmountOptions} options - The source token, and optionally the source chain and fee multiplier.
      * @returns {Promise<bigint>} The max. amount, in base units.
-     * @throws {AccountRequiredError} If no account is bound, or it cannot read balances or estimate fees.
-     * @throws {ValueError} If the options are not valid or the source chain cannot be determined.
+     * @throws {ReadOnlyAccountRequiredError} If no account is bound.
+     * @throws {ReadOnlyAccountRequiredError} If the account cannot read balances or estimate fees.
+     * @throws {ValueError} If the options are not valid.
+     * @throws {ValueError} If the source chain cannot be determined.
      * @throws {InvalidTokenError} If the token is not supported by 1Click on the source chain.
      * @throws {ProviderError} If the 1Click token list cannot be fetched, or the wallet fails to read the balance (BALANCE_READ_FAILED) or to estimate the gas reserve (NETWORK_FEE_ESTIMATE_FAILED) with an error that is not a WDK error ('cause' holds it).
      * @throws {SwidgeError} If the wallet cannot estimate the gas reserve because the balance does not cover the gas (INSUFFICIENT_BALANCE).
@@ -178,23 +200,26 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
      * whose wallet returns an operation id instead of the on-chain hash ('hashType'). Optional:
      * 1Click also detects deposits on its own.
      *
-     * @param {string} id - The swidge id returned by swidge.
+     * @param {string} id - The swidge id returned by swidge: the deposit address, or '<address>#<memo>' when the quote had a memo.
      * @param {string} txHash - The on-chain hash of the deposit transaction.
-     * @returns {Promise<void>}
-     * @throws {ValueError} If the id or hash is not valid, or 1Click rejects the report.
+     * @returns {Promise<void>} Resolves once 1Click accepted the report.
+     * @throws {ValueError} If the id is not valid.
+     * @throws {ValueError} If the transaction hash is not a non-empty string.
+     * @throws {OneClickRequestError} If 1Click rejects the report.
      * @throws {ProviderError} If the 1Click API fails.
      */
     reportDepositTransaction(id: string, txHash: string): Promise<void>;
     /**
      * Polls the status of a swidge until it is final ('completed', 'refunded', 'failed',
-     * 'expired') or, by default, 'action-required' (S9). A 404 counts as pending during
+     * 'expired') or, by default, 'action-required'. A 404 counts as pending during
      * 'notFoundGraceMs' (1Click may not have seen the deposit yet). Transient API failures
      * (network errors, timeouts, HTTP 429 and 5xx) are polled through until 'timeoutMs'.
      *
-     * @param {string} id - The swidge id returned by swidge.
+     * @param {string} id - The swidge id returned by swidge: the deposit address, or '<address>#<memo>' when the quote had a memo.
      * @param {WaitForCompletionOptions} [options] - The polling options.
-     * @returns {Promise<NearIntentsSwidgeStatusResult>} The last status.
-     * @throws {ValueError} If the id or the options are not valid.
+     * @returns {Promise<NearIntentsSwidgeStatusResult>} The last polled status: a final one, or 'action-required' when 'returnOnActionRequired' is true.
+     * @throws {ValueError} If the id is not valid.
+     * @throws {ValueError} If an option is not valid.
      * @throws {TimeoutError} If the swidge is not final after 'timeoutMs'.
      * @throws {NoSuchElementError} If 1Click still does not know the id after 'notFoundGraceMs'.
      * @throws {ProviderError} If the 1Click API fails with a non-transient error.
@@ -202,14 +227,15 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
      */
     waitForCompletion(id: string, options?: WaitForCompletionOptions): Promise<NearIntentsSwidgeStatusResult>;
     /**
-     * Retrieves the current status of an in-flight swidge (A5): PENDING_DEPOSIT, KNOWN_DEPOSIT_TX
-     * and PROCESSING map to 'pending'. PENDING_DEPOSIT past the quote deadline maps to 'expired',
-     * with 'derived: true': 'expired' is not a 1Click status, the module derives it from the
-     * deadline ('rawStatus' stays PENDING_DEPOSIT);
-     * INCOMPLETE_DEPOSIT maps to 'action-required' with the shortfall and deadline; SUCCESS to
-     * 'completed'; REFUNDED to 'refunded'; FAILED to 'failed'; unknown statuses to 'pending'.
+     * Retrieves the current status of an in-flight swidge.
      *
-     * @param {string} id - The swidge id returned by swidge (the deposit address).
+     * PENDING_DEPOSIT, KNOWN_DEPOSIT_TX and PROCESSING map to 'pending'. PENDING_DEPOSIT past the
+     * quote deadline maps to 'expired', with 'derived: true': 'expired' is not a 1Click status, the
+     * module derives it from the deadline ('rawStatus' stays PENDING_DEPOSIT). INCOMPLETE_DEPOSIT
+     * maps to 'action-required' with the shortfall and deadline; SUCCESS to 'completed'; REFUNDED
+     * to 'refunded'; FAILED to 'failed'; unknown statuses to 'pending'.
+     *
+     * @param {string} id - The swidge id returned by swidge: the deposit address, or '<address>#<memo>' when the quote had a memo.
      * @param {SwidgeStatusOptions} [options] - Optional source and destination chain hints, used to label transactions.
      * @returns {Promise<NearIntentsSwidgeStatusResult>} The current swidge status.
      * @throws {ValueError} If the id is not valid.
@@ -218,9 +244,11 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
      */
     getSwidgeStatus(id: string, options?: SwidgeStatusOptions): Promise<NearIntentsSwidgeStatusResult>;
     /**
-     * Retrieves the chains supported for swidge operations, read from the live 1Click token
-     * list. Every listed chain is a valid destination; 'sourceSupported' marks the chains this
-     * module can deposit from (EVM, Bitcoin, Solana, TON, Tron, Aptos).
+     * Retrieves the chains supported by the provider for swidge operations.
+     *
+     * The chains are read from the live 1Click token list. Every listed chain is a valid
+     * destination; 'sourceSupported' marks the chains this module can deposit from (EVM, Bitcoin,
+     * Solana, TON, Tron, Aptos).
      *
      * @returns {Promise<NearIntentsSupportedChain[]>} The supported chains.
      * @throws {ProviderError} If the 1Click API fails to return the token list.
@@ -265,6 +293,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
      * @param {unknown} fromChainOption - The per-call 'fromChain' option.
      * @returns {Promise<string>} The 1Click source chain id.
      * @throws {ValueError} If the source chain cannot be determined, is unknown, or is not a supported source chain.
+     * @throws {ProviderError} If an EVM account's provider fails to return its chain id (reason CHAIN_ID_READ_FAILED).
      */
     private _resolveSourceChain;
     /**
@@ -362,11 +391,9 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
      */
     private _verifyQuote;
     /**
-     * Checks the app fees 1Click echoed against the requested ones (S1, W1). The recipients must
-     * match exactly and in the same order. Each echoed fee must equal the requested fee or, in
-     * keyless mode only, half of it (rounded down or up): live keyless quotes echo 'fee: 50' as 25
-     * and 25 as 13, while the output impact stays about the requested fee. So a keyless
-     * 'fee: 1' may be echoed as 0 (floor of 1/2); this is accepted, as the echo is not the charge.
+     * Checks the app fees 1Click returned in the quote against the requested ones. The
+     * recipients must match exactly and in the same order. Each returned fee must equal the
+     * requested fee or, keyless only, half of it (rounded down or up).
      *
      * @private
      * @param {AppFee[] | undefined} requested - The requested app fees.
@@ -470,6 +497,24 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
      */
     private _readBalance;
     /**
+     * Reads the paymaster token balance of a gasless account.
+     *
+     * @private
+     * @param {any} account - A gasless account with getPaymasterTokenBalance().
+     * @returns {Promise<bigint>} The paymaster token balance.
+     */
+    private _readPaymasterBalance;
+    /**
+     * Types a failed balance read: WDK, policy and disposal errors pass through unchanged, any
+     * other error is wrapped with the original as 'cause'.
+     *
+     * @private
+     * @param {unknown} error - The wallet's error.
+     * @param {string} what - Which balance failed, for the message.
+     * @returns {unknown} The error to throw.
+     */
+    private _balanceReadError;
+    /**
      * Checks, before a live quote creates a deposit address, that the source balance can cover
      * the input: balance >= amount for exact-in and flex-input swaps, balance > 0 for exact-out
      * swaps (the input is known only from the quote). The gas is checked after the quote, with the
@@ -488,8 +533,9 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
      */
     private _estimateFailedError;
     /**
-     * Types a failed deposit send. Policy, disposal and other WDK errors pass through unchanged;
-     * anything else is wrapped with the original as 'cause'. A send may have been broadcast before
+     * Types a failed deposit send. Policy and disposal errors pass through unchanged; other WDK
+     * errors pass through as the same instance with 'id' and 'depositAddress' added; anything
+     * else is wrapped with the original as 'cause'. A send may have been broadcast before
      * it failed (e.g. a timeout), so the message says to check the status before retrying; the
      * deposit address stays marked used.
      *
@@ -523,7 +569,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
      * @param {bigint} [knownFee] - A fee estimate of the real deposit; the reserve covers the larger of it and a fresh estimate.
      * @param {number} [multiplier] - The fee multiplier (default: the configuration, else 1.5).
      * @returns {Promise<bigint>} The max. amount.
-     * @throws {AccountRequiredError} If the account cannot read balances or estimate fees.
+     * @throws {ReadOnlyAccountRequiredError} If the account cannot read balances or estimate fees.
      */
     private _computeMaxAmount;
     /**
@@ -593,13 +639,11 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
      * @param {string | undefined} depositMemo - The deposit memo.
      * @param {bigint} amount - The deposit amount (always the quoted amountIn).
      * @returns {Promise<{ hash?: string, fee?: bigint }>} The wallet's result.
-     * @throws {AssertionError} If the amount or address is not the quote's (M1); never expected.
      */
     private _sendDeposit;
     /**
-     * Builds the itemised fees (A4). Affiliate fees are listed as requested; the payout split
-     * between the recipient and 1Click (keyed: 50/50 by default) is per 1Click docs, to be
-     * confirmed in the mainnet test.
+     * Builds the itemised fees: the deposit's network fee estimate, the 1Click withdrawal fee
+     * and each app fee as requested.
      *
      * @private
      * @param {QuoteContext} context - The quote context.
@@ -656,15 +700,19 @@ export type SwidgeSupportedTokensOptions = import("@tetherto/wdk-wallet/protocol
 export type OneClickToken = import("./one-click-client.js").OneClickToken;
 export type TokenSnapshot = import("./token-registry.js").TokenSnapshot;
 export type AppFee = import("./referral.js").AppFee;
+export type AccountFeeProfile = import("./account-types.js").AccountFeeProfile;
 /**
- * A function that fetches a 1Click quote on the integrator's backend (D3). It receives the
+ * A function that fetches a 1Click quote on the integrator's backend. It receives the
  * complete POST /v0/quote request body built by the module (with the referral already set) and
  * must return the 1Click quote response unchanged.
  */
 export type QuoteProvider = (request: any) => Promise<any>;
+/**
+ * The configuration of the NEAR Intents swidge protocol.
+ */
 export type NearIntentsSwidgeProtocolConfig = {
     /**
-     * - 1Click partner key (JWT), sent as X-API-Key. Expected for production; without it quotes are keyless, public only, and carry the keyless fee. A key used in a client app can be extracted from it: prefer 'baseUrl' or 'quoteProvider' there. See https://docs.near-intents.org/integration/distribution-channels/1click-api/authentication
+     * - 1Click partner key (JWT), sent as X-API-Key. Expected for production; without it quotes are keyless and public only. A key used in a client app can be extracted from it: prefer 'baseUrl' or 'quoteProvider' there.
      */
     apiKey?: string;
     /**
@@ -684,7 +732,7 @@ export type NearIntentsSwidgeProtocolConfig = {
      */
     appName?: string;
     /**
-     * - App fees (integer bps). Total at most 475 bps keyless (a custom 'fetch' alone is keyless) and 500 bps with an authenticated path ('apiKey', 'baseUrl', 'quoteProvider'). Keyless, 1Click echoes half of each fee in the quote; see 'appFeesEchoed'.
+     * - App fees (integer bps). Total at most 475 bps keyless (a custom 'fetch' alone is keyless) and 500 bps with an authenticated path ('apiKey', 'baseUrl', 'quoteProvider').
      */
     appFees?: AppFee[];
     /**
@@ -744,10 +792,18 @@ export type NearIntentsSwidgeProtocolConfig = {
      */
     maxQuoteAgeMs?: number;
     /**
-     * - Native max sends keep this multiple of the network fee estimate for gas (default: 1.5, min. 1).
+     * - Native max sends keep this multiple of the network fee estimate for gas (default: 1.5, min. 1, max. 100).
      */
     maxAmountFeeMultiplier?: number;
 };
+/**
+ * The 1Click swap type: 'EXACT_INPUT' (exact input amount), 'EXACT_OUTPUT' (exact output
+ * amount) or 'FLEX_INPUT' (any deposit from 'minAmountIn' up is swapped).
+ */
+export type NearIntentsSwapType = "EXACT_INPUT" | "EXACT_OUTPUT" | "FLEX_INPUT";
+/**
+ * The NEAR Intents specific swidge options, added to the base swidge options.
+ */
 export type NearIntentsSwidgeExtraOptions = {
     /**
      * - Overrides the configured or detected source chain.
@@ -756,7 +812,7 @@ export type NearIntentsSwidgeExtraOptions = {
     /**
      * - 'FLEX_INPUT' requests a flexible-input swap (needs 'fromTokenAmount'; deposits from 'minAmountIn' up are swapped, smaller ones refunded). 'EXACT_INPUT' / 'EXACT_OUTPUT' may be passed if they match the amount option (they override a 'FLEX_INPUT' configuration). 'ANY_INPUT' is not supported.
      */
-    swapType?: "EXACT_INPUT" | "EXACT_OUTPUT" | "FLEX_INPUT";
+    swapType?: NearIntentsSwapType;
     /**
      * - Overrides the 'confidential' configuration (and its default) for this call.
      */
@@ -766,20 +822,26 @@ export type NearIntentsSwidgeExtraOptions = {
      */
     useMaxAmount?: boolean;
 };
+/**
+ * The options of {@link NearIntentsSwidgeProtocol#getMaxSwidgeAmount}.
+ */
 export type MaxSwidgeAmountOptions = {
     /**
      * - The source token ('native', a contract address or a 1Click asset id).
      */
     fromToken: string;
     /**
-     * - The source chain (default: configured or detected).
+     * - The source chain (default: the configured 'fromChain', else the chain detected from the account).
      */
     fromChain?: string | number;
     /**
-     * - Overrides the 'maxAmountFeeMultiplier' configuration.
+     * - Overrides the 'maxAmountFeeMultiplier' configuration for this call (a number between 1 and 100).
      */
     feeMultiplier?: number;
 };
+/**
+ * The options of {@link NearIntentsSwidgeProtocol#waitForCompletion}.
+ */
 export type WaitForCompletionOptions = {
     /**
      * - The polling interval, in ms (default: 5000).
@@ -810,16 +872,22 @@ export type WaitForCompletionOptions = {
      */
     statusOptions?: SwidgeStatusOptions;
 };
+/**
+ * The options of a NEAR Intents swidge: the base swidge options plus the NEAR Intents specific ones.
+ */
 export type NearIntentsSwidgeOptions = SwidgeOptions & NearIntentsSwidgeExtraOptions;
+/**
+ * The NEAR Intents specific fields of a swidge quote.
+ */
 export type NearIntentsSwidgeQuoteExtras = {
     /**
      * - The minimum input 1Click accepts (differs from fromTokenAmount for exact-out quotes).
      */
     minAmountIn: bigint;
     /**
-     * - The 1Click swap type.
+     * - The 1Click swap type the quote was made with.
      */
-    swapType: "EXACT_INPUT" | "EXACT_OUTPUT" | "FLEX_INPUT";
+    swapType: NearIntentsSwapType;
     /**
      * - True if the swap is confidential ('basic'); false if public.
      */
@@ -833,7 +901,7 @@ export type NearIntentsSwidgeQuoteExtras = {
      */
     networkFeeMode: NetworkFeeMode;
     /**
-     * - The app fees as 1Click echoed them in the quote (empty if none). Keyless, 1Click echoes half of each requested fee (e.g. 50 as 25; observed 2026-12-08 and 2026-12-16). This differs from the NEAR Intents docs, which say the full fee is paid; the payout is being confirmed with 1Click. See https://docs.near-intents.org/integration/distribution-channels/1click-api/fee-config
+     * - The app fees as 1Click returned them in the quote (empty if none).
      */
     appFeesEchoed: AppFee[];
     /**
@@ -868,12 +936,18 @@ export type NetworkFeeEstimate = {
     cause?: Error;
 };
 /**
- * How the account pays the deposit's network fee (D18): 'native' (the chain's gas token),
+ * How the account pays the deposit's network fee: 'native' (the chain's gas token),
  * 'token' (gasless accounts that pay in a token, e.g. an ERC-4337 paymaster token, a Tron
  * gas-free or TON gasless relay fee), or 'sponsored' (a sponsor pays, nothing is deducted).
  */
 export type NetworkFeeMode = "native" | "token" | "sponsored";
+/**
+ * A NEAR Intents swidge quote: the base swidge quote plus the NEAR Intents specific fields.
+ */
 export type NearIntentsSwidgeQuote = SwidgeQuote & NearIntentsSwidgeQuoteExtras;
+/**
+ * The NEAR Intents specific fields of a swidge result.
+ */
 export type NearIntentsSwidgeResultExtras = {
     /**
      * - The 1Click deposit address the funds were sent to.
@@ -884,9 +958,9 @@ export type NearIntentsSwidgeResultExtras = {
      */
     depositMemo?: string;
     /**
-     * - The 1Click swap type.
+     * - The 1Click swap type the quote was made with.
      */
-    swapType: "EXACT_INPUT" | "EXACT_OUTPUT" | "FLEX_INPUT";
+    swapType: NearIntentsSwapType;
     /**
      * - The minimum input 1Click accepts; a smaller deposit is refunded.
      */
@@ -904,7 +978,7 @@ export type NearIntentsSwidgeResultExtras = {
      */
     networkFeeMode: NetworkFeeMode;
     /**
-     * - The app fees as 1Click echoed them in the quote (empty if none); see NearIntentsSwidgeQuote.
+     * - The app fees as 1Click returned them in the quote (empty if none).
      */
     appFeesEchoed: AppFee[];
     /**
@@ -940,7 +1014,7 @@ export type NearIntentsSwidgeResultExtras = {
      */
     estimatedDuration?: number;
     /**
-     * - True if a max send was requoted because the balance or gas no longer covered the first quote (M4). 'fromTokenAmount' and 'quoteResponse' are those of the new quote.
+     * - True if a max send was requoted because the balance or gas no longer covered the first quote. 'fromTokenAmount' and 'quoteResponse' are those of the new quote.
      */
     requoted: boolean;
     /**
@@ -948,10 +1022,16 @@ export type NearIntentsSwidgeResultExtras = {
      */
     initialFromTokenAmount?: bigint;
 };
+/**
+ * A NEAR Intents swidge result: the base swidge result plus the NEAR Intents specific fields.
+ */
 export type NearIntentsSwidgeResult = SwidgeResult & NearIntentsSwidgeResultExtras;
+/**
+ * The action a swidge in the 'action-required' status needs: the deposit is incomplete.
+ */
 export type NearIntentsActionRequired = {
     /**
-     * - Why action is required.
+     * - Why action is required: the deposit address received less than the quoted input.
      */
     reason: "INCOMPLETE_DEPOSIT";
     /**
@@ -971,17 +1051,20 @@ export type NearIntentsActionRequired = {
      */
     deadline?: number;
     /**
-     * - The deposit address.
+     * - The 1Click deposit address the shortfall must be sent to.
      */
     depositAddress: string;
     /**
-     * - The deposit memo, if any.
+     * - The deposit memo to attach to the shortfall transfer, if any.
      */
     depositMemo?: string;
 };
+/**
+ * The NEAR Intents specific fields of a swidge status.
+ */
 export type NearIntentsSwidgeStatusExtras = {
     /**
-     * - The raw 1Click status.
+     * - The status as 1Click reported it (e.g. 'PENDING_DEPOSIT', 'SUCCESS'), before mapping to the WDK status.
      */
     rawStatus: string;
     /**
@@ -999,7 +1082,7 @@ export type NearIntentsSwidgeStatusExtras = {
     /**
      * - The 1Click swap type, if 1Click returned the quote.
      */
-    swapType?: "EXACT_INPUT" | "EXACT_OUTPUT" | "FLEX_INPUT";
+    swapType?: NearIntentsSwapType;
     /**
      * - The minimum input of the quote; for FLEX_INPUT, smaller deposits are refunded.
      */
@@ -1021,14 +1104,27 @@ export type NearIntentsSwidgeStatusExtras = {
      */
     actionRequired?: NearIntentsActionRequired;
 };
+/**
+ * A NEAR Intents swidge status: the base swidge status plus the NEAR Intents specific fields.
+ */
 export type NearIntentsSwidgeStatusResult = SwidgeStatusResult & NearIntentsSwidgeStatusExtras;
+/**
+ * A chain listed by 1Click. 'sourceSupported' is true if this module can deposit from it.
+ */
 export type NearIntentsSupportedChain = SwidgeSupportedChain & {
     sourceSupported: boolean;
 };
+/**
+ * A token listed by 1Click, with its 1Click asset id ('assetId') and, when 1Click has one, its
+ * USD price ('priceUsd').
+ */
 export type NearIntentsSupportedToken = SwidgeSupportedToken & {
     assetId: string;
     priceUsd?: number;
 };
+/**
+ * The resolved chains, tokens and settings of a quote request.
+ */
 export type QuoteContext = {
     /**
      * - The 1Click source chain id.
@@ -1039,21 +1135,21 @@ export type QuoteContext = {
      */
     destinationChain: string;
     /**
-     * - The source token.
+     * - The 1Click token sent from the source chain.
      */
     originToken: OneClickToken;
     /**
-     * - The destination token.
+     * - The 1Click token received on the destination chain.
      */
     destinationToken: OneClickToken;
     /**
-     * - The requested amount.
+     * - The requested amount, in base units: the input for exact-in and flex-input swaps, the output for exact-out swaps.
      */
     amount: bigint;
     /**
-     * - The swap type.
+     * - The 1Click swap type of the request.
      */
-    swapType: "EXACT_INPUT" | "EXACT_OUTPUT" | "FLEX_INPUT";
+    swapType: NearIntentsSwapType;
     /**
      * - True if the quote requests confidentiality 'basic'.
      */
@@ -1063,7 +1159,7 @@ export type QuoteContext = {
      */
     address: string | undefined;
     /**
-     * - The token list snapshot.
+     * - The 1Click token list snapshot the tokens were resolved from.
      */
     snapshot: TokenSnapshot;
 };

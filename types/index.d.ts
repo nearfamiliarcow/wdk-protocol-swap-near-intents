@@ -33,6 +33,13 @@ export type QuoteProvider = import("./src/near-intents-swidge-protocol.js").Quot
 export type MaxSwidgeAmountOptions = import("./src/near-intents-swidge-protocol.js").MaxSwidgeAmountOptions;
 export type WaitForCompletionOptions = import("./src/near-intents-swidge-protocol.js").WaitForCompletionOptions;
 export type NetworkFeeMode = import("./src/near-intents-swidge-protocol.js").NetworkFeeMode;
+export type NetworkFeeEstimate = import("./src/near-intents-swidge-protocol.js").NetworkFeeEstimate;
+export type NearIntentsSwidgeQuoteExtras = import("./src/near-intents-swidge-protocol.js").NearIntentsSwidgeQuoteExtras;
+export type NearIntentsSwidgeResultExtras = import("./src/near-intents-swidge-protocol.js").NearIntentsSwidgeResultExtras;
+export type NearIntentsSwidgeStatusExtras = import("./src/near-intents-swidge-protocol.js").NearIntentsSwidgeStatusExtras;
 export type AppFee = import("./src/referral.js").AppFee;
+export type OneClickErrorDetails = import("./src/errors.js").OneClickErrorDetails;
+export { AccountRequiredError, BridgeError, BridgeErrorReason, DisposalError, InvalidTokenError, MaximumFeeExceededError, NoSuchElementError, ProviderError, ProviderRequiredError, ReadOnlyAccountRequiredError, SwapError, SwapErrorReason, SwidgeError, SwidgeErrorReason, ValueError } from "@tetherto/wdk-wallet/protocols";
+export { ProviderErrorReason, TimeoutError } from "@tetherto/wdk-wallet";
 export { ConfidentialSwapError, ConfidentialSwapErrorReason, OneClickApiError, OneClickRequestError, QuoteAlreadyUsedError, QuoteExpiredError, QuoteVerificationError, QuoteVerificationErrorReason } from "./src/errors.js";
 export { DEFAULT_QUOTE_SIGNING_PUBLIC_KEY, verifyQuoteSignature } from "./src/quote-signature.js";

@@ -1,5 +1,5 @@
 // Stand-in for '@tetherto/wdk-wallet-evm' in the README example tests (jest moduleNameMapper):
-// a wallet manager whose accounts are the mock accounts of tests/helpers.js (Base, chain id 8453).
+// a wallet manager whose accounts are the mock accounts of tests/helpers.js (Ethereum, chain id 1).
 
 import { createAccount } from '../helpers.js'
 
@@ -11,7 +11,7 @@ export default class WalletManagerEvm {
   }
 
   async getAccount () {
-    const account = createAccount()
+    const account = createAccount({ chainId: 1n })
     created.push({ account, config: this.config })
     return account
   }

@@ -48,9 +48,34 @@
 /** @typedef {import('./src/near-intents-swidge-protocol.js').MaxSwidgeAmountOptions} MaxSwidgeAmountOptions */
 /** @typedef {import('./src/near-intents-swidge-protocol.js').WaitForCompletionOptions} WaitForCompletionOptions */
 /** @typedef {import('./src/near-intents-swidge-protocol.js').NetworkFeeMode} NetworkFeeMode */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').NetworkFeeEstimate} NetworkFeeEstimate */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').NearIntentsSwidgeQuoteExtras} NearIntentsSwidgeQuoteExtras */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').NearIntentsSwidgeResultExtras} NearIntentsSwidgeResultExtras */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').NearIntentsSwidgeStatusExtras} NearIntentsSwidgeStatusExtras */
 /** @typedef {import('./src/referral.js').AppFee} AppFee */
+/** @typedef {import('./src/errors.js').OneClickErrorDetails} OneClickErrorDetails */
 
 export { default } from './src/near-intents-swidge-protocol.js'
+
+export {
+  AccountRequiredError,
+  BridgeError,
+  BridgeErrorReason,
+  DisposalError,
+  InvalidTokenError,
+  MaximumFeeExceededError,
+  NoSuchElementError,
+  ProviderError,
+  ProviderRequiredError,
+  ReadOnlyAccountRequiredError,
+  SwapError,
+  SwapErrorReason,
+  SwidgeError,
+  SwidgeErrorReason,
+  ValueError
+} from '@tetherto/wdk-wallet/protocols'
+
+export { ProviderErrorReason, TimeoutError } from '@tetherto/wdk-wallet'
 
 export {
   ConfidentialSwapError,

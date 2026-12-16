@@ -292,19 +292,14 @@ describe('deposit memos (S6, D11)', () => {
   })
 })
 
-describe('network fee notes (S10)', () => {
-  test('Tron and TON fee estimates note the first-time recipient cost', async () => {
-    const tron = setup({ account: createAccount({ className: 'WalletAccountTron', address: TRON_ADDRESS }) })
-    const tronQuote = await tron.protocol.quoteSwidge({ ...NATIVE, fromTokenAmount: 10_000_000n, recipient: EVM_ADDRESS })
-    expect(tronQuote.fees[0]).toMatchObject({ type: 'network', chain: 'tron', description: expect.stringMatching(/unactivated Tron address/) })
-
-    const ton = setup({ account: tonAccount() })
-    const tonQuote = await ton.protocol.quoteSwidge(TON_NATIVE)
-    expect(tonQuote.fees[0].description).toMatch(/jetton wallet/)
-
-    const evm = setup()
-    const evmQuote = await evm.protocol.quoteSwidge(EXACT_IN)
-    expect(evmQuote.fees[0].description).toBe('Estimated gas of the deposit transaction on the source chain.')
+describe('network fee description', () => {
+  test.each([
+    ['Tron', () => setup({ account: createAccount({ className: 'WalletAccountTron', address: TRON_ADDRESS }) }), { ...NATIVE, fromTokenAmount: 10_000_000n, recipient: EVM_ADDRESS }],
+    ['TON', () => setup({ account: tonAccount() }), TON_NATIVE],
+    ['EVM', () => setup(), EXACT_IN]
+  ])('a %s fee estimate is one plain sentence', async (_, make, options) => {
+    const quote = await make().protocol.quoteSwidge(options)
+    expect(quote.fees[0]).toMatchObject({ type: 'network', description: 'Estimated network fee of the deposit.' })
   })
 })
 

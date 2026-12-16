@@ -18,12 +18,12 @@ import NearIntentsSwidgeProtocol from '@defuse-protocol/wdk-protocol-swidge-near
 
 export async function createNearIntents (seedPhrase) {
   const wdk = new WDK(seedPhrase)
-    .registerWallet('base', WalletManagerEvm, { provider: 'https://mainnet.base.org' })
-    .registerProtocol('base', 'near-intents', NearIntentsSwidgeProtocol, {
+    .registerWallet('ethereum', WalletManagerEvm, { provider: 'https://ethereum-rpc.publicnode.com' })
+    .registerProtocol('ethereum', 'near-intents', NearIntentsSwidgeProtocol, {
       apiKey: process.env.NEAR_INTENTS_API_KEY, // 1Click partner key (JWT), from your config
       appName: process.env.APP_NAME // optional, see "Attribution and app fees"
     })
 
-  const account = await wdk.getAccount('base', 0)
+  const account = await wdk.getAccount('ethereum', 0)
   return account.getSwidgeProtocol('near-intents')
 }

@@ -1,5 +1,8 @@
 node_modules
 coverage
+tmp
+scripts
+REVIEW-WDK.md
 tests
 tsconfig.json
 .github

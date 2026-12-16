@@ -12,12 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-const BASE_USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913'
+const ETH_USDT = '0xdac17f958d2ee523a2206206994597c13d831ec7'
 const ARB_USDT0 = '0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9'
 
 export async function payInUsdt (nearIntents, { merchant, price }) {
   const options = {
-    fromToken: BASE_USDC,
+    fromToken: ETH_USDT,
     toToken: ARB_USDT0,
     toChain: 'arbitrum',
     recipient: merchant,
@@ -25,7 +25,7 @@ export async function payInUsdt (nearIntents, { merchant, price }) {
   }
 
   const quote = await nearIntents.quoteSwidge(options)
-  console.log('The user pays', quote.fromTokenAmount, 'USDC (base units)')
+  console.log('The user pays', quote.fromTokenAmount, 'USDT (base units)')
 
   return nearIntents.swidge(options)
 }

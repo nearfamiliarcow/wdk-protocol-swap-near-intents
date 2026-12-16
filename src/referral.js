@@ -31,26 +31,13 @@ export const APP_NAME_PLACEHOLDER = 'your-app-name'
 /** Max. length of the normalised app name, so that `<appName>-tether-wdk` fits in 57 characters. */
 export const MAX_APP_NAME_LENGTH = 46
 
-/**
- * Max. total fee of a 1Click quote, in basis points: the app fees plus 1Click's share, after
- * 1Click adds it (docs, 1Click API > Fee config: "the combined total cannot exceed 500 bps").
- */
+/** Max. total of all app fees on an authenticated path, in basis points. */
 export const MAX_TOTAL_FEE_BPS = 500
 
-/** The fee 1Click adds on top of the app fees when no API key is used (docs: "your fee plus 25 bps"). */
-export const KEYLESS_ONE_CLICK_FEE_BPS = 25
+/** Max. total of all app fees in keyless mode, in basis points. */
+export const MAX_KEYLESS_APP_FEE_BPS = 475
 
-/**
- * Max. total of all app fees in pure keyless mode: 500 - 25 = 475 bps (docs: 480 bps without
- * an API key is rejected, 480 + 25 = 505).
- */
-export const MAX_KEYLESS_APP_FEE_BPS = MAX_TOTAL_FEE_BPS - KEYLESS_ONE_CLICK_FEE_BPS
-
-/**
- * Max. total of all app fees on an authenticated path. With an API key 1Click's share is a
- * split of the app fee (50/50 by default, at least 20 bps for 1Click), not an addition, so the
- * local check stays at 500 bps; 1Click enforces the exact limit and a rejection maps to a ValueError.
- */
+/** Max. total of all app fees on an authenticated path, in basis points. */
 export const MAX_AUTHENTICATED_APP_FEE_BPS = MAX_TOTAL_FEE_BPS
 
 /** Format of a valid 1Click referral: lowercase letters and digits, joined by single '-', '_' or '.'. */
@@ -110,10 +97,9 @@ export function buildReferral (appName) {
 }
 
 /**
- * Validates the app fees (K6): integer basis points, non-empty recipients, and a total within
- * 1Click's 500 bps cap. In pure keyless mode 1Click adds 25 bps on top, so the app fees may total
- * at most 475 bps; on an authenticated path (API key, proxy or quote provider; a custom fetch
- * alone is keyless) the local limit is 500 bps.
+ * Validates the app fees: integer basis points, non-empty recipients, and a total of at most
+ * 475 bps keyless or 500 bps on an authenticated path (API key, proxy or quote provider; a
+ * custom fetch alone is keyless).
  *
  * @param {unknown} appFees - The app fees.
  * @param {{ authenticated?: boolean }} [options] - authenticated: true if an authenticated path is configured (default false, the stricter keyless limit).
@@ -147,12 +133,11 @@ export function validateAppFees (appFees, { authenticated = false } = {}) {
   })
 
   if (authenticated && total > MAX_AUTHENTICATED_APP_FEE_BPS) {
-    throw new ValueError(`The total of 'appFees' is ${total} bps; 1Click allows at most ${MAX_TOTAL_FEE_BPS} bps in total.`)
+    throw new ValueError(`The total of 'appFees' is ${total} bps; the module allows at most ${MAX_AUTHENTICATED_APP_FEE_BPS} bps with a key.`)
   }
 
   if (!authenticated && total > MAX_KEYLESS_APP_FEE_BPS) {
-    throw new ValueError(`The total of 'appFees' is ${total} bps; without an API key 1Click adds ${KEYLESS_ONE_CLICK_FEE_BPS} bps ` +
-      `and caps the total at ${MAX_TOTAL_FEE_BPS} bps, so app fees may total at most ${MAX_KEYLESS_APP_FEE_BPS} bps.`)
+    throw new ValueError(`The total of 'appFees' is ${total} bps; the module allows at most ${MAX_KEYLESS_APP_FEE_BPS} bps keyless.`)
   }
 
   return result.length > 0 ? result : undefined

@@ -16,10 +16,16 @@
 
 import { ProviderError, ValueError } from '@tetherto/wdk-wallet/protocols'
 
-/** Maximum number of characters of a response body kept on an error. */
+/**
+ * Maximum number of characters of a response body kept on an error.
+ *
+ * @internal
+ */
 export const MAX_ERROR_BODY_LENGTH = 500
 
 /**
+ * The details of a failed 1Click request.
+ *
  * @typedef {Object} OneClickErrorDetails
  * @property {string} method - The HTTP method of the failed request.
  * @property {string} path - The API path of the failed request (no query string, no host).
@@ -32,8 +38,8 @@ export const MAX_ERROR_BODY_LENGTH = 500
 /**
  * Copies the request details onto an error.
  *
- * @param {Error} error - The error.
- * @param {OneClickErrorDetails} details - The details.
+ * @param {Error} error - The error that receives the details.
+ * @param {OneClickErrorDetails} details - The request details to copy.
  */
 function assignDetails (error, details) {
   error.method = details.method
@@ -45,13 +51,13 @@ function assignDetails (error, details) {
 }
 
 /**
- * Thrown when the 1Click API cannot be reached, times out, answers with an unexpected HTTP
- * status, or returns a malformed body. Carries the HTTP status, the 1Click correlation id and
- * a truncated response body. Never carries the API key.
+ * An error that represents a failed call to the 1Click API: the API could not be reached, timed
+ * out, answered with an unexpected HTTP status, or returned a malformed body. Carries the HTTP
+ * status, the 1Click correlation id and a truncated response body. Never carries the API key.
  */
 export class OneClickApiError extends ProviderError {
   /**
-   * Creates a new 1Click api error.
+   * Creates a new 1Click API error.
    *
    * @param {string} message - The error's message.
    * @param {OneClickErrorDetails & { reason: string, cause?: unknown }} options - The error's details.
@@ -61,17 +67,41 @@ export class OneClickApiError extends ProviderError {
 
     this.name = 'OneClickApiError'
 
-    /** @type {string} */
+    /**
+     * The HTTP method of the failed request.
+     *
+     * @type {string}
+     */
     this.method = undefined
-    /** @type {string} */
+    /**
+     * The API path of the failed request (no query string, no host).
+     *
+     * @type {string}
+     */
     this.path = undefined
-    /** @type {number | undefined} */
+    /**
+     * The HTTP status code, if a response was received.
+     *
+     * @type {number | undefined}
+     */
     this.status = undefined
-    /** @type {string | undefined} */
+    /**
+     * The 1Click correlation id, if the response had one.
+     *
+     * @type {string | undefined}
+     */
     this.correlationId = undefined
-    /** @type {string | undefined} */
+    /**
+     * The response body, truncated to 500 characters.
+     *
+     * @type {string | undefined}
+     */
     this.body = undefined
-    /** @type {string | undefined} */
+    /**
+     * The 'message' field of the 1Click error response, if any.
+     *
+     * @type {string | undefined}
+     */
     this.apiMessage = undefined
 
     assignDetails(this, options)
@@ -79,9 +109,9 @@ export class OneClickApiError extends ProviderError {
 }
 
 /**
- * Thrown when the 1Click API rejects a request as invalid (HTTP 400 or 422), for example an
- * unsupported pair, an amount that is too low or a recipient in the wrong format. Carries the
- * HTTP status, the 1Click correlation id and a truncated response body.
+ * An error that represents a request the 1Click API rejected as invalid (HTTP 400 or 422), for
+ * example an unsupported pair, an amount that is too low or a recipient in the wrong format.
+ * Carries the HTTP status, the 1Click correlation id and a truncated response body.
  */
 export class OneClickRequestError extends ValueError {
   /**
@@ -95,17 +125,41 @@ export class OneClickRequestError extends ValueError {
 
     this.name = 'OneClickRequestError'
 
-    /** @type {string} */
+    /**
+     * The HTTP method of the failed request.
+     *
+     * @type {string}
+     */
     this.method = undefined
-    /** @type {string} */
+    /**
+     * The API path of the failed request (no query string, no host).
+     *
+     * @type {string}
+     */
     this.path = undefined
-    /** @type {number | undefined} */
+    /**
+     * The HTTP status code, if a response was received.
+     *
+     * @type {number | undefined}
+     */
     this.status = undefined
-    /** @type {string | undefined} */
+    /**
+     * The 1Click correlation id, if the response had one.
+     *
+     * @type {string | undefined}
+     */
     this.correlationId = undefined
-    /** @type {string | undefined} */
+    /**
+     * The response body, truncated to 500 characters.
+     *
+     * @type {string | undefined}
+     */
     this.body = undefined
-    /** @type {string | undefined} */
+    /**
+     * The 'message' field of the 1Click error response, if any.
+     *
+     * @type {string | undefined}
+     */
     this.apiMessage = undefined
 
     assignDetails(this, options)
@@ -130,12 +184,14 @@ export const QuoteVerificationErrorReason = {
 }
 
 /**
- * Thrown when a quote fails the on-device checks before any deposit (S1, S2): bad signature,
- * echoed request or amounts that differ from the request, or an invalid deposit address.
- * Nothing was sent. Carries the 1Click correlation id when the quote has one.
+ * An error that represents a quote that failed the on-device checks done before any deposit:
+ * bad signature, echoed request or amounts that differ from the request, or an invalid deposit
+ * address. Nothing was sent. Carries the 1Click correlation id when the quote has one.
  */
 export class QuoteVerificationError extends ProviderError {
   /**
+   * Creates a new quote verification error.
+   *
    * @param {string} message - The error's message.
    * @param {{ reason: string, correlationId?: string, cause?: unknown }} options - The error's details.
    */
@@ -144,17 +200,23 @@ export class QuoteVerificationError extends ProviderError {
 
     this.name = 'QuoteVerificationError'
 
-    /** @type {string | undefined} */
+    /**
+     * The 1Click correlation id of the quote, if it had one.
+     *
+     * @type {string | undefined}
+     */
     this.correlationId = options.correlationId
   }
 }
 
 /**
- * Thrown when a quote is past its deadline or older than the 'maxQuoteAgeMs' limit (M5).
- * Nothing was sent; request a new quote. Reason 'QUOTE_EXPIRED' or 'QUOTE_STALE'.
+ * An error that represents a quote that is past its deadline (reason 'QUOTE_EXPIRED') or older
+ * than the 'maxQuoteAgeMs' limit (reason 'QUOTE_STALE'). Nothing was sent; request a new quote.
  */
 export class QuoteExpiredError extends ProviderError {
   /**
+   * Creates a new quote expired error.
+   *
    * @param {string} message - The error's message.
    * @param {{ reason: 'QUOTE_EXPIRED' | 'QUOTE_STALE', correlationId?: string }} options - The error's details.
    */
@@ -163,17 +225,23 @@ export class QuoteExpiredError extends ProviderError {
 
     this.name = 'QuoteExpiredError'
 
-    /** @type {string | undefined} */
+    /**
+     * The 1Click correlation id of the quote, if it had one.
+     *
+     * @type {string | undefined}
+     */
     this.correlationId = options.correlationId
   }
 }
 
 /**
- * Thrown when a quote's deposit address was already used for a deposit in this process, by
- * any protocol instance (M6: one quote, one send). Nothing was sent.
+ * An error that represents a quote whose deposit address was already used for a deposit in this
+ * process, by any protocol instance: each quote allows one send. Nothing was sent.
  */
 export class QuoteAlreadyUsedError extends ProviderError {
   /**
+   * Creates a new quote already used error.
+   *
    * @param {string} message - The error's message.
    * @param {{ correlationId?: string }} [options] - The error's details.
    */
@@ -182,7 +250,11 @@ export class QuoteAlreadyUsedError extends ProviderError {
 
     this.name = 'QuoteAlreadyUsedError'
 
-    /** @type {string | undefined} */
+    /**
+     * The 1Click correlation id of the quote, if it had one.
+     *
+     * @type {string | undefined}
+     */
     this.correlationId = options.correlationId
   }
 }
@@ -196,22 +268,21 @@ export class QuoteAlreadyUsedError extends ProviderError {
 export const ConfidentialSwapErrorReason = {
   /** 1Click only quotes confidential swaps for authenticated partners (HTTP 401 without a key). */
   AUTHENTICATION_REQUIRED: 'CONFIDENTIAL_AUTHENTICATION_REQUIRED',
-  /**
-   * 1Click rejected a confidential FLEX_INPUT swap. Defensive fallback only: 1Click accepted
-   * FLEX_INPUT + confidential 'basic' in keyed quotes on 2026-12-08.
-   */
+  /** 1Click rejected confidentiality for a FLEX_INPUT swap. */
   FLEX_INPUT_UNSUPPORTED: 'CONFIDENTIAL_FLEX_INPUT_UNSUPPORTED'
 }
 
 /**
- * Thrown when 1Click refuses a confidential quote (D8): confidential swaps need a partner API
- * key (or a proxy / quoteProvider that adds one), or 1Click rejected confidentiality for the
- * requested swap type. The module never downgrades a confidential request to public on its
- * own; turn confidentiality off explicitly ('confidential: false') to swap publicly. Nothing
- * was sent. Carries the HTTP status, correlation id and 1Click message of the rejection.
+ * An error that represents a confidential quote refused by 1Click: confidential swaps need a
+ * partner API key (or a proxy / quoteProvider that adds one), or 1Click rejected confidentiality
+ * for the requested swap type. The module never downgrades a confidential request to public on
+ * its own; set 'confidential: false' to swap publicly. Nothing was sent. Carries the HTTP status,
+ * correlation id and 1Click message of the rejection.
  */
 export class ConfidentialSwapError extends ProviderError {
   /**
+   * Creates a new confidential swap error.
+   *
    * @param {string} message - The error's message.
    * @param {{ reason: string, cause?: unknown }} options - The error's details.
    */
@@ -220,17 +291,41 @@ export class ConfidentialSwapError extends ProviderError {
 
     this.name = 'ConfidentialSwapError'
 
-    /** @type {string | undefined} */
+    /**
+     * The HTTP method of the rejected request, if known.
+     *
+     * @type {string | undefined}
+     */
     this.method = undefined
-    /** @type {string | undefined} */
+    /**
+     * The API path of the rejected request (no query string, no host), if known.
+     *
+     * @type {string | undefined}
+     */
     this.path = undefined
-    /** @type {number | undefined} */
+    /**
+     * The HTTP status code of the rejection, if known.
+     *
+     * @type {number | undefined}
+     */
     this.status = undefined
-    /** @type {string | undefined} */
+    /**
+     * The 1Click correlation id of the rejection, if known.
+     *
+     * @type {string | undefined}
+     */
     this.correlationId = undefined
-    /** @type {string | undefined} */
+    /**
+     * The response body of the rejection, truncated to 500 characters.
+     *
+     * @type {string | undefined}
+     */
     this.body = undefined
-    /** @type {string | undefined} */
+    /**
+     * The 'message' field of the 1Click error response, if any.
+     *
+     * @type {string | undefined}
+     */
     this.apiMessage = undefined
   }
 }
@@ -238,6 +333,7 @@ export class ConfidentialSwapError extends ProviderError {
 /**
  * Copies the 1Click request details (status, correlation id, body) from one error onto another.
  *
+ * @internal
  * @template {Error} E
  * @param {E} target - The error to enrich.
  * @param {unknown} source - The original error.
@@ -254,8 +350,9 @@ export function copyApiDetails (target, source) {
 /**
  * Truncates a response body for inclusion in an error.
  *
- * @param {string} body - The body.
- * @returns {string} The truncated body.
+ * @internal
+ * @param {string} body - The response body to truncate.
+ * @returns {string} The body cut to MAX_ERROR_BODY_LENGTH characters, with a '…[truncated]' marker when it was longer.
  */
 export function truncateBody (body) {
   if (body.length <= MAX_ERROR_BODY_LENGTH) return body
@@ -263,11 +360,12 @@ export function truncateBody (body) {
 }
 
 /**
- * Tells whether an error must cross this module untouched (A9, A10): policy violations from
+ * Tells whether an error must cross this module untouched: policy violations from
  * `@tetherto/wdk-policies` and disposal errors from the wallet. Matched by name, so that a
  * second copy of either package does not break the check.
  *
- * @param {unknown} error - The error.
+ * @internal
+ * @param {unknown} error - The error to check.
  * @returns {boolean} True if the error must be rethrown as-is.
  */
 export function isPassThroughError (error) {
@@ -280,7 +378,8 @@ export function isPassThroughError (error) {
  * name along the prototype chain, so that errors from a second copy of `@tetherto/wdk-wallet`
  * (e.g. bundled by a wallet package) count too.
  *
- * @param {unknown} error - The error.
+ * @internal
+ * @param {unknown} error - The error to check.
  * @returns {boolean} True if the error is a WDK error.
  */
 export function isWdkError (error) {
@@ -294,8 +393,8 @@ export function isWdkError (error) {
 /**
  * Collects the messages of an error, its ethers-style details and its causes.
  *
- * @param {any} error - The error.
- * @returns {string} The messages, joined.
+ * @param {any} error - The error to read, along with up to two levels of causes.
+ * @returns {string} The messages, joined with ' | '.
  */
 function errorText (error) {
   const parts = []
@@ -314,7 +413,8 @@ function errorText (error) {
  * balance", "transfer amount exceeds balance"). A bare revert without data ("missing revert
  * data") is not counted: it does not say why the simulation failed.
  *
- * @param {unknown} error - The error.
+ * @internal
+ * @param {unknown} error - The wallet error to inspect.
  * @param {boolean} native - True if the source token is the native token.
  * @returns {'INSUFFICIENT_BALANCE' | 'INSUFFICIENT_TOKEN_BALANCE' | undefined} The swidge error reason, or undefined if the error is not clearly a balance error.
  */
