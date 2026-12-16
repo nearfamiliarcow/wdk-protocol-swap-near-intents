@@ -58,7 +58,7 @@ import {
   getShieldRecipient,
   mapShieldRejection
 } from './confidential-shield.js'
-import { checkPrivateBalance, checkSpendOptions, generateSpendIntent, submitSpendIntent } from './confidential-spend.js'
+import { buildSpendRequest, checkPrivateBalance, checkSpendOptions, generateSpendIntent, submitSpendIntent } from './confidential-spend.js'
 import { buildReferral, validateAppFees } from './referral.js'
 import { DEFAULT_QUOTE_SIGNING_PUBLIC_KEY, isValidPublicKey } from './quote-signature.js'
 import {
@@ -71,7 +71,7 @@ import {
 } from './quote-verification.js'
 import { buildFees, checkFeeCaps } from './fees.js'
 import { toStatusResult } from './status.js'
-import { isValidAddress, isValidAssetId, looksLikeAssetId } from './addresses.js'
+import { isValidAddress } from './addresses.js'
 import { isDepositUsed, markDepositUsed } from './deposit-registry.js'
 import { getAccountFeeProfile } from './account-types.js'
 import { DEFAULT_TOKEN_CACHE_TTL_MS, contractAddressOf, getTokenSnapshot, isNativeToken } from './token-registry.js'
@@ -1767,29 +1767,6 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
   }
 
   /**
-   * Resolves a token reference of a spend that must be a listed 1Click asset id: the token the
-   * balance holds, or the token a private swap delivers into it without 'toChain'.
-   *
-   * @private
-   * @param {TokenSnapshot} snapshot - The token list snapshot to look the asset up in.
-   * @param {string} reference - The 'fromToken' or 'toToken' option.
-   * @param {string} name - The option name, for errors.
-   * @returns {OneClickToken} The listed token.
-   * @throws {ValueError} If the reference is not a well-formed 1Click asset id.
-   * @throws {InvalidTokenError} If 1Click does not list the asset.
-   */
-  _resolveBalanceToken (snapshot, reference, name) {
-    const assetId = reference.trim()
-    if (!looksLikeAssetId(assetId) || !isValidAssetId(assetId)) {
-      throw new ValueError(`The '${name}' option of a spend from a NEAR Confidential Balance must be a 1Click asset id as getConfidentialBalances() returns it, e.g. 'nep141:usdt.tether-token.near'${name === 'toToken' ? ", or set 'toChain'" : ''}.`)
-    }
-
-    const token = findOptional(() => snapshot.findByAssetId(assetId))
-    if (token === undefined) throw new InvalidTokenError(`1Click lists no asset '${assetId}'.`, {})
-    return token
-  }
-
-  /**
    * Builds the quote request body (POST /v0/quote) of a spend from the owner's NEAR Confidential
    * Balance, and resolves its tokens: deposit and refunds in the balance, the output to
    * 'recipient' on 'toChain' (withdraw) or into the balance (private swap).
@@ -1820,67 +1797,15 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
 
     if (options.recipient?.trim() === '') throw new ValueError("The 'recipient' option must not be empty.")
 
-    const snapshot = await this._getSnapshot()
-    const originToken = this._resolveBalanceToken(snapshot, options.fromToken, 'fromToken')
-
-    const destinationChain = options.toChain === undefined ? undefined : resolveListedChain(snapshot, options.toChain, 'toChain')
-    const destinationToken = destinationChain === undefined
-      ? this._resolveBalanceToken(snapshot, options.toToken, 'toToken')
-      : snapshot.resolve(destinationChain, options.toToken)
-
-    const toBalance = options.toConfidentialBalance === true
-    let recipient = /** @type {string} */ (options.recipient)
-    if (toBalance) {
-      // A private send to another owner needs the owner id checks of a later release.
-      if (options.recipient !== undefined && options.recipient.toLowerCase() !== owner.accountId) {
-        throw new ValueError(`A private swap delivers into the account's own NEAR Confidential Balance ('${owner.accountId}'); sending to another owner is not supported yet: remove the 'recipient' option '${options.recipient}'.`)
-      }
-      if (originToken.assetId === destinationToken.assetId) {
-        throw new ValueError('A private swap needs another token: the source and destination are the same asset in the same NEAR Confidential Balance.')
-      }
-      recipient = owner.accountId
-    } else if (!isValidAddress(destinationToken.blockchain, recipient)) {
-      throw new ValueError(`The recipient '${recipient}' is not a valid address on '${destinationToken.blockchain}'.`)
-    }
-
-    const sourceChain = originToken.blockchain
-    const deadlineMs = this._config.deadlineMs ?? getDefaultDeadlineMs(sourceChain)
-
-    /** @type {OneClickQuoteRequest} */
-    const request = {
+    return buildSpendRequest(await this._getSnapshot(), options, owner, {
       dry,
-      swapType: 'EXACT_INPUT',
-      slippageTolerance: slippageBps,
-      originAsset: originToken.assetId,
-      depositType: CONFIDENTIAL_INTENTS_TYPE,
-      destinationAsset: destinationToken.assetId,
-      amount: amount.toString(),
-      refundTo: owner.accountId,
-      refundType: CONFIDENTIAL_INTENTS_TYPE,
-      recipient,
-      recipientType: toBalance ? CONFIDENTIAL_INTENTS_TYPE : 'DESTINATION_CHAIN',
-      deadline: new Date(Date.now() + deadlineMs).toISOString(),
+      amount,
+      slippageBps,
+      deadlineMs: this._config.deadlineMs,
       referral: this._referral,
-      confidentiality: 'basic'
-    }
-
-    if (this._appFees) request.appFees = this._appFees.map(fee => ({ ...fee }))
-    if (this._config.quoteWaitingTimeMs !== undefined) request.quoteWaitingTimeMs = this._config.quoteWaitingTimeMs
-
-    return {
-      request,
-      context: {
-        sourceChain,
-        destinationChain: destinationToken.blockchain,
-        originToken,
-        destinationToken,
-        amount,
-        swapType: 'EXACT_INPUT',
-        confidential: true,
-        address: owner.address,
-        snapshot
-      }
-    }
+      appFees: this._appFees,
+      quoteWaitingTimeMs: this._config.quoteWaitingTimeMs
+    })
   }
 
   /**
