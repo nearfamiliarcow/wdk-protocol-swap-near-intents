@@ -33,8 +33,13 @@ const cache = new Map()
 function lines (file, rev) {
   const key = `${rev ?? 'WORKTREE'}:${file}`
   if (!cache.has(key)) {
-    const text = rev ? execFileSync('git', ['show', `${rev}:${file}`], { encoding: 'utf8' }) : readFileSync(file, 'utf8')
-    cache.set(key, text.split('\n'))
+    let text = ''
+    try {
+      text = rev ? execFileSync('git', ['show', `${rev}:${file}`], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }) : readFileSync(file, 'utf8')
+    } catch {
+      // The file does not exist at that base commit (e.g. a module added later): no lines.
+    }
+    cache.set(key, text === '' ? [] : text.split('\n'))
   }
   return cache.get(key)
 }
