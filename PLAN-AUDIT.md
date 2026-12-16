@@ -421,6 +421,60 @@ Unverified until a live test:
 - That the balance credited by a shield of Ethereum USDT is `nep141:eth-0xdac...omft.near` (bridge option B example).
 - Q5: whether `CONFIDENTIAL_INTENTS` to `INTENTS` stays for 1Click partners.
 
+## NEAR Confidential Balance red-team fixes (branch shield/s5, 2026-12-16)
+
+Brief: Tyler's s5 brief, from `../shielding-redteam.md` (F1 to F12, ranked fix list, live-only items). Branch from shield/s4; main untouched. Probe payloads of `redteam1216/probes/probe.mjs` became fixtures (`tests/fixtures/confidential/hostile-payloads.json`) and public API tests. Every fix has tests that fail without it (checked by disabling the fix). Skill results: `REVIEW-WDK.md`, "NEAR Confidential Balance red-team fixes".
+
+| Finding | Status | Commit | Where | Tests |
+|---|---|---|---|---|
+| F1 duplicate JSON keys pass the intent check (high) | fixed | `c17a5bc` | `src/confidential-intent.js:scanPayload` (raw-text scanner, keys per object at any depth) | `confidential-spend.test.js` > the payload verifier: repeated `intents`, `intent`, `receiver_id` (also with an escaped quote), `signer_id`, `tokens`, the token key of the amount; `JSON.parse` of each reads the honest transfer; nothing signed |
+| F2 private send to an owner id nobody can sign for (high) | fixed (local checks); the "has this id ever authenticated" check waits for 1Click | `9d7fb4c` | `src/confidential-signers.js:isBurnOwnerId`, `hasOwnerIdChecksum`; `src/confidential-spend.js:checkSendRecipient`; new option `allowUnchecksummedRecipient` | private send: 8 burn ids refused (also with the option), 4 unchecksummed ids refused and sent with the option, own lowercase id allowed for a private swap |
+| F3 session token sent to another `baseUrl` (medium) | fixed | `ed50e64` | `src/one-click-client.js:sessionScope` (base url + SHA-256 key fingerprint, private), `src/confidential-session.js` (account, then scope) | `confidential-balance.test.js`: 5 sign-in/read mismatches give `CONFIDENTIAL_SESSION_REQUIRED` with zero requests; same scope shared; no key or fingerprint in output; `confidential-shield.test.js`: 4 quotes without Bearer, two scopes kept apart |
+| F4 signed intent lives until the quote deadline (medium) | fixed; default waits for live test L4 | `248c853` | `confidential-intent.js` (deadline cap), `confidentialBalance.maxIntentLifetimeMs` (default 600000, range 1 to 3600000 in the constructor) | quote deadline and 10 min + 1 ms refused; exactly 10 minutes and a configured cap accepted; constructor range |
+| F5 `intents.far` accepted (medium) | not pinned (as briefed); configurable; pin waits for live test L3 | `c01f8a2` | `DEFAULT_VERIFYING_CONTRACTS` (one line), `confidentialBalance.verifyingContracts` | a pin to either contract refuses the other and signs the pinned one; constructor refuses an empty list or another contract |
+| F6 signature rejection trusts message text (medium) | fixed; the real submit-intent codes wait for a live test | `2acced8` | `src/confidential-spend.js:mapSubmitError` (HTTP 400 or 401 and an exact documented message) | 5 exact pairs give `CONFIDENTIAL_SIGNATURE_REJECTED` with the new text; 422, 403, 404, a gateway echo, another case, a trailing space give `INTENT_OUTCOME_UNKNOWN` |
+| F7 loose deadline parsing (low) | fixed | `7ed1170` | `confidential-intent.js:parseDeadline` (strict RFC 3339 UTC) | 12 loose forms refused (RFC 1123, offsets, no zone, hour 24, ...); 4 strict forms signed; a sub-millisecond fraction rounds up |
+| F8 nonce layout not checked (low) | fixed (magic and version); the nonce's own deadline is not checked | `86b09fa` | `confidential-intent.js:isVersionedNonce`, `intents-nonce.js` exports | all-zero, bytes 0 to 31, version 1, wrong magic refused |
+| F9 free-text memo signed (low) | fixed; whether 1Click ever sends a memo waits for a live test | `86b09fa` | `confidential-intent.js:checkTransfer` | a free-text memo and a single space refused; an empty memo signed |
+| F10 trailing bytes and `\u` escapes signed (low) | fixed | `7ed1170` | `confidential-intent.js:decodePayload`, `scanPayload` | leading and trailing whitespace, escapes in a value and a key refused; `JSON.parse` reads the honest transfer |
+| F11 session expiry from the server number (low) | fixed | `93bb541` | `src/one-click-client.js:authenticate` (60 to 86400 s) | 59, 86401, `1e400`, a string refused, no session kept; 60 and 86400 accepted |
+| F12 concurrent spends (low) | fixed (fail fast) | `96a66be` | `src/confidential-spend.js:withSpendLock`, `P:_spend`, `P:_runSpend`; reason `SPEND_IN_PROGRESS` | same owner refused with zero requests (also another account object), released after success and failure, another owner not blocked |
+
+Plan points that were unclear, and the safer reading taken:
+
+- F1 scanner: `JSON.parse` still checks the syntax first; the scanner then reads the raw text for keys and escapes. A repeated key is refused even when both copies are equal. Keys are compared after decoding, so a key and its escaped form also count as repeated (escapes are refused anyway since F10).
+- F2 checksum: an id with no letters has no checksum either, so it needs the option too. The owner's own id is exempt (a private swap). `getConfidentialAccountId()` keeps returning lowercase (public API unchanged), so a recipient who shares that value needs the option or must give the EIP-55 form; docs say so. Accepting a Tron `T...` address (it has a base58check checksum) as a recipient would remove that friction for Tron owners; not done here (it changes the refused-format rule of S5), left for Tyler. Burn patterns: a `0x` id below `0x10000` (zero, precompiles, `0x...dEaD`), `0xdead` plus zeros, one repeated hex digit; Solana: all-zero and one repeated digit (the brief named only all-zero; a repeated digit is not a usable key either).
+- F3 fingerprint: SHA-256 of a module prefix plus the key, not an HMAC with a per-process random key: the fingerprint never leaves the process, the key is high entropy, and the balance tests mock `randomBytes`. Only the 401 of a scope drops that scope; dispose and `clearConfidentialSession()` drop every scope.
+- F4: the cap is checked after the quote deadline rule, so a deadline past both reports the quote deadline. Range 1 to 3600000 ms, like `sessionDeadlineMs`.
+- F5: `verifyingContracts` accepts only the two known contracts, so the setting can narrow but never widen the check.
+- F6: "documented" read as the 1Click docs (three lowercase messages, `../shielding-research2.md` 1.3 and 1.4) plus the OpenAPI spec (`Signature verification failed`, HTTP 401 of auth; HTTP 400 "Invalid signature or intent data" of submit-intent). Statuses limited to 400 and 401; any other 4xx is unknown. The CONFIDENTIAL_SIGNATURE_REJECTED message now also tells the caller to check the status first, because a refused intent stays signed until its deadline.
+- F7: a fraction of 1 to 9 digits is allowed (Rust chrono writes up to 9); leap second 60 is refused. The old error text ("the deadline is not a valid date") is kept.
+- F8: only the magic and version are checked (as briefed). The red-team suggestion to also compare the nonce's own deadline with the payload deadline is not done: the nonce layout belongs to 1Click and the contract, and a mismatch is refused on chain. Waits for live test L3 (a real generated nonce).
+- F10: whitespace before the opening brace is refused too (the brief named trailing bytes; the same reasoning applies).
+- F11: the brief's range (1 minute to 24 hours) was used, not the red-team's "clamp to `sessionDeadlineMs`" (the sign-in payload deadline is a different quantity from the token lifetime).
+- F12: fail fast was picked (as briefed), keyed by owner id rather than the account object, so two account objects or two families with the same 20 bytes share one lock. Per process only.
+
+Existing tests changed because a new rule contradicts them (none deleted):
+
+- F2: two private send cases (Solana to EVM, EVM to Tron) now pass the EIP-55 form of the recipient.
+- F3: three tests that signed in without the API key or base url they then used now sign in with the same configuration.
+- F4: the generated intent fixtures (`spendPayload`, packed Bare flow) now have a deadline 5 minutes ahead instead of the quote deadline; the "deadline equal to the quote deadline" case sets a 1-hour cap; the spacing test uses the 5-minute deadline.
+- F6: the `timestamp validation failed` with HTTP 422 case moved to the unknown cases; the refusal message tests expect the new text.
+- F8: the intent nonce fixture (`DUMMY_INTENT_NONCE`, packed Bare flow) is now a versioned nonce.
+- F9: the "transfer with a memo" case now signs an empty memo.
+- F11: the non-positive lifetime case expects the new range message.
+
+Waits for a live test (never against mainnet funds for F1):
+
+- F1: whether the deployed intents contract and the private shard refuse duplicate keys (the module now refuses them first either way).
+- F2: whether 1Click can tell if an owner id has ever authenticated (would let the module warn on a never-used id).
+- F3: whether 1Click binds the session token to the partner API key.
+- F4 (L4): 1Click's real generated intent deadline, and whether a refused or timed-out signed intent can still execute later. The 10-minute default may need to change.
+- F5 (L3): which verifying contract 1Click uses for confidential spends; then pin `DEFAULT_VERIFYING_CONTRACTS`.
+- F6: the exact HTTP statuses and messages of submit-intent for a bad signature, a used nonce and an expired deadline.
+- F8: the layout of a real generated nonce (salt, deadline field).
+- F9: whether 1Click ever sends a memo on a spend intent, and whether it uses it.
+
 ## Out of scope for code
 
 | Item | Reason |

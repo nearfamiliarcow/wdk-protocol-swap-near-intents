@@ -79,6 +79,24 @@ These changes follow the WDK review rules. No version was published with the old
 - New option `toIntentsBalance`: not supported, `true` throws `ValueError` before any request. Moving funds into a public NEAR Intents balance (`recipientType` `INTENTS`) waits for 1Click to confirm the route (the NEAR Intents Agent API refuses it).
 - README and API-SPEC: private send, the `INTENTS` refusal, and bridge style (option A, a confidential swap, is the default recommendation; option B shields on chain A and withdraws on chain B later). New examples `examples/private-send.js` and `examples/bridge.js`. The packed Bare flow also quotes a private send.
 
+### Changed before the first release (NEAR Confidential Balance red-team review)
+
+Fixes of the red-team review of NEAR Confidential Balance (`shielding-redteam.md`, F1 to F12). No version was published with the old behaviour; they are listed for integrators who tested pre-release builds.
+
+- Spend intent check (refused with `ConfidentialSwapError` `CONFIDENTIAL_INTENT_REJECTED`, nothing signed):
+  - A payload that repeats a key in any object, at any depth (checked on the raw string, not with `JSON.parse`, which keeps the last copy). (F1)
+  - A payload with any byte before its opening or after its closing brace, or a `\u` escape. (F10)
+  - A deadline that is not strict RFC 3339 UTC (`YYYY-MM-DDTHH:MM:SS[.fraction]Z`): RFC 1123, offsets, local times and hour 24 are refused. (F7)
+  - A deadline more than `confidentialBalance.maxIntentLifetimeMs` after now (new setting, default 600000, an integer from 1 to 3600000; it still must not be after the quote deadline). (F4)
+  - A nonce without the versioned nonce magic `5628f6c6` and version 0. (F8)
+  - A transfer memo that is not empty. (F9)
+- New setting `confidentialBalance.verifyingContracts` (default `['intents.near', 'intents.far']`; set one to pin it). The default is pinned after live test L3. New type `ConfidentialVerifyingContract`. (F5)
+- Private send recipients: obvious burn owner ids (the zero address or key, `0x...dEaD`, precompiles, one repeated digit) throw `ValueError`. A `0x` owner id in one letter case (no EIP-55 checksum) throws `ValueError` unless the new swidge option `allowUnchecksummedRecipient: true` is set. Migrate: pass the recipient's EIP-55 form, or set the option after the recipient confirmed the id. (F2)
+- `CONFIDENTIAL_SIGNATURE_REJECTED` now needs HTTP 400 or 401 and exactly one of the documented messages (`signature verification failed`, `Signature verification failed`, `invalid nonce`, `timestamp validation failed`); any other submission failure is `ProviderError` `INTENT_OUTCOME_UNKNOWN` (before, any 4xx whose message contained one of them). Its message now says to check `getSwidgeStatus` first and never to sign a second intent for the same quote. (F6)
+- The session token is kept per account, base url and API key (a non-reversible fingerprint, never exposed). A protocol instance with another `baseUrl` or `apiKey` no longer receives it and must sign in itself. `clearConfidentialSession()` drops every scope. (F3)
+- A sign-in whose `expiresIn` is outside 60 to 86400 seconds throws `OneClickApiError` `INVALID_RESPONSE` and keeps no session. (F11)
+- A second concurrent spend of the same owner id in a process throws `SwidgeError` with the new reason `SPEND_IN_PROGRESS` before any request. (F12)
+
 ### Documentation
 
 - Docs only, no behaviour change: the 1Click partner key (JWT) is the expected setup. The quick start and the first example use `apiKey` from the host's config, with a backend proxy (`baseUrl` or `quoteProvider`) recommended for client apps. Keyless mode is documented as prototyping only, with its restrictions, in its own example (`examples/keyless.js`). The README links to the NEAR Intents docs for 1Click fees, auth, the Partner Portal, swap types, statuses and signatures instead of restating them.

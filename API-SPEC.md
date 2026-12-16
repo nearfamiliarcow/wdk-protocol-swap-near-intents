@@ -197,7 +197,8 @@ Throws:
 | `ConfidentialSwapError` | `CONFIDENTIAL_SESSION_REQUIRED` | `toConfidentialBalance` is set and 1Click requires user authentication for the quote. Nothing is sent. |
 | `ConfidentialSwapError` | `CONFIDENTIAL_SESSION_REQUIRED`, `CONFIDENTIAL_SESSION_EXPIRED`, `CONFIDENTIAL_AUTH_REJECTED` | `fromConfidentialBalance` is set and the balance cannot be read with a valid session (`CONFIDENTIAL_AUTH_REJECTED` with `cacheSession: false` only), or 1Click refuses the session on the live quote. Nothing is quoted or signed. |
 | `ConfidentialSwapError` | `CONFIDENTIAL_INTENT_REJECTED` | `fromConfidentialBalance` is set and the intent 1Click generated is not exactly the expected transfer (section 11.11). Nothing is signed; the deposit address stays marked used. |
-| `ConfidentialSwapError` | `CONFIDENTIAL_SIGNATURE_REJECTED` | `fromConfidentialBalance` is set and 1Click refuses the signed intent (`signature verification failed`, `invalid nonce`, `timestamp validation failed`). Not executed. Has `id` and `depositAddress`. |
+| `ConfidentialSwapError` | `CONFIDENTIAL_SIGNATURE_REJECTED` | `fromConfidentialBalance` is set and 1Click refuses the signed intent with HTTP 400 or 401 and exactly `signature verification failed`, `Signature verification failed`, `invalid nonce` or `timestamp validation failed`. 1Click reports it as not executed. Has `id` and `depositAddress`; check `getSwidgeStatus(id)` first and never sign a second intent for the quote (section 11.10). |
+| `SwidgeError` | `SPEND_IN_PROGRESS` | `fromConfidentialBalance` is set and another spend from the same NEAR Confidential Balance (same owner id) is in progress in this process. No request. |
 | `QuoteVerificationError` | `INVALID_RESPONSE` | `fromConfidentialBalance` is set and the live quote has a deposit memo. Nothing is signed. |
 | `QuoteExpiredError` | `QUOTE_EXPIRED`, `QUOTE_STALE` | The quote is past its deadline or older than `maxQuoteAgeMs` (for a spend, checked again after generate-intent, before the signature). Nothing is sent. |
 | `QuoteAlreadyUsedError` | `QUOTE_ALREADY_USED` | A deposit was already sent (or, for a spend, an intent prepared) to this deposit address in this process. Nothing is sent. |
@@ -418,7 +419,7 @@ Every option is optional. Invalid values throw `ValueError` from the constructor
 | `quoteSigningPublicKey` | `string` | `DEFAULT_QUOTE_SIGNING_PUBLIC_KEY` | The 1Click quote signing key, `'ed25519:<base58>'`. Lets integrators follow a key rotation without a release. |
 | `maxQuoteAgeMs` | `number` | `120000` (2 min) | Max. age of a live quote when its deposit is sent. A positive integer. |
 | `maxAmountFeeMultiplier` | `number` | `1.5` | The multiple of the network fee estimate a max. send keeps for gas. From 1 to 100. |
-| `confidentialBalance` | `NearIntentsConfidentialBalanceConfig` | every field at its default | The NEAR Confidential Balance session settings (section 11.3): `sessionDeadlineMs` (an integer from 1 to 3600000), `nonceSalt` (8 hex characters), `cacheSession`. |
+| `confidentialBalance` | `NearIntentsConfidentialBalanceConfig` | every field at its default | The NEAR Confidential Balance settings (section 11.3): `sessionDeadlineMs` (an integer from 1 to 3600000), `nonceSalt` (8 hex characters), `cacheSession`, `maxIntentLifetimeMs` (an integer from 1 to 3600000), `verifyingContracts` (one or both of `intents.near` and `intents.far`). |
 
 ### 4.1 Per-call options
 
@@ -751,6 +752,7 @@ No error message, field or `body` ever contains the API key, a NEAR Confidential
 | `INVALID_RESPONSE` | `OneClickApiError` | 1Click returned a malformed response or an unexpected HTTP status. |
 | `INTENT_SIGN_FAILED` | `ProviderError` or `SwidgeError` | The wallet failed to sign a NEAR Confidential Balance payload, or returned a signature in an unexpected format. |
 | `INTENT_OUTCOME_UNKNOWN` | `ProviderError` | The submission of a spend's signed intent failed without telling whether 1Click executed it. Has `IntentErrorDetails`. |
+| `SPEND_IN_PROGRESS` | `SwidgeError` | Another spend from the same NEAR Confidential Balance is in progress in this process; nothing was requested. |
 
 `SwidgeError` also uses the WDK `SwidgeErrorReason` values `INSUFFICIENT_BALANCE`, `INSUFFICIENT_TOKEN_BALANCE` and `COULD_NOT_MET_THRESHOLD` (the base library's spelling).
 
@@ -952,7 +954,7 @@ Signs a sign-in payload with `account.sign(payload)` and exchanges it at `POST /
 | `SwidgeError` `POLICY_VIOLATION` | A wallet policy denied the signature; the policy error is the `cause`. |
 | `ProviderError` `INTENT_SIGN_FAILED` | The wallet failed to sign (`cause`), or returned a signature in an unexpected format (not hex, wrong length, recovery byte other than 27 or 28). |
 | `ConfidentialSwapError` `CONFIDENTIAL_AUTH_REJECTED` | 1Click refused the signed payload: HTTP 401 (`signature verification failed`) or 400/422 (for example `invalid nonce`, `timestamp validation failed`). The 1Click error is the `cause`; `status`, `apiMessage`, `correlationId` are copied. |
-| `OneClickApiError` | Network error, timeout, other HTTP status, or a response without an access token and a positive `expiresIn`. |
+| `OneClickApiError` | Network error, timeout, other HTTP status, or a response without an access token, or with an `expiresIn` outside 60 to 86400 seconds (reason `INVALID_RESPONSE`; no session is kept). |
 
 #### `getConfidentialBalances`
 
@@ -1019,7 +1021,11 @@ Returns: `Promise<ShieldDeposit>`, the deposit to pay.
 |---|---|---|---|
 | `sessionDeadlineMs` | `number` | `300000` | How long the signed sign-in payload is valid, in ms. An integer from 1 to 3600000, else `ValueError`. |
 | `nonceSalt` | `string` | `'e110f317'` | The `intents.near` salt written into the nonce, 8 hex characters (else `ValueError`). The default is the production salt. |
-| `cacheSession` | `boolean` | `true` | `true` keeps the access token per account until it expires; `false` keeps none and signs a new session for every balance read. |
+| `cacheSession` | `boolean` | `true` | `true` keeps the access token per account, base url and API key until it expires; `false` keeps none and signs a new session for every balance read. |
+| `maxIntentLifetimeMs` | `number` | `600000` | The longest time from now to the deadline of a spend intent the account signs, in ms; a later deadline is refused (11.11). An integer from 1 to 3600000, else `ValueError`. 1Click's real intent deadline is not confirmed yet (live test L4). |
+| `verifyingContracts` | `ConfidentialVerifyingContract[]` | `['intents.near', 'intents.far']` | The verifying contracts a spend intent may name (11.11). A non-empty list of `'intents.near'` and `'intents.far'`, else `ValueError`. Set one to pin it; the default is pinned once live test L3 shows which one 1Click uses. |
+
+`ConfidentialVerifyingContract`: `'intents.near' | 'intents.far'`.
 
 `ConfidentialSession`:
 
@@ -1083,8 +1089,12 @@ Refused before any request: ERC-4337 smart accounts (their `sign` is a contract 
 ### 11.5 Session lifetime
 
 - The sign-in payload is the JSON string `{"signer_id","verifying_contract":"intents.near","deadline","nonce","intents":[]}`, with `deadline` `sessionDeadlineMs` ahead and a 32-byte versioned nonce: magic `5628f6c6`, version 0, the 4-byte salt, the deadline and the start time (u64 little endian, nanoseconds) and 7 random bytes, as base64.
-- The access token is kept in memory only, keyed by the wallet account object, so every protocol instance of that account (WDK core builds a new one on every `getSwidgeProtocol` call) shares it. It is never on the protocol instance.
-- It is dropped when it expires (30 seconds early), when 1Click answers 401, on `clearConfidentialSession()`, and on the first use after the account reports `disposed` (through `account.dispose()` or the wallet manager's `dispose()`). No refresh token is kept: after expiry the account signs in again.
+- The access token is kept in memory only, keyed by the wallet account object and by the session scope of the 1Click client: its base url and a fingerprint of its API key. Every protocol instance of that account with the same `baseUrl` and `apiKey` (WDK core builds a new one on every `getSwidgeProtocol` call) shares it. An instance with another `baseUrl` (a partner proxy, a test server) or another or no `apiKey` never receives it and must sign in itself. It is never on the protocol instance.
+- The API key fingerprint is a SHA-256 of the key with a module-specific prefix. It is non-reversible, held in a private field and a module-level map only, and never logged, returned, serialised or put in an error. A random per-process key was not used because the fingerprint is only compared inside the process and the API key is already high entropy.
+- The access token lifetime 1Click returns (`expiresIn`) must be 60 to 86400 seconds (1 minute to 24 hours). Anything else, including `1e400` (read as Infinity), is a failed sign-in (`OneClickApiError` `INVALID_RESPONSE`) and no session is kept: a server number cannot keep a token in memory for the life of the process.
+- It is dropped when it expires (30 seconds early), when 1Click answers 401 (for that scope), on `clearConfidentialSession()` (every scope), and on the first use after the account reports `disposed` (through `account.dispose()` or the wallet manager's `dispose()`, every scope). No refresh token is kept: after expiry the account signs in again.
+
+Why the scope (red-team F3): before it, a second protocol instance of the same account pointed at another `baseUrl` found the first instance's session and sent `Authorization: Bearer <token>` to that host, which could then read the private balance until the token expired.
 
 ### 11.6 TypeScript and WDK core
 
@@ -1136,7 +1146,8 @@ What is public: the deposit on the source chain (sender, amount, time), and the 
 
 - Experimental: not yet run against live 1Click. The payload, nonce and signature formats follow the 1Click OpenAPI and the NEAR Intents SDK; live tests will confirm them.
 - Spends in this release: withdraw (`DESTINATION_CHAIN`), private swap into the own balance and private send to another owner id (`CONFIDENTIAL_INTENTS`), exact-in, exact-out, and on `swidge` a max. spend. Not supported: `FLEX_INPUT` spends, a max. spend on `quoteSwidge`, a swap into another owner's balance (a private send keeps the token), moving the balance to the public NEAR Intents balance (`INTENTS`, section 11.14), and shielding into another owner's balance.
-- Spend: no live spend has run yet. The intent shape the verifier accepts is the one the near.com app checks before it signs; the verifying contract is accepted as `intents.near` or `intents.far` until 1Click confirms which one it uses. A spend quote with a deposit memo is refused.
+- Spend: no live spend has run yet. The intent shape the verifier accepts is the one the near.com app checks before it signs; the verifying contract is accepted as `intents.near` or `intents.far` (or the `verifyingContracts` setting) until live test L3 shows which one 1Click uses, then the default is pinned. The 10-minute intent deadline cap may need to change after live test L4 shows 1Click's real deadline. A spend quote with a deposit memo is refused.
+- The spend lock is per process. Two processes or devices of the same owner can still spend at the same time; the intents contract then refuses the one the balance does not cover.
 - Shield: the need for the session token on a shield quote, and the assets 1Click shields, are not confirmed. A refused asset is `OneClickRequestError`.
 - Gasless and gas-free variants of the EVM, Solana and Tron wallets are not tested as owners. A wrapper class must keep the `WalletAccountEvm`, `WalletAccountSolana` or `WalletAccountTron` name prefix.
 - Confidential, not anonymous: the owner id is the account's public address, and the transfers into and out of the balance are public on their chains.
@@ -1174,10 +1185,14 @@ After the signature:
 
 | Outcome | Error | Meaning |
 |---|---|---|
-| HTTP 4xx with `signature verification failed`, `invalid nonce` or `timestamp validation failed` | `ConfidentialSwapError` `CONFIDENTIAL_SIGNATURE_REJECTED`, with `id`, `depositAddress`, the 1Click details and the 1Click error as `cause` | 1Click refused the signature: not executed. Request a new quote. |
-| Timeout, network error, any other HTTP status, or a 2xx without `intentHash` | `ProviderError` `INTENT_OUTCOME_UNKNOWN`, with `id`, `depositAddress`, `correlationId` and the original error as `cause` | The intent may have been executed. Check `getSwidgeStatus(id)` before a new quote. |
+| HTTP 400 or 401 with a message that is exactly `signature verification failed`, `Signature verification failed`, `invalid nonce` or `timestamp validation failed` | `ConfidentialSwapError` `CONFIDENTIAL_SIGNATURE_REJECTED`, with `id`, `depositAddress`, the 1Click details and the 1Click error as `cause` | 1Click reports the intent as not executed. Check `getSwidgeStatus(id)` first anyway, and never sign a second intent for the same quote; request a new quote once the status shows the spend did not happen. |
+| Timeout, network error, any other HTTP status or message (one that only contains a documented message included), or a 2xx without `intentHash` | `ProviderError` `INTENT_OUTCOME_UNKNOWN`, with `id`, `depositAddress`, `correlationId` and the original error as `cause` | The intent may have been executed. Check `getSwidgeStatus(id)` before a new quote. |
 
 Neither is retried, and the module never signs the same quote twice.
+
+Why the exact match (red-team F6): the messages and statuses are the ones the 1Click docs and OpenAPI spec give (the signed-data docs list the three lowercase messages; the OpenAPI spec gives `Signature verification failed` for HTTP 401 of `POST /v0/auth/authenticate` and HTTP 400 "Invalid signature or intent data" for `POST /v0/submit-intent`). A pattern match on any 4xx would also catch, for example, a gateway error that echoes a body after a partial execution, and would report it as "not executed". Combined with a long-lived signed intent, that is a double-spend path. The exact codes 1Click returns on submit-intent are confirmed by live test only; until then the safer reading is the narrow one.
+
+Spend lock (red-team F12): `swidge` with `fromConfidentialBalance` holds an in-memory lock on the owner id from the owner check to the end of the submission, released in all cases. A second concurrent spend of the same owner id in this process (another protocol instance or account object included) throws `SwidgeError` `SPEND_IN_PROGRESS` before any request. Two concurrent spends would both pass the balance check; the second would fail at the intents contract after its deposit address was used. The lock is per process: it does not cover other processes or devices. Fail fast was chosen over waiting so a caller never signs a spend it started under a balance read that is no longer true.
 
 ### 11.11 The intent check (why the module signs only decoded payloads)
 
@@ -1187,18 +1202,28 @@ The payload string must decode to a JSON object with exactly the fields `deadlin
 
 | Rule | Refused when |
 |---|---|
+| One object | The string has any byte before its opening brace or after its closing brace (whitespace included). |
+| Repeated keys | Any object of the payload, at any depth, repeats a key. Checked on the raw string with a small strict scanner, not with `JSON.parse` (which keeps the last copy). |
+| Escapes | The string writes any character as a `\u` escape, in a key or a value. |
 | Standard | The intent's `standard` is not the owner's (`erc191`, `raw_ed25519`, `tip191`). |
 | Signer | `signer_id` is not this account's owner id. |
-| Contract | `verifying_contract` is not `intents.near` or `intents.far`. |
-| Deadline | `deadline` is not a date string, is not after now, or is after the quote deadline. |
-| Nonce | `nonce` is not the base64 encoding of exactly 32 bytes. |
+| Contract | `verifying_contract` is not one of the allowed contracts: `intents.near` or `intents.far`, or the `confidentialBalance.verifyingContracts` list if set. |
+| Deadline | `deadline` is not a strict RFC 3339 UTC date (`YYYY-MM-DDTHH:MM:SS[.1 to 9 digits]Z`, real calendar fields), is not after now, is after the quote deadline, or is more than `confidentialBalance.maxIntentLifetimeMs` (default 600000, 10 minutes) after now. A fraction finer than a millisecond counts as the next millisecond. |
+| Nonce | `nonce` is not the base64 encoding of exactly 32 bytes, or does not start with the versioned nonce magic `5628f6c6` and version `0`. |
 | One intent | `intents` is not a list of exactly one element, or that element is not an object. |
-| Transfer | The intent is not `"intent": "transfer"`, or has fields other than `intent`, `receiver_id`, `tokens` and a string `memo`. |
+| Transfer | The intent is not `"intent": "transfer"`, or has fields other than `intent`, `receiver_id`, `tokens` and `memo`. |
+| Memo | `memo` is present and not the empty string. |
 | Receiver | `receiver_id` is not exactly the quote's deposit address. |
 | Token | `tokens` is not an object with exactly one key, `imt:51e8f94d77b5e90dc9852ca6113771e11e8382ce69473a75e313e41665de7cbe:<originAsset>` (the treasury's token of the quote's origin asset). |
 | Amount | The amount is not the quote's `amountIn`, as the same decimal string. |
 
-Any failure throws `ConfidentialSwapError` `CONFIDENTIAL_INTENT_REJECTED` with the rule in the message and the generation's `correlationId`; `account.sign` is not called. The payload is never re-serialised: the string that passed the check is the string the account signs and the string that is submitted (1Click rejects any byte difference). The nonce's inner layout is not checked: 1Click and the intents contract own it, and a wrong nonce is a refused intent, not a different transfer.
+Any failure throws `ConfidentialSwapError` `CONFIDENTIAL_INTENT_REJECTED` with the rule in the message and the generation's `correlationId`; `account.sign` is not called. The payload is never re-serialised: the string that passed the check is the string the account signs and the string that is submitted (1Click rejects any byte difference). Beyond the magic and version, the nonce's inner layout (salt, deadline, start time, random bytes) is not checked: 1Click and the intents contract own it, and a wrong nonce is a refused intent, not a different transfer.
+
+Why the raw-string rules (red-team review, findings F1, F7, F10): the account signs the whole string, but the check reads a decoded object. If the two can differ, the signature authorises something the check never saw. A repeated key is read as its last copy by `JSON.parse`, while another parser may read the first copy or merge them; so a payload whose last copies are honest could carry a hostile first copy. Bytes around the object and `\u` escapes do not change what `JSON.parse` reads, but a wallet that shows the raw message would show something that does not look like the deposit address. A deadline in a loose form (`Date.parse` accepts RFC 1123, local times, offsets and hour 24) could be read differently by the intents contract, which parses RFC 3339.
+
+Why the deadline cap (F4): a signed intent stays valid until its deadline, also after 1Click refused it or the submission timed out. With the quote deadline as the only bound, a "refused" intent could still run hours later, next to the one the user signs for a new quote. 1Click's real intent deadline is not confirmed yet (live test L4); the default may change after it.
+
+Why the nonce and memo rules (F8, F9): a payload that is not a versioned nonce is not what 1Click generates; and a memo cannot change the amount or receiver, but 1Click documents none for a spend, so a memo the module cannot read does not ride along with the signature.
 
 ### 11.12 Exact-out, max. and min. output of a spend
 
@@ -1274,7 +1299,9 @@ Option A is the default recommendation: one call, one quote, no session and no i
 - Narrow per-call config: the second argument of `swidge` carries only the base fee caps, so the base contract stays intact; NEAR Intents options live in the swidge options and the constructor config.
 - Error mapping to base classes: callers written against `SwidgeProtocol` handle every error this module throws without knowing it.
 - `getMaxSwidgeAmount` and requote-once: a max. send must never silently send less than quoted, and never strand a native balance without gas.
-- NEAR Confidential Balance session keyed by account: WDK core creates a protocol instance per `getSwidgeProtocol` call, so instance state would force a new signature on every call; a `WeakMap` keyed by the account shares one session per account, keeps nothing after the account is gone, and keeps the token off every serialisable object.
+- NEAR Confidential Balance session keyed by account and scope: WDK core creates a protocol instance per `getSwidgeProtocol` call, so instance state would force a new signature on every call; a `WeakMap` keyed by the account shares one session per account, keeps nothing after the account is gone, and keeps the token off every serialisable object. The second key, the client's base url and API key fingerprint, keeps the token from going to any host or partner key other than the one that issued it (red-team F3).
+- Intent check on the raw string: the signature covers the bytes, so the check refuses anything a different parser could read differently (repeated keys, escapes, bytes around the object, loose dates) instead of trusting one parser's reading (red-team F1, F7, F10).
+- Short intent lifetime and an exact refusal match: a signed intent is a standing authorisation until its deadline, so the module keeps that window short and reports "not executed" only on 1Click's documented refusal, never on a guess (red-team F4, F6).
 - One owner, the host account (11.1): the balance belongs to the account that signs for it, which keeps WDK rule M8 without a second signer or key input; other chains fund it through deposit addresses that the host pays itself.
 - Shield as a swidge option: a shield from the own chain moves funds and returns a `SwidgeResult`, so it is an option of `quoteSwidge` and `swidge` and keeps their checks, rather than a new method. `createShieldDeposit` is a separate method because its payer is not the bound account and it returns a deposit to pay, not a result.
 - Shield refused with a `quoteProvider`: the provider receives only the request body, so it cannot carry the session token without handing the token to the integrator's backend.
@@ -1283,4 +1310,4 @@ Option A is the default recommendation: one call, one quote, no session and no i
 - Spend variants bound to the intent check: exact-out, max. and min. output were added only because they keep the two rules that make signing safe (signed amount = the quote's `amountIn`, receiver = the quote's deposit address); `FLEX_INPUT` would loosen the amount rule, so it stays refused.
 - Private send recipients checked locally: an owner id is a bare hex string with no chain context, so a typo or a chain address in the wrong form would send funds to an id nobody controls. The module accepts only the owner id forms of the supported families, requires the EIP-55 checksum of a `0x` id unless the caller confirms an unchecksummed one (`allowUnchecksummedRecipient`), refuses obvious burn ids, and keeps the token as is (red-team F2).
 - `INTENTS` recipient refused: 1Click has not confirmed the route stays, and a related NEAR Intents API already refuses it; an option that throws keeps the refusal explicit instead of silent.
-- Unknown submission outcomes: only the three 1Click messages that say the signature was not accepted count as a refusal. Everything else after the signature is reported as possibly executed, because a signed intent that reached 1Click can settle, and reporting it as failed could lead to a second spend.
+- Unknown submission outcomes: only the documented 1Click messages that say the signature was not accepted, matched exactly with HTTP 400 or 401, count as a refusal. Everything else after the signature is reported as possibly executed, because a signed intent that reached 1Click can settle, and reporting it as failed could lead to a second spend.
