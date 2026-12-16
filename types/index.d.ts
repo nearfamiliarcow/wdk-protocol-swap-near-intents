@@ -80,7 +80,9 @@ export type {
 
 export type {
   ConfidentialSwapErrorOptions,
+  DepositErrorDetails,
   OneClickApiErrorOptions,
+  OneClickApiPath,
   OneClickErrorDetails,
   OneClickRequestErrorOptions,
   QuoteAlreadyUsedErrorOptions,
@@ -114,6 +116,7 @@ export { ProviderErrorReason, TimeoutError } from '@tetherto/wdk-wallet'
 export {
   ConfidentialSwapError,
   ConfidentialSwapErrorReason,
+  NearIntentsErrorReason,
   OneClickApiError,
   OneClickRequestError,
   QuoteAlreadyUsedError,

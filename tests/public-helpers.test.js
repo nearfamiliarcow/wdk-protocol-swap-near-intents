@@ -251,6 +251,7 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
       'DisposalError',
       'InvalidTokenError',
       'MaximumFeeExceededError',
+      'NearIntentsErrorReason',
       'NoSuchElementError',
       'OneClickApiError',
       'OneClickRequestError',
@@ -275,6 +276,15 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
       'isValidAddress',
       'verifyQuoteSignature'
     ])
+  })
+
+  test('should export every reason the module sets as NearIntentsErrorReason', () => {
+    for (const [key, value] of Object.entries(entry.NearIntentsErrorReason)) expect(value).toBe(key)
+    expect(entry.NearIntentsErrorReason).toMatchObject({
+      DEPOSIT_OUTCOME_UNKNOWN: 'DEPOSIT_OUTCOME_UNKNOWN',
+      BALANCE_READ_FAILED: 'BALANCE_READ_FAILED',
+      NETWORK_FEE_ESTIMATE_FAILED: 'NETWORK_FEE_ESTIMATE_FAILED'
+    })
   })
 
   test('should export the protocol as a swidge protocol', () => {

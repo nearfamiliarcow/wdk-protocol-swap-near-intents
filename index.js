@@ -75,6 +75,8 @@
 /** @typedef {import('./src/near-intents-swidge-protocol.js').OneClickQuote} OneClickQuote */
 /** @typedef {import('./src/near-intents-swidge-protocol.js').OneClickQuoteResponse} OneClickQuoteResponse */
 
+/** @typedef {import('./src/errors.js').DepositErrorDetails} DepositErrorDetails */
+/** @typedef {import('./src/errors.js').OneClickApiPath} OneClickApiPath */
 /** @typedef {import('./src/errors.js').OneClickErrorDetails} OneClickErrorDetails */
 /** @typedef {import('./src/errors.js').OneClickApiErrorOptions} OneClickApiErrorOptions */
 /** @typedef {import('./src/errors.js').OneClickRequestErrorOptions} OneClickRequestErrorOptions */
@@ -111,6 +113,7 @@ export { ProviderErrorReason, TimeoutError } from '@tetherto/wdk-wallet'
 export {
   ConfidentialSwapError,
   ConfidentialSwapErrorReason,
+  NearIntentsErrorReason,
   OneClickApiError,
   OneClickRequestError,
   QuoteAlreadyUsedError,

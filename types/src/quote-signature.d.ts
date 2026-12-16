@@ -21,9 +21,9 @@ export const DEFAULT_QUOTE_SIGNING_PUBLIC_KEY: 'ed25519:reYaWhvwu8Jzo3WUM3zhn6Vr
 /**
  * Verifies the 1Click signature of a quote response: the ed25519 signature over the hash of the
  * signed request and quote fields and the timestamp, as the 1Click TypeScript SDK computes it.
- * The response is untrusted data from 1Click or a proxy, so its shape is checked at runtime: a
- * response without a string 'signature' or without 'quote' and 'quoteRequest' objects fails
- * verification. Never throws: a malformed response, signature or key yields false.
+ * Checks the response shape at runtime: a response without a string 'signature' or without
+ * 'quote' and 'quoteRequest' objects fails verification. Never throws: a malformed response,
+ * signature or key yields false.
  *
  * @example
  * // 'response' is the parsed JSON body of a 1Click POST /v0/quote response.

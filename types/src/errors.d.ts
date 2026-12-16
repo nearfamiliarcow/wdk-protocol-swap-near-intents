@@ -16,12 +16,75 @@ import { ProviderError, ValueError, WdkError } from '@tetherto/wdk-wallet/protoc
 
 import type { ProviderErrorReason } from '@tetherto/wdk-wallet'
 
+/**
+ * The reasons this module sets on the errors it throws or returns, besides the reasons of the
+ * WDK error enums and of {@link QuoteVerificationErrorReason} and {@link ConfidentialSwapErrorReason}.
+ */
+export const NearIntentsErrorReason: {
+  /** An EVM account's provider failed to return its chain id (ProviderError). */
+  readonly CHAIN_ID_READ_FAILED: 'CHAIN_ID_READ_FAILED'
+  /** The wallet failed to read a balance (ProviderError). */
+  readonly BALANCE_READ_FAILED: 'BALANCE_READ_FAILED'
+  /** The wallet failed to estimate the network fee of a deposit or the gas reserve of a max. send (ProviderError or SwidgeError). */
+  readonly NETWORK_FEE_ESTIMATE_FAILED: 'NETWORK_FEE_ESTIMATE_FAILED'
+  /** The wallet reported that the deposit send failed: the deposit was not made (SwidgeError). */
+  readonly DEPOSIT_SEND_FAILED: 'DEPOSIT_SEND_FAILED'
+  /** The deposit send failed with an error that does not tell whether the deposit was broadcast (ProviderError). */
+  readonly DEPOSIT_OUTCOME_UNKNOWN: 'DEPOSIT_OUTCOME_UNKNOWN'
+  /** The wallet returned no hash for the deposit, so it was not reported to 1Click (ProviderError). */
+  readonly MISSING_TX_HASH: 'MISSING_TX_HASH'
+  /** The wallet returned a UserOperation hash or a gas-free transfer id, not an on-chain hash, so the deposit was not reported to 1Click (ProviderError). */
+  readonly NOT_A_CHAIN_TX_HASH: 'NOT_A_CHAIN_TX_HASH'
+  /** The configured quote provider failed (ProviderError). */
+  readonly QUOTE_PROVIDER_ERROR: 'QUOTE_PROVIDER_ERROR'
+  /** A chain filter of getSupportedTokens is unknown or not a supported source chain (ProviderError). */
+  readonly UNSUPPORTED_CHAIN: 'UNSUPPORTED_CHAIN'
+  /** The 'fromToken' filter of getSupportedTokens is not supported on the source chain (ProviderError). */
+  readonly UNSUPPORTED_TOKEN: 'UNSUPPORTED_TOKEN'
+  /** A wallet policy denied a wallet call (SwidgeError). */
+  readonly POLICY_VIOLATION: 'POLICY_VIOLATION'
+  /** The account has been disposed (SwidgeError). */
+  readonly ACCOUNT_DISPOSED: 'ACCOUNT_DISPOSED'
+  /** A deposit was already sent to the quote's deposit address in this process (QuoteAlreadyUsedError). */
+  readonly QUOTE_ALREADY_USED: 'QUOTE_ALREADY_USED'
+  /** The live quote is past its deadline (QuoteExpiredError). */
+  readonly QUOTE_EXPIRED: 'QUOTE_EXPIRED'
+  /** The live quote is older than 'maxQuoteAgeMs' (QuoteExpiredError). */
+  readonly QUOTE_STALE: 'QUOTE_STALE'
+  /** 1Click answered HTTP 404 (OneClickApiError). */
+  readonly NOT_FOUND: 'NOT_FOUND'
+  /** 1Click answered HTTP 429 (OneClickApiError). */
+  readonly RATE_LIMITED: 'RATE_LIMITED'
+  /** 1Click returned a malformed response or an unexpected HTTP status (OneClickApiError). */
+  readonly INVALID_RESPONSE: 'INVALID_RESPONSE'
+}
+
+/**
+ * The reasons this module sets on the errors it throws or returns, besides the reasons of the
+ * WDK error enums and of {@link QuoteVerificationErrorReason} and {@link ConfidentialSwapErrorReason}.
+ */
+export type NearIntentsErrorReason = (typeof NearIntentsErrorReason)[keyof typeof NearIntentsErrorReason]
+
+/** The path of a 1Click API endpoint the module calls. */
+export type OneClickApiPath = '/v0/tokens' | '/v0/quote' | '/v0/status' | '/v0/deposit/submit'
+
+/**
+ * The swidge a failed deposit send belongs to, set on the error swidge throws once the deposit
+ * send was attempted.
+ */
+export type DepositErrorDetails = {
+  /** The swidge id of the deposit, to pass to getSwidgeStatus. */
+  id: string
+  /** The 1Click deposit address the deposit was sent to. */
+  depositAddress: string
+}
+
 /** The details of a failed 1Click request. */
 export type OneClickErrorDetails = {
   /** The HTTP method of the failed request. */
-  method: string
+  method: 'GET' | 'POST'
   /** The API path of the failed request, without host and query string. */
-  path: string
+  path: OneClickApiPath
   /** The HTTP status code, if a response was received. */
   status?: number
   /** The 1Click correlation id, if the response had one. */
@@ -37,9 +100,9 @@ export type OneClickApiErrorOptions = {
   /** The reason: a ProviderErrorReason value, or 'NOT_FOUND', 'RATE_LIMITED' or 'INVALID_RESPONSE'. */
   reason: ProviderErrorReason | 'NOT_FOUND' | 'RATE_LIMITED' | 'INVALID_RESPONSE'
   /** The HTTP method of the failed request. */
-  method: string
+  method: 'GET' | 'POST'
   /** The API path of the failed request, without host and query string. */
-  path: string
+  path: OneClickApiPath
   /** The HTTP status code, if a response was received. */
   status?: number
   /** The 1Click correlation id, if the response had one. */
@@ -55,9 +118,9 @@ export type OneClickApiErrorOptions = {
 /** The options of a {@link OneClickRequestError}. */
 export type OneClickRequestErrorOptions = {
   /** The HTTP method of the rejected request. */
-  method: string
+  method: 'GET' | 'POST'
   /** The API path of the rejected request, without host and query string. */
-  path: string
+  path: OneClickApiPath
   /** The HTTP status code of the rejection, if known. */
   status?: number
   /** The 1Click correlation id, if the response had one. */
@@ -116,14 +179,14 @@ export class OneClickApiError extends ProviderError {
   /**
    * Creates a new 1Click API error.
    *
-   * @param message - The error's message.
+   * @param message - The human-readable description of the failure.
    * @param options - The error's reason, request details and cause.
    */
   constructor (message: string, options: OneClickApiErrorOptions)
   /** The HTTP method of the failed request. */
-  method: string
+  method: 'GET' | 'POST'
   /** The API path of the failed request, without host and query string. */
-  path: string
+  path: OneClickApiPath
   /** The HTTP status code, if a response was received. */
   status: number | undefined
   /** The 1Click correlation id, if the response had one. */
@@ -144,14 +207,14 @@ export class OneClickRequestError extends ValueError {
   /**
    * Creates a new 1Click request error.
    *
-   * @param message - The error's message.
+   * @param message - The human-readable description of the failure.
    * @param options - The error's request details and cause.
    */
   constructor (message: string, options: OneClickRequestErrorOptions)
   /** The HTTP method of the rejected request. */
-  method: string
+  method: 'GET' | 'POST'
   /** The API path of the rejected request, without host and query string. */
-  path: string
+  path: OneClickApiPath
   /** The HTTP status code of the rejection, if known. */
   status: number | undefined
   /** The 1Click correlation id, if the response had one. */
@@ -185,7 +248,7 @@ export class QuoteVerificationError extends ProviderError {
   /**
    * Creates a new quote verification error.
    *
-   * @param message - The error's message.
+   * @param message - The human-readable description of the failure.
    * @param options - The error's reason, correlation id and cause.
    */
   constructor (message: string, options: QuoteVerificationErrorOptions)
@@ -201,7 +264,7 @@ export class QuoteExpiredError extends ProviderError {
   /**
    * Creates a new quote expired error.
    *
-   * @param message - The error's message.
+   * @param message - The human-readable description of the failure.
    * @param options - The error's reason and correlation id.
    */
   constructor (message: string, options: QuoteExpiredErrorOptions)
@@ -217,7 +280,7 @@ export class QuoteAlreadyUsedError extends ProviderError {
   /**
    * Creates a new quote already used error.
    *
-   * @param message - The error's message.
+   * @param message - The human-readable description of the failure.
    * @param options - The error's correlation id (default: none).
    */
   constructor (message: string, options?: QuoteAlreadyUsedErrorOptions)
@@ -244,14 +307,14 @@ export class ConfidentialSwapError extends ProviderError {
   /**
    * Creates a new confidential swap error.
    *
-   * @param message - The error's message.
+   * @param message - The human-readable description of the failure.
    * @param options - The error's reason and cause.
    */
   constructor (message: string, options: ConfidentialSwapErrorOptions)
   /** The HTTP method of the rejected request, if known. */
-  method: string | undefined
+  method: 'GET' | 'POST' | undefined
   /** The API path of the rejected request, without host and query string, if known. */
-  path: string | undefined
+  path: OneClickApiPath | undefined
   /** The HTTP status code of the rejection, if known. */
   status: number | undefined
   /** The 1Click correlation id of the rejection, if known. */
@@ -270,7 +333,7 @@ export class WaitAbortedError extends WdkError {
   /**
    * Creates a new wait aborted error.
    *
-   * @param message - The error's message.
+   * @param message - The human-readable description of the failure.
    * @param options - The error's cause: the reason of the abort signal (default: none).
    */
   constructor (message: string, options?: WaitAbortedErrorOptions)
