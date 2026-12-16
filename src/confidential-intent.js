@@ -108,15 +108,16 @@ function rejected (problem, correlationId) {
 }
 
 /**
- * Finds the first key that appears twice in one object of a JSON text, at any depth. The scan
- * reads the raw text, so the result does not depend on which copy of a key a parser keeps
- * (JSON.parse keeps the last one; other parsers keep the first one or refuse). The text must be
- * valid JSON, checked before with JSON.parse.
+ * Scans the raw text of a JSON payload with a small strict scanner, so the result does not depend
+ * on how a parser reads it. Refuses a key that appears twice in one object, at any depth
+ * (JSON.parse keeps the last copy; other parsers keep the first one or refuse), and any '\u'
+ * escape (a receiver written as escapes does not read as the deposit address where the raw
+ * message is shown). The text must be valid JSON, checked before with JSON.parse.
  *
  * @param {string} text - A valid JSON text.
- * @returns {string | undefined} The first repeated key, or undefined if no object repeats a key.
+ * @returns {string | undefined} What is wrong with the text, or undefined if nothing is.
  */
-function findDuplicateKey (text) {
+function scanPayload (text) {
   /** @type {Array<Set<string> | null>} The open objects (their keys so far) and arrays (null), innermost last. */
   const open = []
   let keyNext = false
@@ -125,11 +126,14 @@ function findDuplicateKey (text) {
     const char = text[index]
     if (char === '"') {
       let end = index + 1
-      while (text[end] !== '"') end += text[end] === '\\' ? 2 : 1
+      while (text[end] !== '"') {
+        if (text[end] === '\\' && text[end + 1] === 'u') return "the payload writes a character as a '\\u' escape"
+        end += text[end] === '\\' ? 2 : 1
+      }
       if (keyNext) {
         const keys = /** @type {Set<string>} */ (open[open.length - 1])
         const key = JSON.parse(text.slice(index, end + 1))
-        if (keys.has(key)) return key
+        if (keys.has(key)) return `the payload repeats the key '${key}' in one object`
         keys.add(key)
         keyNext = false
       }
@@ -150,13 +154,15 @@ function findDuplicateKey (text) {
 }
 
 /**
- * Parses the payload string of a generated intent. A key repeated in any object is refused: the
- * account signs the whole string, so every copy of every field must be one the check has seen.
+ * Parses the payload string of a generated intent. The account signs the whole string, so every
+ * byte of it must be one the check has seen: the string is exactly one JSON object, with no byte
+ * before its opening or after its closing brace, no key repeated in any object and no '\u'
+ * escape (see scanPayload).
  *
  * @param {string} payload - The payload string.
  * @param {string} [correlationId] - The correlation id of the generation, if known.
  * @returns {Record<string, unknown>} The decoded payload object.
- * @throws {ConfidentialSwapError} If the payload is not a JSON object, or repeats a key in one object (reason CONFIDENTIAL_INTENT_REJECTED).
+ * @throws {ConfidentialSwapError} If the payload is not exactly one JSON object, repeats a key in one object, or has a '\u' escape (reason CONFIDENTIAL_INTENT_REJECTED).
  */
 function decodePayload (payload, correlationId) {
   let decoded
@@ -167,10 +173,46 @@ function decodePayload (payload, correlationId) {
   }
   if (!isRecord(decoded) || Array.isArray(decoded)) throw rejected('the payload is not a JSON object', correlationId)
 
-  const duplicate = findDuplicateKey(payload)
-  if (duplicate !== undefined) throw rejected(`the payload repeats the key '${duplicate}' in one object`, correlationId)
+  // A valid JSON object text that starts with '{' and ends with '}' is that one object.
+  if (!payload.startsWith('{') || !payload.endsWith('}')) {
+    throw rejected('the payload has bytes before its opening brace or after its closing brace', correlationId)
+  }
+
+  const problem = scanPayload(payload)
+  if (problem !== undefined) throw rejected(problem, correlationId)
 
   return /** @type {Record<string, unknown>} */ (decoded)
+}
+
+/**
+ * The strict RFC 3339 form of an intent deadline, in UTC: date, 'T', time, an optional fraction
+ * of 1 to 9 digits, and 'Z'.
+ */
+const RFC3339_UTC = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?Z$/
+
+/** The number of fraction digits of a millisecond. */
+const MS_DIGITS = 3
+
+/**
+ * Reads an intent deadline in the strict RFC 3339 UTC form, and refuses every other form
+ * Date.parse would accept (RFC 1123, a local time, an offset, hour 24). A fraction finer than a
+ * millisecond rounds up, so the deadline is never read as earlier than it is.
+ *
+ * @param {unknown} value - The deadline field of the payload.
+ * @returns {number} The deadline in ms since epoch, or NaN if the value is not a strict RFC 3339 UTC date.
+ */
+function parseDeadline (value) {
+  const match = typeof value === 'string' ? RFC3339_UTC.exec(value) : null
+  if (match === null) return NaN
+
+  const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number)
+  const fraction = (match[7] ?? '').padEnd(MS_DIGITS * 3, '0')
+  const date = new Date(Date.UTC(year, month - 1, day, hour, minute, second, Number(fraction.slice(0, MS_DIGITS))))
+
+  const fields = [date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate(), date.getUTCHours(), date.getUTCMinutes(), date.getUTCSeconds()]
+  if (fields.join() !== [year, month, day, hour, minute, second].join()) return NaN
+
+  return date.getTime() + (Number(fraction.slice(MS_DIGITS)) > 0 ? 1 : 0)
 }
 
 /**
@@ -230,11 +272,13 @@ function checkTransfer (transfer, expected, correlationId) {
  * Verifies the intent 1Click generated for a spend from a NEAR Confidential Balance, before the
  * account signs it. The payload must decode to a JSON object with exactly the fields
  * 'deadline', 'intents', 'nonce', 'signer_id' and 'verifying_contract', and:
- * - no object of the payload repeats a key, at any depth (checked on the raw string);
+ * - the string is exactly one JSON object: no byte before its opening or after its closing
+ *   brace, no object repeating a key at any depth, and no '\u' escape (checked on the raw string);
  * - the standard is the owner's, and 'signer_id' is the owner id;
  * - 'verifying_contract' is one of the allowed contracts ('intents.near' or 'intents.far' by
  *   default, 'confidentialBalance.verifyingContracts' if set);
- * - 'deadline' is a date after now, not after the quote deadline, and at most 'maxLifetimeMs'
+ * - 'deadline' is a strict RFC 3339 UTC date ('YYYY-MM-DDTHH:MM:SS[.fraction]Z') after now, not
+ *   after the quote deadline, and at most 'maxLifetimeMs'
  *   from now (a signed intent stays valid until its deadline, so the window is short);
  * - 'nonce' is the base64 encoding of 32 bytes;
  * - 'intents' holds exactly one intent: a 'transfer' with only the fields 'intent',
@@ -271,7 +315,7 @@ export function verifyConfidentialIntent (intent, expected) {
     throw rejected(`the verifying contract '${String(payload.verifying_contract)}' is not ${allowed}`, correlationId)
   }
 
-  const deadlineMs = typeof payload.deadline === 'string' ? Date.parse(payload.deadline) : NaN
+  const deadlineMs = parseDeadline(payload.deadline)
   if (!Number.isFinite(deadlineMs)) throw rejected('the deadline is not a valid date', correlationId)
   if (deadlineMs <= expected.nowMs) throw rejected(`the deadline ${String(payload.deadline)} has passed`, correlationId)
   if (deadlineMs > expected.quoteDeadlineMs) {

@@ -926,6 +926,75 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(postedBodies(fetchMock, '/v0/submit-intent')).toEqual([])
       })
 
+      // Red-team F10: the bytes around the object and '\u' escapes, which JSON.parse reads as the
+      // honest transfer.
+      test.each([
+        ['whitespace after the closing brace', 'trailing-whitespace', 'the payload has bytes before its opening brace or after its closing brace'],
+        ['whitespace before the opening brace', 'leading-whitespace', 'the payload has bytes before its opening brace or after its closing brace'],
+        ["a '\\u' escape in a value", 'unicode-escaped-value', "the payload writes a character as a '\\u' escape"],
+        ["a '\\u' escape in a key", 'unicode-escaped-key', "the payload writes a character as a '\\u' escape"]
+      ])('should refuse a payload with %s, although JSON.parse reads the honest transfer, and sign nothing (red-team F10)', async (_, name, problem) => {
+        routeSpend({ generateIntent: () => generateIntentResponse(hostilePayload(name, liveQuote)) })
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectSettledRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, () => ({
+          reason: 'CONFIDENTIAL_INTENT_REJECTED',
+          message: `The intent 1Click generated for this spend is not the expected transfer: ${problem} (correlationId: ${DUMMY_GENERATE_CORRELATION_ID}). Nothing was signed. The quote is marked used: request a new quote.`
+        }))
+        expect(JSON.parse(hostilePayload(name, liveQuote))).toEqual(JSON.parse(hostilePayload('honest', liveQuote)))
+        expect(signMock).not.toHaveBeenCalled()
+      })
+
+      // Red-team F7: only the strict RFC 3339 UTC form; Date.parse accepts all of these.
+      test.each([
+        ['an RFC 1123 date', 'Wed, 16 Dec 2026 12:05:00 GMT'],
+        ['a date without a zone', '2026-12-16T12:05:00.000'],
+        ['a zero offset instead of Z', '2026-12-16T12:05:00.000+00:00'],
+        ['another offset', '2026-12-16T13:05:00.000+01:00'],
+        ['a lowercase z', '2026-12-16T12:05:00.000z'],
+        ['a space instead of T', '2026-12-16 12:05:00.000Z'],
+        ['hour 24', '2026-12-16T24:00:00Z'],
+        ['a second of 60', '2026-12-16T12:04:60Z'],
+        ['a day that does not exist', '2026-11-31T12:05:00Z'],
+        ['a fraction of 10 digits', '2026-12-16T12:05:00.0000000000Z'],
+        ['an empty fraction', '2026-12-16T12:05:00.Z'],
+        ['a date only', '2026-12-17']
+      ])('should refuse a deadline written as %s (red-team F7), and sign nothing', async (_, deadline) => {
+        routeSpend({ generateIntent: () => generateIntentResponse(spendPayload(liveQuote, EVM.accountId, { deadline })) })
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, {
+          reason: 'CONFIDENTIAL_INTENT_REJECTED',
+          message: `The intent 1Click generated for this spend is not the expected transfer: the deadline is not a valid date (correlationId: ${DUMMY_GENERATE_CORRELATION_ID}). Nothing was signed. The quote is marked used: request a new quote.`
+        })
+        expect(signMock).not.toHaveBeenCalled()
+      })
+
+      test.each([
+        ['without a fraction', '2026-12-16T12:05:00Z'],
+        ['with a fraction of 1 digit', '2026-12-16T12:05:00.5Z'],
+        ['with a fraction of 9 digits', '2026-12-16T12:05:00.123456789Z'],
+        ['with a fraction of 9 digits, 10 minutes from now to the ms', '2026-12-16T12:10:00.000000000Z']
+      ])('should sign an intent with a strict RFC 3339 UTC deadline %s', async (_, deadline) => {
+        routeSpend({ generateIntent: () => generateIntentResponse(spendPayload(liveQuote, EVM.accountId, { deadline })) })
+        const protocol = createProtocol(await signedInOwner())
+
+        await protocol.swidge(WITHDRAW)
+
+        expect(signMock).toHaveBeenCalledWith(JSON.stringify(spendPayload(liveQuote, EVM.accountId, { deadline })))
+      })
+
+      test('should read a fraction finer than a millisecond as the next millisecond: 1 ns past the 10-minute cap is refused', async () => {
+        routeSpend({ generateIntent: () => generateIntentResponse(spendPayload(liveQuote, EVM.accountId, { deadline: '2026-12-16T12:10:00.000000001Z' })) })
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, {
+          reason: 'CONFIDENTIAL_INTENT_REJECTED',
+          message: `The intent 1Click generated for this spend is not the expected transfer: the deadline 2026-12-16T12:10:00.000000001Z is more than 600000 ms from now (the 'confidentialBalance.maxIntentLifetimeMs' cap) (correlationId: ${DUMMY_GENERATE_CORRELATION_ID}). Nothing was signed. The quote is marked used: request a new quote.`
+        })
+        expect(signMock).not.toHaveBeenCalled()
+      })
+
       test('should not count one key in two different objects as repeated', async () => {
         routeSpend({ generateIntent: () => generateIntentResponse(hostilePayload('same-key-in-two-objects', liveQuote)) })
         const protocol = createProtocol(await signedInOwner())
