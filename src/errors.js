@@ -17,50 +17,136 @@
 import { ProviderError, ValueError, WdkError } from '@tetherto/wdk-wallet/protocols'
 
 /**
- * Maximum number of characters of a response body kept on an error.
+ * The max. number of characters of a response body kept on an error.
  *
  * @internal
+ * @type {number}
  */
 export const MAX_ERROR_BODY_LENGTH = 500
+
+/** The max. depth of the 'cause' chain read when looking for a balance error. */
+const MAX_CAUSE_DEPTH = 3
 
 /**
  * The details of a failed 1Click request.
  *
  * @typedef {Object} OneClickErrorDetails
  * @property {string} method - The HTTP method of the failed request.
- * @property {string} path - The API path of the failed request (no query string, no host).
+ * @property {string} path - The API path of the failed request, without host and query string.
  * @property {number} [status] - The HTTP status code, if a response was received.
  * @property {string} [correlationId] - The 1Click correlation id, if the response had one.
- * @property {string} [body] - The response body, truncated to 500 characters.
- * @property {string} [apiMessage] - The 'message' field of the 1Click error response, if any.
+ * @property {string} [body] - The response body, truncated to 500 characters, if there was one.
+ * @property {string} [apiMessage] - The 'message' field of the 1Click error response, if it had one.
  */
 
 /**
- * Copies the request details onto an error.
+ * The options of a {@link OneClickApiError}.
+ *
+ * @typedef {Object} OneClickApiErrorOptions
+ * @property {string} reason - The reason: a ProviderErrorReason value, or 'NOT_FOUND', 'RATE_LIMITED' or 'INVALID_RESPONSE'.
+ * @property {string} method - The HTTP method of the failed request.
+ * @property {string} path - The API path of the failed request, without host and query string.
+ * @property {number} [status] - The HTTP status code, if a response was received.
+ * @property {string} [correlationId] - The 1Click correlation id, if the response had one.
+ * @property {string} [body] - The response body, truncated to 500 characters, if there was one.
+ * @property {string} [apiMessage] - The 'message' field of the 1Click error response, if it had one.
+ * @property {unknown} [cause] - The error that made the request fail, if any.
+ */
+
+/**
+ * The options of a {@link OneClickRequestError}.
+ *
+ * @typedef {Object} OneClickRequestErrorOptions
+ * @property {string} method - The HTTP method of the rejected request.
+ * @property {string} path - The API path of the rejected request, without host and query string.
+ * @property {number} [status] - The HTTP status code of the rejection, if known.
+ * @property {string} [correlationId] - The 1Click correlation id, if the response had one.
+ * @property {string} [body] - The response body, truncated to 500 characters, if there was one.
+ * @property {string} [apiMessage] - The 'message' field of the 1Click error response, if it had one.
+ * @property {unknown} [cause] - The rejection this error rewords, if any.
+ */
+
+/**
+ * The options of a {@link QuoteVerificationError}.
+ *
+ * @typedef {Object} QuoteVerificationErrorOptions
+ * @property {string} reason - The reason, a {@link QuoteVerificationErrorReason} value.
+ * @property {string} [correlationId] - The 1Click correlation id of the quote, if it had one.
+ * @property {unknown} [cause] - The error that made the check fail, if any.
+ */
+
+/**
+ * The options of a {@link QuoteExpiredError}.
+ *
+ * @typedef {Object} QuoteExpiredErrorOptions
+ * @property {'QUOTE_EXPIRED' | 'QUOTE_STALE'} reason - 'QUOTE_EXPIRED' if the quote is past its deadline, 'QUOTE_STALE' if it is older than 'maxQuoteAgeMs'.
+ * @property {string} [correlationId] - The 1Click correlation id of the quote, if it had one.
+ */
+
+/**
+ * The options of a {@link QuoteAlreadyUsedError}.
+ *
+ * @typedef {Object} QuoteAlreadyUsedErrorOptions
+ * @property {string} [correlationId] - The 1Click correlation id of the quote, if it had one.
+ */
+
+/**
+ * The options of a {@link ConfidentialSwapError}.
+ *
+ * @typedef {Object} ConfidentialSwapErrorOptions
+ * @property {string} reason - The reason, a {@link ConfidentialSwapErrorReason} value.
+ * @property {unknown} [cause] - The rejection of 1Click or of the quote provider.
+ */
+
+/**
+ * The options of a {@link WaitAbortedError}.
+ *
+ * @typedef {Object} WaitAbortedErrorOptions
+ * @property {unknown} [cause] - The reason of the abort signal.
+ */
+
+/**
+ * An error, or a value thrown as one, as far as the balance check reads it: WDK reasons, ethers
+ * codes and nested messages.
+ *
+ * @internal
+ * @typedef {Object} WalletErrorShape
+ * @property {unknown} [reason] - The WDK error reason, if any.
+ * @property {unknown} [code] - The ethers error code, if any.
+ * @property {unknown} [message] - The error message.
+ * @property {unknown} [shortMessage] - The short ethers message, if any.
+ * @property {{ error?: { message?: unknown } }} [info] - The ethers error info, if any.
+ * @property {{ message?: unknown }} [error] - A nested RPC error, if any.
+ * @property {WalletErrorShape} [cause] - The error's cause, if any.
+ */
+
+/**
+ * Copies the details of a 1Click request onto an error.
  *
  * @param {Error} error - The error that receives the details.
  * @param {OneClickErrorDetails} details - The request details to copy.
+ * @returns {void} Nothing; the details are set on the error.
  */
 function assignDetails (error, details) {
-  error.method = details.method
-  error.path = details.path
-  error.status = details.status
-  error.correlationId = details.correlationId
-  error.body = details.body
-  error.apiMessage = details.apiMessage
+  const target = /** @type {OneClickErrorDetails} */ (/** @type {unknown} */ (error))
+  target.method = details.method
+  target.path = details.path
+  target.status = details.status
+  target.correlationId = details.correlationId
+  target.body = details.body
+  target.apiMessage = details.apiMessage
 }
 
 /**
  * An error that represents a failed call to the 1Click API: the API could not be reached, timed
- * out, answered with an unexpected HTTP status, or returned a malformed body. Carries the HTTP
- * status, the 1Click correlation id and a truncated response body. Never carries the API key.
+ * out, answered with an unexpected HTTP status, or returned a malformed body.
  */
 export class OneClickApiError extends ProviderError {
   /**
    * Creates a new 1Click API error.
    *
    * @param {string} message - The error's message.
-   * @param {OneClickErrorDetails & { reason: string, cause?: unknown }} options - The error's details.
+   * @param {OneClickApiErrorOptions} options - The error's reason, request details and cause.
    */
   constructor (message, options) {
     super(message, { reason: options.reason, cause: options.cause })
@@ -72,53 +158,62 @@ export class OneClickApiError extends ProviderError {
      *
      * @type {string}
      */
-    this.method = undefined
+    this.method = options.method
+
     /**
-     * The API path of the failed request (no query string, no host).
+     * The API path of the failed request, without host and query string.
      *
      * @type {string}
      */
-    this.path = undefined
+    this.path = options.path
+
     /**
      * The HTTP status code, if a response was received.
      *
      * @type {number | undefined}
      */
-    this.status = undefined
+    this.status = options.status
+
     /**
      * The 1Click correlation id, if the response had one.
      *
      * @type {string | undefined}
      */
-    this.correlationId = undefined
-    /**
-     * The response body, truncated to 500 characters.
-     *
-     * @type {string | undefined}
-     */
-    this.body = undefined
-    /**
-     * The 'message' field of the 1Click error response, if any.
-     *
-     * @type {string | undefined}
-     */
-    this.apiMessage = undefined
+    this.correlationId = options.correlationId
 
-    assignDetails(this, options)
+    /**
+     * The response body, truncated to 500 characters, if there was one.
+     *
+     * @type {string | undefined}
+     */
+    this.body = options.body
+
+    /**
+     * The 'message' field of the 1Click error response, if it had one.
+     *
+     * @type {string | undefined}
+     */
+    this.apiMessage = options.apiMessage
+
+    /**
+     * The delay the API asked for before a retry (HTTP Retry-After), in ms, if it sent one.
+     *
+     * @type {number | undefined}
+     */
+    this.retryAfterMs = undefined
   }
 }
 
 /**
  * An error that represents a request the 1Click API rejected as invalid (HTTP 400 or 422), for
  * example an unsupported pair, an amount that is too low or a recipient in the wrong format.
- * Carries the HTTP status, the 1Click correlation id and a truncated response body.
  */
 export class OneClickRequestError extends ValueError {
   /**
    * Creates a new 1Click request error.
    *
    * @param {string} message - The error's message.
-   * @param {OneClickErrorDetails & { cause?: unknown }} options - The error's details.
+   * @param {OneClickRequestErrorOptions} options - The error's request details and cause.
    */
   constructor (message, options) {
     super(message, { cause: options.cause })
@@ -126,74 +221,76 @@ export class OneClickRequestError extends ValueError {
     this.name = 'OneClickRequestError'
 
     /**
-     * The HTTP method of the failed request.
+     * The HTTP method of the rejected request.
      *
      * @type {string}
      */
-    this.method = undefined
+    this.method = options.method
+
     /**
-     * The API path of the failed request (no query string, no host).
+     * The API path of the rejected request, without host and query string.
      *
      * @type {string}
      */
-    this.path = undefined
+    this.path = options.path
+
     /**
-     * The HTTP status code, if a response was received.
+     * The HTTP status code of the rejection, if known.
      *
      * @type {number | undefined}
      */
-    this.status = undefined
+    this.status = options.status
+
     /**
      * The 1Click correlation id, if the response had one.
      *
      * @type {string | undefined}
      */
-    this.correlationId = undefined
-    /**
-     * The response body, truncated to 500 characters.
-     *
-     * @type {string | undefined}
-     */
-    this.body = undefined
-    /**
-     * The 'message' field of the 1Click error response, if any.
-     *
-     * @type {string | undefined}
-     */
-    this.apiMessage = undefined
+    this.correlationId = options.correlationId
 
-    assignDetails(this, options)
+    /**
+     * The response body, truncated to 500 characters, if there was one.
+     *
+     * @type {string | undefined}
+     */
+    this.body = options.body
+
+    /**
+     * The 'message' field of the 1Click error response, if it had one.
+     *
+     * @type {string | undefined}
+     */
+    this.apiMessage = options.apiMessage
   }
 }
 
 /**
- * Reasons of {@link QuoteVerificationError}.
+ * The reasons of a {@link QuoteVerificationError}.
  *
  * @readonly
  * @enum {string}
  */
 export const QuoteVerificationErrorReason = {
-  /** The response is not a usable quote (missing fields, non-integer amounts, no deposit address). */
+  /** The response is not a usable quote: missing fields, non-integer amounts, no deposit address or no valid deadline. */
   INVALID_RESPONSE: 'INVALID_RESPONSE',
   /** The 1Click signature is missing or does not match the quote. */
   INVALID_SIGNATURE: 'INVALID_SIGNATURE',
-  /** The echoed request or the quoted amounts do not match what the module asked for. */
+  /** The echoed request or the quoted amounts do not match the request. */
   QUOTE_MISMATCH: 'QUOTE_MISMATCH',
   /** The deposit address is not a valid address on the source chain. */
   INVALID_DEPOSIT_ADDRESS: 'INVALID_DEPOSIT_ADDRESS'
 }
 
 /**
- * An error that represents a quote that failed the on-device checks done before any deposit:
- * bad signature, echoed request or amounts that differ from the request, or an invalid deposit
- * address. Nothing was sent. Carries the 1Click correlation id when the quote has one.
+ * An error that represents a quote that failed the checks done before any deposit: its
+ * signature, its echoed request, its amounts or its deposit address.
  */
 export class QuoteVerificationError extends ProviderError {
   /**
    * Creates a new quote verification error.
    *
    * @param {string} message - The error's message.
-   * @param {{ reason: string, correlationId?: string, cause?: unknown }} options - The error's details.
+   * @param {QuoteVerificationErrorOptions} options - The error's reason, correlation id and cause.
    */
   constructor (message, options) {
     super(message, { reason: options.reason, cause: options.cause })
@@ -210,15 +307,15 @@ export class QuoteVerificationError extends ProviderError {
 }
 
 /**
- * An error that represents a quote that is past its deadline (reason 'QUOTE_EXPIRED') or older
- * than the 'maxQuoteAgeMs' limit (reason 'QUOTE_STALE'). Nothing was sent; request a new quote.
+ * An error that represents a live quote that is past its deadline (reason 'QUOTE_EXPIRED') or
+ * older than the 'maxQuoteAgeMs' configuration (reason 'QUOTE_STALE').
  */
 export class QuoteExpiredError extends ProviderError {
   /**
    * Creates a new quote expired error.
    *
    * @param {string} message - The error's message.
-   * @param {{ reason: 'QUOTE_EXPIRED' | 'QUOTE_STALE', correlationId?: string }} options - The error's details.
+   * @param {QuoteExpiredErrorOptions} options - The error's reason and correlation id.
    */
   constructor (message, options) {
     super(message, { reason: options.reason })
@@ -235,15 +332,15 @@ export class QuoteExpiredError extends ProviderError {
 }
 
 /**
- * An error that represents a quote whose deposit address was already used for a deposit in this
- * process, by any protocol instance: each quote allows one send. Nothing was sent.
+ * An error that represents a live quote whose deposit address already received a deposit from
+ * this process (reason 'QUOTE_ALREADY_USED'): each quote allows one send.
  */
 export class QuoteAlreadyUsedError extends ProviderError {
   /**
    * Creates a new quote already used error.
    *
    * @param {string} message - The error's message.
-   * @param {{ correlationId?: string }} [options] - The error's details.
+   * @param {QuoteAlreadyUsedErrorOptions} [options] - The error's correlation id (default: none).
    */
   constructor (message, options = {}) {
     super(message, { reason: 'QUOTE_ALREADY_USED' })
@@ -260,31 +357,28 @@ export class QuoteAlreadyUsedError extends ProviderError {
 }
 
 /**
- * Reasons of {@link ConfidentialSwapError}.
+ * The reasons of a {@link ConfidentialSwapError}.
  *
  * @readonly
  * @enum {string}
  */
 export const ConfidentialSwapErrorReason = {
-  /** 1Click only quotes confidential swaps for authenticated partners (HTTP 401 without a key). */
+  /** 1Click quotes confidential swaps for authenticated partners only. */
   AUTHENTICATION_REQUIRED: 'CONFIDENTIAL_AUTHENTICATION_REQUIRED',
   /** 1Click rejected confidentiality for a FLEX_INPUT swap. */
   FLEX_INPUT_UNSUPPORTED: 'CONFIDENTIAL_FLEX_INPUT_UNSUPPORTED'
 }
 
 /**
- * An error that represents a confidential quote refused by 1Click: confidential swaps need a
- * partner API key (or a proxy / quoteProvider that adds one), or 1Click rejected confidentiality
- * for the requested swap type. The module never downgrades a confidential request to public on
- * its own; set 'confidential: false' to swap publicly. Nothing was sent. Carries the HTTP status,
- * correlation id and 1Click message of the rejection.
+ * An error that represents a confidential quote 1Click refused: the quote needs a partner key,
+ * or 1Click does not support confidentiality for the swap type.
  */
 export class ConfidentialSwapError extends ProviderError {
   /**
    * Creates a new confidential swap error.
    *
    * @param {string} message - The error's message.
-   * @param {{ reason: string, cause?: unknown }} options - The error's details.
+   * @param {ConfidentialSwapErrorOptions} options - The error's reason and cause.
    */
   constructor (message, options) {
     super(message, { reason: options.reason, cause: options.cause })
@@ -297,32 +391,37 @@ export class ConfidentialSwapError extends ProviderError {
      * @type {string | undefined}
      */
     this.method = undefined
+
     /**
-     * The API path of the rejected request (no query string, no host), if known.
+     * The API path of the rejected request, without host and query string, if known.
      *
      * @type {string | undefined}
      */
     this.path = undefined
+
     /**
      * The HTTP status code of the rejection, if known.
      *
      * @type {number | undefined}
      */
     this.status = undefined
+
     /**
      * The 1Click correlation id of the rejection, if known.
      *
      * @type {string | undefined}
      */
     this.correlationId = undefined
+
     /**
-     * The response body of the rejection, truncated to 500 characters.
+     * The response body of the rejection, truncated to 500 characters, if known.
      *
      * @type {string | undefined}
      */
     this.body = undefined
+
     /**
-     * The 'message' field of the 1Click error response, if any.
+     * The 'message' field of the 1Click error response, if known.
      *
      * @type {string | undefined}
      */
@@ -331,13 +430,32 @@ export class ConfidentialSwapError extends ProviderError {
 }
 
 /**
- * Copies the 1Click request details (status, correlation id, body) from one error onto another.
+ * An error that represents a wait for a swidge to complete that the caller aborted with the
+ * abort signal of the wait.
+ */
+export class WaitAbortedError extends WdkError {
+  /**
+   * Creates a new wait aborted error.
+   *
+   * @param {string} message - The error's message.
+   * @param {WaitAbortedErrorOptions} [options] - The error's cause: the reason of the abort signal (default: none).
+   */
+  constructor (message, options) {
+    super(message, options)
+
+    this.name = 'WaitAbortedError'
+  }
+}
+
+/**
+ * Copies the details of a 1Click request (method, path, status, correlation id, body and API
+ * message) from a 1Click error onto another error.
  *
  * @internal
  * @template {Error} E
- * @param {E} target - The error to enrich.
- * @param {unknown} source - The original error.
- * @returns {E} The enriched error.
+ * @param {E} target - The error to copy the details onto.
+ * @param {unknown} source - The original error; only a OneClickApiError or OneClickRequestError has details to copy.
+ * @returns {E} The target error.
  */
 export function copyApiDetails (target, source) {
   if (source instanceof OneClickApiError || source instanceof OneClickRequestError) {
@@ -348,11 +466,11 @@ export function copyApiDetails (target, source) {
 }
 
 /**
- * Truncates a response body for inclusion in an error.
+ * Truncates a response body for an error.
  *
  * @internal
  * @param {string} body - The response body to truncate.
- * @returns {string} The body cut to MAX_ERROR_BODY_LENGTH characters, with a '…[truncated]' marker when it was longer.
+ * @returns {string} The body cut to 500 characters, with a '…[truncated]' marker when it was longer.
  */
 export function truncateBody (body) {
   if (body.length <= MAX_ERROR_BODY_LENGTH) return body
@@ -396,32 +514,16 @@ export function isWdkError (error) {
 }
 
 /**
- * An error that represents a wait for a swidge to complete that the caller aborted through
- * its abort signal. The signal's reason is the 'cause'.
- */
-export class WaitAbortedError extends WdkError {
-  /**
-   * Creates a new wait aborted error.
-   *
-   * @param {string} message - The error's message.
-   * @param {{ cause?: unknown }} [options] - The error's options: the abort reason as 'cause'.
-   */
-  constructor (message, options) {
-    super(message, options)
-
-    this.name = 'WaitAbortedError'
-  }
-}
-
-/**
- * Collects the messages of an error, its ethers-style details and its causes.
+ * Collects the messages of an error, its ethers details and its causes.
  *
- * @param {any} error - The error to read, along with up to two levels of causes.
+ * @param {WalletErrorShape} error - The error to read, along with up to two levels of causes.
  * @returns {string} The messages, joined with ' | '.
  */
 function errorText (error) {
   const parts = []
-  for (let current = error, depth = 0; current && depth < 3; current = current.cause, depth++) {
+  /** @type {WalletErrorShape | undefined} */
+  let current = error
+  for (let depth = 0; current && depth < MAX_CAUSE_DEPTH; current = current.cause, depth++) {
     for (const value of [current.message, current.shortMessage, current.info?.error?.message, current.error?.message]) {
       if (typeof value === 'string') parts.push(value)
     }
@@ -430,11 +532,10 @@ function errorText (error) {
 }
 
 /**
- * Tells whether a wallet error says the account cannot pay, and which balance is short. Looks
- * at WDK error reasons (`TransferError`, `TransactionError`), the ethers `INSUFFICIENT_FUNDS`
- * code, and the usual node and wallet messages ("insufficient funds", "insufficient token
- * balance", "transfer amount exceeds balance"). A bare revert without data ("missing revert
- * data") is not counted: it does not say why the simulation failed.
+ * Tells whether a wallet error says the account cannot pay, and which balance is short. Reads
+ * WDK error reasons, the ethers 'INSUFFICIENT_FUNDS' code and the usual node and wallet messages
+ * ("insufficient funds", "insufficient token balance", "transfer amount exceeds balance"). A bare
+ * revert without data does not count.
  *
  * @internal
  * @param {unknown} error - The wallet error to inspect.
@@ -443,14 +544,16 @@ function errorText (error) {
  */
 export function balanceErrorReason (error, native) {
   if (error === null || typeof error !== 'object') return undefined
-  const any = /** @type {any} */ (error)
+  const shape = /** @type {WalletErrorShape} */ (error)
 
-  for (let current = any, depth = 0; current && depth < 3; current = current.cause, depth++) {
+  /** @type {WalletErrorShape | undefined} */
+  let current = shape
+  for (let depth = 0; current && depth < MAX_CAUSE_DEPTH; current = current.cause, depth++) {
     if (current.reason === 'INSUFFICIENT_TOKEN_BALANCE') return 'INSUFFICIENT_TOKEN_BALANCE'
     if (current.reason === 'INSUFFICIENT_BALANCE' || current.code === 'INSUFFICIENT_FUNDS') return 'INSUFFICIENT_BALANCE'
   }
 
-  const text = errorText(any)
+  const text = errorText(shape)
   if (/insufficient token balance|transfer amount exceeds balance|exceeds token balance/i.test(text)) return 'INSUFFICIENT_TOKEN_BALANCE'
   if (/insufficient funds|insufficient (native|gas|eth|trx|sol|ton) balance/i.test(text)) return 'INSUFFICIENT_BALANCE'
   if (/insufficient balance|not enough (balance|funds)/i.test(text)) return native ? 'INSUFFICIENT_BALANCE' : 'INSUFFICIENT_TOKEN_BALANCE'

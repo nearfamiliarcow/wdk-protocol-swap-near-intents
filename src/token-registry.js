@@ -20,38 +20,53 @@ import { isValidAssetId, looksLikeAssetId } from './addresses.js'
 
 /** @typedef {import('./one-click-client.js').default} OneClickClient */
 /** @typedef {import('./one-click-client.js').OneClickToken} OneClickToken */
+/** @typedef {import('./errors.js').OneClickApiError} OneClickApiError */
 
-/** Default time to live of the cached token list: 10 minutes. */
+/**
+ * The default time to live of the cached token list, in milliseconds (10 minutes).
+ *
+ * @internal
+ */
 export const DEFAULT_TOKEN_CACHE_TTL_MS = 10 * 60 * 1000
 
-/** The token identifier for a chain's native token. */
+/**
+ * The token reference for a chain's native token.
+ *
+ * @internal
+ */
 export const NATIVE = 'native'
 
 /**
- * Normalises a token address for lookups (S7): 0x-prefixed (hex) addresses are lowercased,
+ * Normalises a token address for lookups: 0x-prefixed (hex) addresses are lowercased,
  * every other format (base58, TON, NEAR account ids) is case-sensitive and kept as-is.
  *
- * @param {string} address - The address.
- * @returns {string} The normalised address.
+ * @internal
+ * @param {string} address - The token address to normalise.
+ * @returns {string} The address, lowercased if it is 0x-prefixed.
  */
 export function normalizeAddress (address) {
   return /^0x/i.test(address) ? address.toLowerCase() : address
 }
 
 /**
- * @param {OneClickToken} token - The token.
- * @returns {boolean} True if the token is its chain's native token.
+ * Tells whether a token is its chain's native token, i.e. has no contract address.
+ *
+ * @internal
+ * @param {OneClickToken} token - The 1Click token to check.
+ * @returns {boolean} True if the token's contract address is absent, null or empty.
  */
 export function isNativeToken (token) {
   return token.contractAddress === undefined || token.contractAddress === null || token.contractAddress === ''
 }
 
 /**
- * @param {unknown} token - A token list entry.
- * @returns {token is OneClickToken} True if the entry has the fields the module needs.
+ * Tells whether a token list entry has the fields the module relies on.
+ *
+ * @param {unknown} token - A token list entry, as 1Click returns it.
+ * @returns {token is OneClickToken} True if the entry has a non-empty asset id and chain, a symbol and non-negative integer decimals.
  */
 function isValidToken (token) {
-  const t = /** @type {any} */ (token)
+  const t = /** @type {Partial<OneClickToken> | undefined} */ (token)
   return typeof t?.assetId === 'string' && t.assetId !== '' &&
     typeof t.blockchain === 'string' && t.blockchain !== '' &&
     typeof t.symbol === 'string' &&
@@ -62,8 +77,8 @@ function isValidToken (token) {
  * Ranks native token candidates: active entries before '(DEPRECATED)'/'(OMNI)' variants,
  * then nep141 assets, then list order.
  *
- * @param {OneClickToken} token - The token.
- * @returns {number} The rank (lower is preferred).
+ * @param {OneClickToken} token - The candidate token.
+ * @returns {number} The rank, from 0 to 3 (lower is preferred).
  */
 function nativeRank (token) {
   return (token.symbol.includes('(') ? 2 : 0) + (token.assetId.startsWith('nep141:') ? 0 : 1)
@@ -71,29 +86,57 @@ function nativeRank (token) {
 
 /**
  * An immutable snapshot of the 1Click token list with lookup indexes.
+ *
+ * @internal
  */
 export class TokenSnapshot {
   /**
-   * @param {OneClickToken[]} tokens - The token list.
+   * Creates a snapshot of a token list. Entries without the required fields are dropped.
+   *
+   * @param {OneClickToken[]} tokens - The token list, as 1Click returns it.
    * @param {number} fetchedAt - When the list was fetched (ms since epoch).
    */
   constructor (tokens, fetchedAt) {
-    /** @type {OneClickToken[]} */
+    /**
+     * The valid tokens of the list, in list order.
+     *
+     * @type {OneClickToken[]}
+     */
     this.tokens = tokens.filter(isValidToken)
 
-    /** @type {number} */
+    /**
+     * When the list was fetched (ms since epoch).
+     *
+     * @type {number}
+     */
     this.fetchedAt = fetchedAt
 
-    /** @type {Map<string, OneClickToken>} */
+    /**
+     * The tokens by 1Click asset id; the first entry wins on duplicates.
+     *
+     * @type {Map<string, OneClickToken>}
+     */
     this.byAssetId = new Map()
 
-    /** @type {Map<string, OneClickToken>} */
+    /**
+     * The non-native tokens by '<chain>:<normalised contract address>'; the best-ranked entry wins on duplicates.
+     *
+     * @type {Map<string, OneClickToken>}
+     */
     this.byAddress = new Map()
 
-    /** @type {Map<string, OneClickToken>} */
+    /**
+     * The native token of each 1Click chain id; the best-ranked entry wins on duplicates.
+     *
+     * @type {Map<string, OneClickToken>}
+     */
     this.nativeByChain = new Map()
 
-    /** @type {string[]} */
+    /**
+     * The 1Click ids of the chains with at least one token, in list order.
+     *
+     * @type {string[]}
+     */
     this.chains = []
 
     for (const token of this.tokens) {
@@ -120,7 +163,7 @@ export class TokenSnapshot {
    * True if the token list has at least one token on the chain.
    *
    * @param {string} chain - The 1Click chain id.
-   * @returns {boolean} True if the chain is listed.
+   * @returns {boolean} True if the chain has at least one token in the list.
    */
   hasChain (chain) {
     return this.chains.includes(chain)
@@ -131,11 +174,13 @@ export class TokenSnapshot {
    * matched case-insensitively, others exactly) or a 1Click asset id.
    *
    * @param {string} chain - The 1Click chain id.
-   * @param {string} token - The token reference.
-   * @returns {OneClickToken} The token.
+   * @param {string} token - The token reference: 'native', a contract address or a 1Click asset id.
+   * @returns {OneClickToken} The token the reference resolves to on the chain.
    * @throws {ValueError} If the token reference is empty.
    * @throws {ValueError} If the token reference is a malformed 1Click asset id.
-   * @throws {InvalidTokenError} If the token is not supported on the chain.
+   * @throws {InvalidTokenError} If the chain has no native token and the reference is 'native'.
+   * @throws {InvalidTokenError} If the reference is a 1Click asset id on another chain.
+   * @throws {InvalidTokenError} If the token is not listed on the chain.
    */
   resolve (chain, token) {
     if (token.trim() === '') {
@@ -150,7 +195,7 @@ export class TokenSnapshot {
       return native
     }
 
-    // S8: a raw asset id must be well-formed before it is looked up.
+    // A raw asset id must be well-formed before it is looked up.
     if (looksLikeAssetId(ref) && !isValidAssetId(ref)) {
       throw new ValueError(`The 1Click asset id '${ref}' is not well-formed (expected 'nep141:...', 'nep245:...' or 'nep171:...').`)
     }
@@ -171,12 +216,12 @@ export class TokenSnapshot {
 
   /**
    * Finds the same asset on another chain (e.g. USDC on Base -> USDC on Arbitrum), matched by
-   * CoinGecko id when the token has one, else by exact symbol. Used for bridges, where the
-   * caller names one token for both sides.
+   * CoinGecko id when the token has one, else by exact symbol. '(DEPRECATED)'/'(OMNI)'
+   * variants are ignored.
    *
-   * @param {OneClickToken} token - The token.
+   * @param {OneClickToken} token - The token to find on the other chain.
    * @param {string} chain - The 1Click chain id to look on.
-   * @returns {OneClickToken | undefined} The equivalent token, if exactly one active match exists.
+   * @returns {OneClickToken | undefined} The equivalent token, or undefined unless exactly one match exists.
    */
   findEquivalent (token, chain) {
     const candidates = this.tokens.filter(t => t.blockchain === chain && !t.symbol.includes('(') &&
@@ -188,8 +233,8 @@ export class TokenSnapshot {
   /**
    * Finds a token by 1Click asset id.
    *
-   * @param {string} assetId - The asset id.
-   * @returns {OneClickToken | undefined} The token.
+   * @param {string} assetId - The 1Click asset id to look up.
+   * @returns {OneClickToken | undefined} The token with the asset id, or undefined if it is not listed.
    */
   getByAssetId (assetId) {
     return this.byAssetId.get(assetId)
@@ -199,7 +244,7 @@ export class TokenSnapshot {
    * Returns the native token of a chain.
    *
    * @param {string} chain - The 1Click chain id.
-   * @returns {OneClickToken | undefined} The native token.
+   * @returns {OneClickToken | undefined} The chain's native token, or undefined if the list has none.
    */
   getNative (chain) {
     return this.nativeByChain.get(chain)
@@ -207,30 +252,35 @@ export class TokenSnapshot {
 }
 
 /**
+ * A token list cache entry of one base url.
+ *
+ * @internal
  * @typedef {Object} CacheEntry
  * @property {TokenSnapshot} [snapshot] - The last fetched snapshot.
- * @property {Promise<TokenSnapshot>} [pending] - The in-flight fetch.
+ * @property {Promise<TokenSnapshot>} [pending] - The in-flight fetch of the token list, if any.
  */
 
 /**
- * Token list cache, shared by every protocol instance with the same fetch function and base
- * url. WDK builds a new protocol instance on every `getSwidgeProtocol` call, so a per-instance
- * cache would refetch the list each time. The cache holds token data only: no client, no key.
+ * The token list cache, by cache scope (the fetch function in use), then by base url. It holds
+ * token data only, never a client or an API key.
  *
  * @type {WeakMap<object, Map<string, CacheEntry>>}
  */
 const CACHE = new WeakMap()
 
 /**
- * Returns the token list snapshot, fetching it when absent or older than the ttl (S7).
- * Concurrent callers share one request. A failed fetch is not cached.
+ * Returns the token list snapshot, fetching it when absent or older than the time to live.
+ * The snapshot is shared by every caller with the same cache scope and base url. Concurrent
+ * callers share one request. A failed fetch is not cached.
  *
- * @param {Object} params - The parameters.
- * @param {OneClickClient} params.client - The client to fetch with.
- * @param {object} params.cacheScope - The cache scope (the fetch function in use).
- * @param {number} [params.ttlMs] - The time to live of the cache.
- * @param {() => number} [params.now] - The clock.
- * @returns {Promise<TokenSnapshot>} The snapshot.
+ * @internal
+ * @param {Object} params - The client and cache settings.
+ * @param {OneClickClient} params.client - The client to fetch the token list with.
+ * @param {object} params.cacheScope - The cache scope: the fetch function in use.
+ * @param {number} [params.ttlMs] - The time to live of the cached snapshot, in milliseconds (default: 600,000).
+ * @param {() => number} [params.now] - The clock, in ms since epoch (default: Date.now).
+ * @returns {Promise<TokenSnapshot>} The cached or freshly fetched snapshot.
+ * @throws {OneClickApiError} If the token list request fails with an error.
  */
 export async function getTokenSnapshot ({ client, cacheScope, ttlMs = DEFAULT_TOKEN_CACHE_TTL_MS, now = Date.now }) {
   let scope = CACHE.get(cacheScope)

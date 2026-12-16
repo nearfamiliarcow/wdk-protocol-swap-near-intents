@@ -21,6 +21,7 @@ import { isIntegerString } from './quote-verification.js'
 
 /** @typedef {import('./near-intents-swidge-protocol.js').NearIntentsSwidgeStatusResult} NearIntentsSwidgeStatusResult */
 /** @typedef {import('./near-intents-swidge-protocol.js').NearIntentsSwapType} NearIntentsSwapType */
+/** @typedef {import('./one-click-client.js').OneClickStatusResponse} OneClickStatusResponse */
 
 /**
  * The swidge a status belongs to, and the chains its transactions are labelled with.
@@ -73,29 +74,41 @@ function toTransactions (hashes, chain, type) {
 }
 
 /**
+ * Returns an object field of untrusted data, or an empty object.
+ *
+ * @param {unknown} value - The field.
+ * @returns {Record<string, unknown>} The field if it is an object, else an empty object.
+ */
+function asRecord (value) {
+  return value !== null && typeof value === 'object' ? /** @type {Record<string, unknown>} */ (value) : {}
+}
+
+/**
  * Maps a 1Click status response (GET /v0/status) to a swidge status. PENDING_DEPOSIT past the
  * quote deadline is 'expired' with 'derived: true'; unknown statuses are 'pending'.
  *
  * @internal
- * @param {Record<string, any>} response - The status response, with a string 'status'.
+ * @param {OneClickStatusResponse} response - The status response, with a string 'status'.
  * @param {StatusTarget} target - The swidge and the chains to label its transactions with.
  * @param {number} now - The current time (ms since epoch).
  * @returns {NearIntentsSwidgeStatusResult} The swidge status.
  */
 export function toStatusResult (response, { depositAddress, depositMemo, fromChain, toChain }, now) {
   const rawStatus = response.status
-  const quoteResponse = response.quoteResponse ?? {}
-  const quote = quoteResponse.quote ?? {}
-  const details = response.swapDetails ?? {}
-  const deadlineMs = Date.parse(quote.deadline)
+  const quoteResponse = asRecord(response.quoteResponse)
+  const quote = asRecord(quoteResponse.quote)
+  const quoteRequest = asRecord(quoteResponse.quoteRequest)
+  const details = asRecord(response.swapDetails)
+  const deadlineMs = Date.parse(/** @type {string} */ (quote.deadline))
 
   /** @type {SwidgeStatus} */
   const status = rawStatus === 'PENDING_DEPOSIT'
     ? (Number.isFinite(deadlineMs) && now > deadlineMs ? 'expired' : 'pending')
     : /** @type {SwidgeStatus} */ (STATUS_MAP.get(rawStatus) ?? 'pending')
 
-  /** @type {NearIntentsSwapType | undefined} */
-  const swapType = SWAP_TYPES.includes(quoteResponse.quoteRequest?.swapType) ? quoteResponse.quoteRequest.swapType : undefined
+  const swapType = SWAP_TYPES.includes(/** @type {string} */ (quoteRequest.swapType))
+    ? /** @type {NearIntentsSwapType} */ (quoteRequest.swapType)
+    : undefined
   const minAmountIn = toAmount(quote.minAmountIn)
   const deposited = toAmount(details.depositedAmount)
 

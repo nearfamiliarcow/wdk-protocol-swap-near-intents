@@ -19,11 +19,9 @@ import { base58, base58check, base64url, bech32, bech32m } from '@scure/base'
 
 import { getChainInfo } from './chains.js'
 
-/**
- * Address format checks per chain family (S8). These are format checks only (length,
- * alphabet, checksum where the format has one): they catch typos and addresses for the wrong
- * chain before a quote is requested; 1Click validates addresses again on its side.
- */
+// Address format checks per chain family. These are format checks only (length, alphabet,
+// checksum where the format has one): they catch typos and addresses for the wrong chain before
+// a quote is requested; 1Click validates addresses again on its side.
 
 const BASE58CHECK = base58check(sha256)
 
@@ -40,8 +38,10 @@ const ASSET_ID_RE = /^nep(141|171|245):[A-Za-z0-9._\-:]{1,240}$/
 const TON_TAGS = new Set([0x11, 0x51, 0x91, 0xd1])
 
 /**
+ * Decodes a base58 string.
+ *
  * @param {string} value - A base58 string.
- * @returns {Uint8Array | undefined} The bytes, or undefined if it is not valid base58.
+ * @returns {Uint8Array | undefined} The decoded bytes, or undefined if the string is not valid base58.
  */
 function decodeBase58 (value) {
   try {
@@ -52,8 +52,10 @@ function decodeBase58 (value) {
 }
 
 /**
+ * Decodes a base58check string (base58 with a double-SHA-256 checksum).
+ *
  * @param {string} value - A base58check string.
- * @returns {Uint8Array | undefined} The payload, or undefined if the string or checksum is not valid.
+ * @returns {Uint8Array | undefined} The payload without the checksum, or undefined if the string or checksum is not valid.
  */
 function decodeBase58Check (value) {
   try {
@@ -66,8 +68,8 @@ function decodeBase58Check (value) {
 /**
  * CRC16-XMODEM (polynomial 0x1021), as used by TON friendly addresses.
  *
- * @param {Uint8Array} data - The data.
- * @returns {number} The checksum.
+ * @param {Uint8Array} data - The bytes to checksum.
+ * @returns {number} The 16-bit checksum.
  */
 function crc16 (data) {
   let crc = 0
@@ -81,8 +83,10 @@ function crc16 (data) {
 }
 
 /**
+ * Decodes a base64 or base64url string.
+ *
  * @param {string} value - A base64 or base64url string.
- * @returns {Uint8Array | undefined} The bytes.
+ * @returns {Uint8Array | undefined} The decoded bytes, or undefined if the string is not valid base64.
  */
 function decodeBase64 (value) {
   try {
@@ -93,7 +97,10 @@ function decodeBase64 (value) {
 }
 
 /**
- * @param {string} address - An address.
+ * Tells whether an address is in the EVM format.
+ *
+ * @internal
+ * @param {string} address - The address to check.
  * @returns {boolean} True for a 0x-prefixed 20-byte hex address (any letter case).
  */
 export function isEvmAddress (address) {
@@ -101,7 +108,10 @@ export function isEvmAddress (address) {
 }
 
 /**
- * @param {string} address - An address.
+ * Tells whether an address is in the Solana format.
+ *
+ * @internal
+ * @param {string} address - The address to check.
  * @returns {boolean} True for a base58 Solana address (32 bytes).
  */
 export function isSolanaAddress (address) {
@@ -110,7 +120,10 @@ export function isSolanaAddress (address) {
 }
 
 /**
- * @param {string} address - An address.
+ * Tells whether an address is in a mainnet Bitcoin format.
+ *
+ * @internal
+ * @param {string} address - The address to check.
  * @returns {boolean} True for a mainnet Bitcoin address: bech32 (segwit v0), bech32m (v1+) or base58check P2PKH/P2SH.
  */
 export function isBitcoinAddress (address) {
@@ -136,7 +149,10 @@ export function isBitcoinAddress (address) {
 }
 
 /**
- * @param {string} address - An address.
+ * Tells whether an address is in a TON format.
+ *
+ * @internal
+ * @param {string} address - The address to check.
  * @returns {boolean} True for a raw ('0:<hex>') or user-friendly (48 base64/base64url chars, valid CRC) TON address.
  */
 export function isTonAddress (address) {
@@ -150,7 +166,10 @@ export function isTonAddress (address) {
 }
 
 /**
- * @param {string} address - An address.
+ * Tells whether an address is in the Tron format.
+ *
+ * @internal
+ * @param {string} address - The address to check.
  * @returns {boolean} True for a base58check Tron address ('T...', version byte 0x41).
  */
 export function isTronAddress (address) {
@@ -160,7 +179,10 @@ export function isTronAddress (address) {
 }
 
 /**
- * @param {string} address - An address.
+ * Tells whether an address is in the Aptos format.
+ *
+ * @internal
+ * @param {string} address - The address to check.
  * @returns {boolean} True for a long-form Aptos address (0x + 64 hex characters).
  */
 export function isAptosAddress (address) {
@@ -168,7 +190,10 @@ export function isAptosAddress (address) {
 }
 
 /**
- * @param {string} address - An account id.
+ * Tells whether a string is a NEAR account id.
+ *
+ * @internal
+ * @param {string} address - The account id to check.
  * @returns {boolean} True for a NEAR named account (2-64 chars), implicit account (64 hex) or eth-implicit account (0x + 40 hex).
  */
 export function isNearAccountId (address) {
@@ -178,12 +203,18 @@ export function isNearAccountId (address) {
 }
 
 /**
- * Tells whether an address is in a valid format for a 1Click chain. Chains without a
- * dedicated check get a generic one (1-128 printable characters, no whitespace).
+ * Tells whether an address is in a valid format for a 1Click chain. This is a format check only
+ * (length, alphabet, and checksum where the format has one); it does not check that the address
+ * exists on chain. EVM, Solana, Tron, TON, Aptos, NEAR and Bitcoin addresses get a dedicated
+ * check; any other chain gets a generic one (1-128 printable ASCII characters, no whitespace).
+ * An empty address or one with leading or trailing whitespace is never valid.
  *
- * @param {string} chain - The 1Click chain id.
- * @param {string} address - The address.
- * @returns {boolean} True if the address has a valid format for the chain.
+ * @example
+ * isValidAddress('eth', '0x742d35Cc6634C0532925a3b844Bc454e4438f44e') // true
+ * isValidAddress('sol', '0x742d35Cc6634C0532925a3b844Bc454e4438f44e') // false
+ * @param {string} chain - The 1Click chain id the address belongs to (e.g. 'eth', 'arb', 'sol', 'btc', 'near').
+ * @param {string} address - The address to check.
+ * @returns {boolean} True if the address has a valid format for the chain, false otherwise.
  */
 export function isValidAddress (chain, address) {
   if (address === '' || address !== address.trim()) return false
@@ -205,9 +236,10 @@ export function isValidAddress (chain, address) {
  * Compares two addresses of the same chain: 0x hex addresses ignore letter case (EIP-55
  * checksums are only a casing), every other format is compared exactly.
  *
- * @param {unknown} a - An address.
- * @param {unknown} b - Another address.
- * @returns {boolean} True if both denote the same address.
+ * @internal
+ * @param {unknown} a - The first address; a non-string never matches.
+ * @param {unknown} b - The second address; a non-string never matches.
+ * @returns {boolean} True if both are strings that denote the same address.
  */
 export function sameAddress (a, b) {
   if (typeof a !== 'string' || typeof b !== 'string') return false
@@ -218,8 +250,9 @@ export function sameAddress (a, b) {
 /**
  * Tells whether a string looks like a 1Click asset id ('nep141:...', 'nep245:...', 'nep171:...').
  *
- * @param {string} value - The string.
- * @returns {boolean} True if it starts like an asset id.
+ * @internal
+ * @param {string} value - The string to check.
+ * @returns {boolean} True if the string starts with 'nep<digits>:' (any letter case).
  */
 export function looksLikeAssetId (value) {
   return /^nep\d+:/i.test(value)
@@ -228,8 +261,9 @@ export function looksLikeAssetId (value) {
 /**
  * Tells whether a string is a well-formed 1Click asset id.
  *
- * @param {unknown} value - The value.
- * @returns {boolean} True if the asset id is well-formed.
+ * @internal
+ * @param {unknown} value - The value to check.
+ * @returns {boolean} True if the value is a string of the form 'nep141:', 'nep171:' or 'nep245:' followed by 1-240 id characters.
  */
 export function isValidAssetId (value) {
   return typeof value === 'string' && ASSET_ID_RE.test(value)

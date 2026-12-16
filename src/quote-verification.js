@@ -68,6 +68,26 @@ export function isIntegerString (value) {
 }
 
 /**
+ * Tells whether a value of untrusted data is a non-null object.
+ *
+ * @param {unknown} value - The value.
+ * @returns {boolean} True if the value is a non-null object.
+ */
+function isRecord (value) {
+  return value !== null && typeof value === 'object'
+}
+
+/**
+ * Returns a value of untrusted data as a record, or an empty record.
+ *
+ * @param {unknown} value - The value.
+ * @returns {Record<string, unknown>} The value if it is a non-null object, else an empty object.
+ */
+function asRecord (value) {
+  return isRecord(value) ? /** @type {Record<string, unknown>} */ (value) : {}
+}
+
+/**
  * Builds a verification error about a quote response.
  *
  * @internal
@@ -163,12 +183,14 @@ export function echoedAppFees (response) {
  */
 export function verifyQuoteResponse (request, response, { publicKey, authenticated, snapshot }) {
   const { INVALID_RESPONSE, INVALID_SIGNATURE, QUOTE_MISMATCH } = QuoteVerificationErrorReason
-  const candidate = /** @type {any} */ (response)
+  const candidate = asRecord(response)
+  const requested = /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (request))
 
-  const quote = candidate?.quote
-  if (quote === null || typeof quote !== 'object' || candidate.quoteRequest === null || typeof candidate.quoteRequest !== 'object') {
+  if (!isRecord(candidate.quote) || !isRecord(candidate.quoteRequest)) {
     throw quoteError('the response has no quote or quoteRequest', INVALID_RESPONSE, response)
   }
+  const quote = /** @type {Record<string, unknown>} */ (candidate.quote)
+  const echoed = /** @type {Record<string, unknown>} */ (candidate.quoteRequest)
 
   for (const field of AMOUNT_FIELDS) {
     if (!isIntegerString(quote[field])) {
@@ -176,11 +198,11 @@ export function verifyQuoteResponse (request, response, { publicKey, authenticat
     }
   }
 
-  if (candidate.quoteRequest.referral !== request.referral) {
-    throw quoteError(`the quote's referral '${candidate.quoteRequest.referral}' is not '${request.referral}'`, QUOTE_MISMATCH, response)
+  if (echoed.referral !== request.referral) {
+    throw quoteError(`the quote's referral '${echoed.referral}' is not '${request.referral}'`, QUOTE_MISMATCH, response)
   }
 
-  if (!verifyQuoteSignature(candidate, publicKey)) {
+  if (!verifyQuoteSignature(/** @type {OneClickQuoteResponse} */ (response), publicKey)) {
     // Live quotes with Bitcoin on either side, and quotes for '(DEPRECATED)' assets, currently
     // fail here (cause on 1Click's side). Fail closed: an unverified quote is never used.
     if (typeof candidate.signature !== 'string') {
@@ -189,17 +211,15 @@ export function verifyQuoteResponse (request, response, { publicKey, authenticat
     throw quoteError('its 1Click signature did not verify', INVALID_SIGNATURE, response, signatureFailureHint(request, snapshot))
   }
 
-  const echoed = candidate.quoteRequest
-
   for (const field of ECHOED_FIELDS) {
-    if (echoed[field] !== request[field]) {
-      throw quoteError(`the quote's ${field} '${echoed[field]}' is not the requested '${request[field]}'`, QUOTE_MISMATCH, response)
+    if (echoed[field] !== requested[field]) {
+      throw quoteError(`the quote's ${field} '${echoed[field]}' is not the requested '${requested[field]}'`, QUOTE_MISMATCH, response)
     }
   }
 
   for (const field of ECHOED_ADDRESS_FIELDS) {
-    if (!sameAddress(echoed[field], request[field])) {
-      throw quoteError(`the quote's ${field} '${echoed[field]}' is not the requested '${request[field]}'`, QUOTE_MISMATCH, response)
+    if (!sameAddress(echoed[field], requested[field])) {
+      throw quoteError(`the quote's ${field} '${echoed[field]}' is not the requested '${requested[field]}'`, QUOTE_MISMATCH, response)
     }
   }
 
@@ -213,9 +233,9 @@ export function verifyQuoteResponse (request, response, { publicKey, authenticat
   }
 
   const amount = BigInt(request.amount)
-  const amountIn = BigInt(quote.amountIn)
-  const amountOut = BigInt(quote.amountOut)
-  const minAmountOut = BigInt(quote.minAmountOut)
+  const amountIn = BigInt(/** @type {string} */ (quote.amountIn))
+  const amountOut = BigInt(/** @type {string} */ (quote.amountOut))
+  const minAmountOut = BigInt(/** @type {string} */ (quote.minAmountOut))
 
   if (amountIn <= 0n) {
     throw quoteError('the quoted input is zero', QUOTE_MISMATCH, response)
@@ -238,7 +258,7 @@ export function verifyQuoteResponse (request, response, { publicKey, authenticat
     throw quoteError(`the quoted min. output ${minAmountOut} exceeds the output ${amountOut}`, QUOTE_MISMATCH, response)
   }
 
-  return candidate
+  return /** @type {OneClickQuoteResponse} */ (response)
 }
 
 /**
@@ -253,9 +273,9 @@ export function verifyQuoteResponse (request, response, { publicKey, authenticat
  * @returns {ConfidentialSwapError | undefined} The mapped error, or undefined if the error is not about confidentiality.
  */
 export function mapConfidentialRejection (error, request) {
-  if (request.confidentiality !== 'basic' || error === null || typeof error !== 'object') return undefined
+  if (request.confidentiality !== 'basic' || !isRecord(error)) return undefined
 
-  const source = /** @type {any} */ (error)
+  const source = asRecord(error)
   const message = typeof source.apiMessage === 'string' ? source.apiMessage : typeof source.message === 'string' ? source.message : ''
   const status = typeof source.status === 'number' ? source.status : undefined
   const correlation = typeof source.correlationId === 'string' ? ` (correlationId: ${source.correlationId})` : ''
@@ -273,8 +293,9 @@ export function mapConfidentialRejection (error, request) {
     return undefined
   }
 
+  const target = /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (mapped))
   for (const key of ['method', 'path', 'status', 'correlationId', 'body', 'apiMessage']) {
-    if (source[key] !== undefined) mapped[key] = source[key]
+    if (source[key] !== undefined) target[key] = source[key]
   }
   return mapped
 }

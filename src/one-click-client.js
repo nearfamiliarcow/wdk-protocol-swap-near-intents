@@ -19,36 +19,132 @@ import { ValueError } from '@tetherto/wdk-wallet/protocols'
 
 import { OneClickApiError, OneClickRequestError, truncateBody } from './errors.js'
 
-/** @typedef {typeof globalThis.fetch} FetchFunction */
+/** @typedef {import('./near-intents-swidge-protocol.js').OneClickQuoteRequest} OneClickQuoteRequest */
+/** @typedef {import('./near-intents-swidge-protocol.js').OneClickQuoteResponse} OneClickQuoteResponse */
 
 /**
+ * A fetch implementation with the signature of the global `fetch`.
+ *
+ * @internal
+ * @typedef {typeof globalThis.fetch} FetchFunction
+ */
+
+/**
+ * The configuration of a 1Click API client.
+ *
+ * @internal
  * @typedef {Object} OneClickClientConfig
- * @property {string} [baseUrl] - The 1Click API base URL (default: 'https://1click.chaindefuser.com').
- * @property {string} [apiKey] - 1Click partner key (JWT), sent as X-API-Key. Expected for production; without it quotes are keyless and public only.
+ * @property {string} [baseUrl] - The 1Click API base url (default: 'https://1click.chaindefuser.com').
+ * @property {string} [apiKey] - The 1Click partner key (JWT), sent as the 'X-API-Key' header. Without it, requests are keyless.
  * @property {FetchFunction} [fetch] - A custom fetch implementation (default: the global fetch).
- * @property {number} [timeoutMs] - The timeout of every request, in milliseconds (default: 15000).
+ * @property {number} [timeoutMs] - The timeout of every request, in milliseconds (default: 15,000).
  * @property {number} [retries] - The max. number of retries of a failed GET request (default: 2). POST requests are never retried.
  * @property {number} [retryDelayMs] - The base delay of the exponential retry backoff, in milliseconds (default: 300).
  */
 
 /**
+ * A token of the 1Click token list (GET /v0/tokens).
+ *
+ * @internal
  * @typedef {Object} OneClickToken
- * @property {string} assetId - The 1Click asset id.
- * @property {number} decimals - The token decimals.
- * @property {string} blockchain - The 1Click chain id.
- * @property {string} symbol - The token symbol.
- * @property {number} [price] - The token price in USD.
- * @property {string} [priceUpdatedAt] - When the price was last updated.
- * @property {string | null} [contractAddress] - The token contract address; absent for native tokens.
- * @property {string} [coingeckoId] - The CoinGecko id.
+ * @property {string} assetId - The 1Click asset id (e.g., 'nep141:...').
+ * @property {number} decimals - The number of decimals of the token's base unit.
+ * @property {string} blockchain - The 1Click id of the chain the token lives on.
+ * @property {string} symbol - The token's ticker symbol.
+ * @property {number} [price] - The token price, in USD.
+ * @property {string} [priceUpdatedAt] - When 1Click last updated the price (ISO 8601).
+ * @property {string | null} [contractAddress] - The token contract address; absent, null or empty for native tokens.
+ * @property {string} [coingeckoId] - The token's CoinGecko id.
  */
 
+/**
+ * The status of a swap, as returned by 1Click (GET /v0/status and POST /v0/deposit/submit).
+ * The response is not verified.
+ *
+ * @internal
+ * @typedef {Object} OneClickStatusResponse
+ * @property {string} correlationId - The 1Click correlation id, for support requests.
+ * @property {string} status - The swap status: 'KNOWN_DEPOSIT_TX', 'PENDING_DEPOSIT', 'INCOMPLETE_DEPOSIT', 'PROCESSING', 'SUCCESS', 'REFUNDED' or 'FAILED'.
+ * @property {string} updatedAt - When the status last changed (ISO 8601).
+ * @property {OneClickQuoteResponse} quoteResponse - The quote response of the swap's original quote.
+ * @property {Record<string, unknown>} swapDetails - The details of the executed swaps, withdrawals and refunds.
+ */
+
+/**
+ * The body of a deposit notification (POST /v0/deposit/submit).
+ *
+ * @internal
+ * @typedef {Object} OneClickDepositSubmitRequest
+ * @property {string} txHash - The hash of the deposit transaction.
+ * @property {string} depositAddress - The deposit address of the quote.
+ * @property {string} [memo] - The deposit memo, if the quote had one.
+ * @property {string} [nearSenderAccount] - The sender account, for deposits on NEAR only.
+ */
+
+/**
+ * An abort signal that fires after a timeout, with a function that releases its timer.
+ *
+ * @internal
+ * @typedef {Object} TimeoutSignal
+ * @property {AbortSignal} signal - The signal, aborted once the timeout elapses.
+ * @property {() => void} clear - Releases the timer behind the signal; a no-op when the runtime manages it.
+ */
+
+/**
+ * The options of a single 1Click API request.
+ *
+ * @internal
+ * @typedef {Object} OneClickRequestOptions
+ * @property {unknown} [body] - The request body, sent as JSON.
+ * @property {string} [query] - The url-encoded query string, without the leading '?'.
+ * @property {number} [timeoutMs] - The timeout of the request, in milliseconds (default: the client's timeout).
+ */
+
+/**
+ * An HTTP response with its body read as text.
+ *
+ * @internal
+ * @typedef {Object} HttpExchange
+ * @property {Response} response - The HTTP response.
+ * @property {string} responseText - The response body, as text.
+ */
+
+/**
+ * The default 1Click API base url.
+ *
+ * @internal
+ */
 export const DEFAULT_BASE_URL = 'https://1click.chaindefuser.com'
+
+/**
+ * The default timeout of every request, in milliseconds.
+ *
+ * @internal
+ */
 export const DEFAULT_TIMEOUT_MS = 15_000
+
+/**
+ * The default max. number of retries of a failed GET request.
+ *
+ * @internal
+ */
 export const DEFAULT_RETRIES = 2
+
+/**
+ * The default base delay of the exponential retry backoff, in milliseconds.
+ *
+ * @internal
+ */
 export const DEFAULT_RETRY_DELAY_MS = 300
 
+/** The longest delay between two attempts of a GET request, in ms. */
 const MAX_RETRY_DELAY_MS = 5_000
+
+/** Milliseconds per second. */
+const MS_PER_SECOND = 1000
+
+/** The errors of failed attempts that a GET request retries (timeouts, network errors, HTTP 408, 429 and 5xx). */
+const RETRYABLE = new WeakSet()
 
 const INVALID_RESPONSE = 'INVALID_RESPONSE'
 const NOT_FOUND = 'NOT_FOUND'
@@ -56,11 +152,11 @@ const RATE_LIMITED = 'RATE_LIMITED'
 
 /**
  * Creates an abort signal that fires after the given time. Uses `AbortSignal.timeout` when
- * the runtime has it, and falls back to an `AbortController` with `setTimeout` otherwise
- * (S5: older runtimes and some Bare builds lack `AbortSignal.timeout`).
+ * the runtime has it, and falls back to an `AbortController` with `setTimeout` otherwise.
  *
+ * @internal
  * @param {number} ms - The timeout, in milliseconds.
- * @returns {{ signal: AbortSignal, clear: () => void }} The signal, and a function to release its timer.
+ * @returns {TimeoutSignal} The signal, and a function to release its timer.
  */
 export function createTimeoutSignal (ms) {
   if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
@@ -73,8 +169,10 @@ export function createTimeoutSignal (ms) {
 }
 
 /**
- * @param {number} ms - The delay.
- * @returns {Promise<void>}
+ * Waits for the given time.
+ *
+ * @param {number} ms - The delay, in milliseconds.
+ * @returns {Promise<void>} Resolves once the delay has elapsed.
  */
 function sleep (ms) {
   return new Promise(resolve => setTimeout(resolve, ms))
@@ -83,8 +181,8 @@ function sleep (ms) {
 /**
  * Validates an optional non-negative integer option.
  *
- * @param {number | undefined} value - The option value.
- * @param {string} name - The option name, for errors.
+ * @param {number | undefined} value - The option value, if set.
+ * @param {string} name - The option name, used in the error message.
  * @returns {number | undefined} The value, or undefined if it is not set.
  * @throws {ValueError} If the value is not a non-negative safe integer.
  */
@@ -97,24 +195,38 @@ function nonNegativeInteger (value, name) {
 }
 
 /**
- * Internal fetch-based client for the NEAR Intents 1Click API. Handles the base url, the
- * 'X-API-Key' header, timeouts, bounded GET retries and typed errors. No business logic.
+ * A fetch-based client for the NEAR Intents 1Click API. Handles the base url, the
+ * 'X-API-Key' header, timeouts, bounded GET retries and typed errors.
  *
- * The API key is held in a private field: it never appears in the object's enumerable
- * properties, in `JSON.stringify` output, in logs or in error messages.
+ * The API key never appears in the object's enumerable properties, in `JSON.stringify`
+ * output or in error messages.
+ *
+ * @internal
  */
 export default class OneClickClient {
-  /** @type {string | undefined} */
+  /**
+   * The 1Click partner key, if configured.
+   *
+   * @type {string | undefined}
+   */
   #apiKey
 
-  /** @type {FetchFunction} */
+  /**
+   * The fetch implementation every request is sent with.
+   *
+   * @type {FetchFunction}
+   */
   #fetch
 
   /**
    * Creates a new 1Click client.
    *
    * @param {OneClickClientConfig} [config] - The client configuration.
-   * @throws {ValueError} If the configuration is invalid.
+   * @throws {ValueError} If the 'apiKey' option is blank.
+   * @throws {ValueError} If no 'fetch' option is given and the runtime has no global fetch.
+   * @throws {ValueError} If the 'baseUrl' option is not a valid http(s) url.
+   * @throws {ValueError} If the 'baseUrl' option contains credentials.
+   * @throws {ValueError} If the 'timeoutMs', 'retries' or 'retryDelayMs' option is not a non-negative integer.
    */
   constructor (config = {}) {
     const { baseUrl = DEFAULT_BASE_URL, apiKey, fetch: customFetch } = config
@@ -160,11 +272,12 @@ export default class OneClickClient {
   }
 
   /**
-   * Validates and normalises a base url.
+   * Validates and normalises a 1Click API base url.
    *
-   * @param {unknown} baseUrl - The base url.
+   * @param {unknown} baseUrl - The base url to validate.
    * @returns {string} The base url without trailing slashes.
    * @throws {ValueError} If the base url is not a valid http(s) url.
+   * @throws {ValueError} If the base url contains credentials.
    */
   static normalizeBaseUrl (baseUrl) {
     let url
@@ -197,8 +310,9 @@ export default class OneClickClient {
   /**
    * Fetches the list of supported tokens (GET /v0/tokens).
    *
-   * @returns {Promise<OneClickToken[]>} The tokens.
-   * @throws {OneClickApiError} If the request fails or the response is malformed.
+   * @returns {Promise<OneClickToken[]>} The unfiltered token list, as 1Click returns it.
+   * @throws {OneClickApiError} If the request fails with an error.
+   * @throws {OneClickApiError} If the response is not an array.
    */
   async getTokens () {
     const tokens = await this._request('GET', '/v0/tokens')
@@ -207,46 +321,48 @@ export default class OneClickClient {
       throw this._invalidResponse('GET', '/v0/tokens', 'expected an array of tokens')
     }
 
-    return tokens
+    return /** @type {OneClickToken[]} */ (tokens)
   }
 
   /**
-   * Requests a quote (POST /v0/quote). Never retried: a live quote creates a deposit address.
+   * Requests a quote (POST /v0/quote). Never retried. The timeout is extended by the
+   * request's 'quoteWaitingTimeMs'.
    *
-   * @param {Object} request - The quote request body.
-   * @returns {Promise<any>} The quote response.
-   * @throws {OneClickRequestError} If 1Click rejects the request as invalid.
-   * @throws {OneClickApiError} If the request fails or the response is malformed.
+   * @param {OneClickQuoteRequest} request - The quote request body.
+   * @returns {Promise<OneClickQuoteResponse>} The quote response, as 1Click returns it (not verified).
+   * @throws {OneClickRequestError} If 1Click rejects the request as invalid (HTTP 400 or 422).
+   * @throws {OneClickApiError} If the request fails with an error.
    */
   async getQuote (request) {
     const waitMs = Number.isSafeInteger(request?.quoteWaitingTimeMs) ? request.quoteWaitingTimeMs : 0
-    return this._request('POST', '/v0/quote', { body: request, timeoutMs: this.timeoutMs + waitMs })
+    return /** @type {Promise<OneClickQuoteResponse>} */ (this._request('POST', '/v0/quote', { body: request, timeoutMs: this.timeoutMs + waitMs }))
   }
 
   /**
    * Gets the execution status of a swap (GET /v0/status).
    *
-   * @param {string} depositAddress - The deposit address.
+   * @param {string} depositAddress - The deposit address of the swap's quote.
    * @param {string} [depositMemo] - The deposit memo, if the quote had one.
-   * @returns {Promise<any>} The status response.
-   * @throws {OneClickApiError} If the request fails (status 404 if the deposit address is unknown).
+   * @returns {Promise<OneClickStatusResponse>} The status response, as 1Click returns it (not verified).
+   * @throws {OneClickApiError} If 1Click knows no swap for the deposit address (HTTP 404).
+   * @throws {OneClickApiError} If the request fails with an error.
    */
   async getExecutionStatus (depositAddress, depositMemo) {
     const params = new URLSearchParams({ depositAddress })
     if (depositMemo) params.set('depositMemo', depositMemo)
-    return this._request('GET', '/v0/status', { query: params.toString() })
+    return /** @type {Promise<OneClickStatusResponse>} */ (this._request('GET', '/v0/status', { query: params.toString() }))
   }
 
   /**
    * Notifies 1Click of a deposit transaction (POST /v0/deposit/submit). Never retried.
    *
-   * @param {{ txHash: string, depositAddress: string, memo?: string, nearSenderAccount?: string }} request - The request body.
-   * @returns {Promise<any>} The response.
-   * @throws {OneClickRequestError} If 1Click rejects the request as invalid.
-   * @throws {OneClickApiError} If the request fails.
+   * @param {OneClickDepositSubmitRequest} request - The deposit transaction and the deposit address it was sent to.
+   * @returns {Promise<OneClickStatusResponse>} The swap's status after the notification, as 1Click returns it (not verified).
+   * @throws {OneClickRequestError} If 1Click rejects the request as invalid (HTTP 400 or 422).
+   * @throws {OneClickApiError} If the request fails with an error.
    */
   async submitDepositTx (request) {
-    return this._request('POST', '/v0/deposit/submit', { body: request })
+    return /** @type {Promise<OneClickStatusResponse>} */ (this._request('POST', '/v0/deposit/submit', { body: request }))
   }
 
   /**
@@ -254,9 +370,9 @@ export default class OneClickClient {
    *
    * @private
    * @param {'GET' | 'POST'} method - The HTTP method.
-   * @param {string} path - The API path.
-   * @param {{ body?: unknown, query?: string, timeoutMs?: number }} [options] - The request options.
-   * @returns {Promise<any>} The parsed JSON body.
+   * @param {string} path - The API path (e.g., '/v0/quote').
+   * @param {OneClickRequestOptions} [options] - The body, query and timeout of the request.
+   * @returns {Promise<unknown>} The parsed JSON body.
    */
   async _request (method, path, options = {}) {
     const maxAttempts = method === 'GET' ? this.retries + 1 : 1
@@ -265,16 +381,10 @@ export default class OneClickClient {
       try {
         return await this._attempt(method, path, options)
       } catch (error) {
-        const retryable = error instanceof OneClickApiError && error.retryable === true
-
-        if (!retryable || attempt >= maxAttempts) {
-          if (error instanceof OneClickApiError) delete error.retryable
-          throw error
-        }
+        if (!(error instanceof OneClickApiError) || !RETRYABLE.has(error) || attempt >= maxAttempts) throw error
 
         const backoff = this.retryDelayMs * 2 ** (attempt - 1)
         const delay = Math.min(Math.max(backoff, error.retryAfterMs ?? 0), MAX_RETRY_DELAY_MS)
-        delete error.retryable
         await sleep(delay)
       }
     }
@@ -284,10 +394,12 @@ export default class OneClickClient {
    * Performs a single request attempt.
    *
    * @private
-   * @param {string} method - The HTTP method.
-   * @param {string} path - The API path.
-   * @param {{ body?: unknown, query?: string, timeoutMs?: number }} options - The request options.
-   * @returns {Promise<any>} The parsed JSON body.
+   * @param {'GET' | 'POST'} method - The HTTP method.
+   * @param {string} path - The API path (e.g., '/v0/quote').
+   * @param {OneClickRequestOptions} options - The body, query and timeout of the request.
+   * @returns {Promise<unknown>} The parsed JSON body.
+   * @throws {OneClickApiError} If the request fails with an error.
+   * @throws {OneClickRequestError} If 1Click rejects the request as invalid (HTTP 400 or 422).
    */
   async _attempt (method, path, { body, query, timeoutMs = this.timeoutMs }) {
     const url = `${this.baseUrl}${path}${query ? `?${query}` : ''}`
@@ -324,7 +436,7 @@ export default class OneClickClient {
       aborted.catch(() => {})
       exchange.catch(() => {})
 
-      const { response, responseText } = /** @type {any} */ (await Promise.race([exchange, aborted]))
+      const { response, responseText } = /** @type {HttpExchange} */ (await Promise.race([exchange, aborted]))
 
       status = response.status
       text = responseText
@@ -334,14 +446,14 @@ export default class OneClickClient {
         const error = new OneClickApiError(`1Click API ${method} ${path} timed out after ${timeoutMs} ms.`, {
           reason: ProviderErrorReason.REQUEST_TIMEOUT, method, path, cause: this._scrubCause(cause)
         })
-        error.retryable = true
+        RETRYABLE.add(error)
         throw error
       }
 
       const error = new OneClickApiError(`1Click API ${method} ${path} could not be reached.`, {
         reason: ProviderErrorReason.NETWORK_ERROR, method, path, cause: this._scrubCause(cause)
       })
-      error.retryable = true
+      RETRYABLE.add(error)
       throw error
     } finally {
       clear()
@@ -366,10 +478,10 @@ export default class OneClickClient {
    * @private
    * @param {string} method - The HTTP method.
    * @param {string} path - The API path.
-   * @param {number} status - The HTTP status.
-   * @param {string} text - The (scrubbed) response body.
-   * @param {string | null | undefined} retryAfter - The Retry-After header.
-   * @returns {OneClickApiError | OneClickRequestError} The error.
+   * @param {number} status - The HTTP status of the response.
+   * @param {string} text - The response body, with the API key removed.
+   * @param {string | null | undefined} retryAfter - The value of the 'Retry-After' header, if any.
+   * @returns {OneClickApiError | OneClickRequestError} A request error for HTTP 400 and 422, else an API error with the reason for the status.
    */
   _httpError (method, path, status, text, retryAfter) {
     let apiMessage, correlationId
@@ -400,23 +512,25 @@ export default class OneClickClient {
     const error = new OneClickApiError(`1Click API ${method} ${path} failed with HTTP ${status}${suffix}.${hint}`, { reason, ...details })
 
     if (status === 408 || status === 429 || status >= 500) {
-      error.retryable = true
+      RETRYABLE.add(error)
       const seconds = Number(retryAfter)
-      if (Number.isFinite(seconds) && seconds > 0) error.retryAfterMs = seconds * 1000
+      if (Number.isFinite(seconds) && seconds > 0) error.retryAfterMs = seconds * MS_PER_SECOND
     }
 
     return error
   }
 
   /**
+   * Builds the error for a malformed response.
+   *
    * @private
    * @param {string} method - The HTTP method.
    * @param {string} path - The API path.
    * @param {string} problem - What is wrong with the response.
-   * @param {number} [status] - The HTTP status.
+   * @param {number} [status] - The HTTP status of the response.
    * @param {string} [text] - The response body.
-   * @param {unknown} [cause] - The cause.
-   * @returns {OneClickApiError} The error.
+   * @param {unknown} [cause] - The error raised while parsing the response, if any.
+   * @returns {OneClickApiError} An API error with reason 'INVALID_RESPONSE'.
    */
   _invalidResponse (method, path, problem, status, text, cause) {
     return new OneClickApiError(`1Click API ${method} ${path} returned a malformed response: ${problem}.`, {
@@ -428,8 +542,8 @@ export default class OneClickClient {
    * Removes the API key from a string, in case a proxy or the API echoes it.
    *
    * @private
-   * @param {string} text - The text.
-   * @returns {string} The scrubbed text.
+   * @param {string} text - The text to scrub.
+   * @returns {string} The text, with every occurrence of the API key replaced by '[redacted]'.
    */
   _scrub (text) {
     if (this.#apiKey === undefined || !text.includes(this.#apiKey)) return text
@@ -440,11 +554,11 @@ export default class OneClickClient {
    * Keeps the cause of a transport error, unless its message contains the API key.
    *
    * @private
-   * @param {unknown} cause - The cause.
-   * @returns {unknown} The cause, or a scrubbed copy.
+   * @param {unknown} cause - The error raised by the transport.
+   * @returns {unknown} The cause, or a new error with the API key removed from its message.
    */
   _scrubCause (cause) {
-    const message = /** @type {any} */ (cause)?.message
+    const message = /** @type {Error | undefined} */ (cause)?.message
     if (this.#apiKey !== undefined && typeof message === 'string' && message.includes(this.#apiKey)) {
       return new Error(this._scrub(message))
     }

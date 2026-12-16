@@ -15,14 +15,17 @@
 'use strict'
 
 /**
+ * The static info of a 1Click chain.
+ *
+ * @internal
  * @typedef {Object} ChainInfo
  * @property {string} id - The 1Click chain identifier (e.g., 'eth', 'btc').
  * @property {string} name - The human-readable chain name.
  * @property {string} type - The chain or virtual machine type (e.g., 'evm', 'utxo', 'svm').
- * @property {string} [nativeToken] - The symbol of the chain's native token (fallback when the token list has none).
+ * @property {string} [nativeToken] - The symbol of the chain's native token, used when the token list has none.
  * @property {number} [evmChainId] - The EVM chain id, for evm chains.
- * @property {string[]} aliases - WDK blockchain names that map to this chain (e.g., 'ethereum').
- * @property {boolean} [walletFamily] - True if Tether ships a WDK wallet for this chain family (possible source chain).
+ * @property {string[]} aliases - The WDK blockchain names that map to this chain (e.g., 'ethereum').
+ * @property {boolean} [walletFamily] - True if a non-EVM WDK wallet exists for this chain family, which makes it a possible source chain.
  */
 
 /**
@@ -74,33 +77,54 @@ const CHAINS = [
   { id: 'prl', name: 'PRL', type: 'other', nativeToken: 'PRL', aliases: [] }
 ]
 
-/** @type {Map<string, ChainInfo>} */
+/**
+ * The known chains by 1Click chain identifier.
+ *
+ * @type {Map<string, ChainInfo>}
+ */
 const BY_ID = new Map(CHAINS.map(chain => [chain.id, chain]))
 
-/** @type {Map<string, ChainInfo>} */
+/**
+ * The known chains by WDK blockchain name.
+ *
+ * @type {Map<string, ChainInfo>}
+ */
 const BY_ALIAS = new Map(CHAINS.flatMap(chain => chain.aliases.map(alias => [alias, chain])))
 
-/** @type {Map<number, ChainInfo>} */
+/**
+ * The known EVM chains by EVM chain id.
+ *
+ * @type {Map<number, ChainInfo>}
+ */
 const BY_EVM_CHAIN_ID = new Map(CHAINS.filter(chain => chain.evmChainId !== undefined).map(chain => [chain.evmChainId, chain]))
 
 /**
- * Source chains on which the deposit must be given more time to confirm (D10).
+ * Source chains on which the deposit must be given more time to confirm.
  *
  * @type {Set<string>}
  */
 const SLOW_CONFIRMATION_CHAINS = new Set(['btc', 'ltc', 'doge', 'zec', 'bch', 'dash'])
 
-/** Default deadline for most source chains: 30 minutes. */
+/**
+ * The default quote deadline for most source chains, in milliseconds (30 minutes).
+ *
+ * @internal
+ */
 export const DEFAULT_DEADLINE_MS = 30 * 60 * 1000
 
-/** Default deadline for BTC-family source chains: 2 hours. */
+/**
+ * The default quote deadline for BTC-family source chains, in milliseconds (2 hours).
+ *
+ * @internal
+ */
 export const SLOW_CHAIN_DEADLINE_MS = 2 * 60 * 60 * 1000
 
 /**
  * Returns the static info of a 1Click chain, or a generic entry for unknown chains.
  *
+ * @internal
  * @param {string} id - The 1Click chain identifier.
- * @returns {ChainInfo} The chain info.
+ * @returns {ChainInfo} The chain's static info; for an unknown chain, its id as name and type 'other'.
  */
 export function getChainInfo (id) {
   return BY_ID.get(id) ?? { id, name: id, type: 'other', aliases: [] }
@@ -111,8 +135,9 @@ export function getChainInfo (id) {
  * currently listed by 1Click. Accepts a 1Click id ('arb'), a WDK blockchain name
  * ('arbitrum') or an EVM chain id (42161 or '42161').
  *
- * @param {string | number} chain - The chain reference.
- * @param {Iterable<string>} [knownIds] - 1Click ids from the live token list, accepted as-is.
+ * @internal
+ * @param {string | number} chain - The chain reference: a 1Click id, a WDK blockchain name or an EVM chain id.
+ * @param {Iterable<string>} [knownIds] - The 1Click ids from the live token list, accepted as-is (default: none).
  * @returns {string | undefined} The 1Click chain identifier, or undefined if the reference is unknown.
  */
 export function toOneClickChainId (chain, knownIds = []) {
@@ -140,9 +165,10 @@ export function toOneClickChainId (chain, knownIds = []) {
 }
 
 /**
- * Tells whether a 1Click chain can be a source chain in v1 (A11): any EVM chain, plus the
- * non-EVM chain families Tether ships a wallet for (BTC, Solana, TON, Tron, Aptos).
+ * Tells whether a 1Click chain can be a source chain: any known EVM chain, plus the non-EVM
+ * chain families a WDK wallet exists for (BTC, Solana, TON, Tron, Aptos).
  *
+ * @internal
  * @param {string} id - The 1Click chain identifier.
  * @returns {boolean} True if the chain can be a source chain.
  */
@@ -152,8 +178,10 @@ export function isSourceChainFamily (id) {
 }
 
 /**
- * Returns the default quote deadline for a source chain (D10).
+ * Returns the default quote deadline for a source chain: 2 hours for BTC-family chains,
+ * 30 minutes otherwise.
  *
+ * @internal
  * @param {string} id - The 1Click source chain identifier.
  * @returns {number} The deadline, in milliseconds from now.
  */
@@ -165,9 +193,10 @@ export function getDefaultDeadlineMs (id) {
  * Detects the source chain family from the class name of a WDK wallet account. Works for
  * policy-wrapped (proxied) accounts, as the proxy keeps the target's prototype.
  *
- * @param {object} account - The wallet account.
+ * @internal
+ * @param {unknown} account - The wallet account to inspect.
  * @returns {string | undefined} A 1Click chain id ('btc', 'sol', 'ton', 'tron', 'aptos'),
- *   'evm' for evm accounts (the exact chain is unknown), or undefined.
+ *   'evm' for evm accounts (the exact chain is unknown), or undefined if the family is not recognised.
  */
 export function detectAccountFamily (account) {
   let name

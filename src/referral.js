@@ -17,20 +17,41 @@
 import { ValueError } from '@tetherto/wdk-wallet/protocols'
 
 /** @typedef {import('./near-intents-swidge-protocol.js').AppFee} AppFee */
+/** @typedef {import('./near-intents-swidge-protocol.js').AppFeeOption} AppFeeOption */
 
-/** The referral tag sent when no app name is configured. */
+/**
+ * The referral tag sent when no app name is configured.
+ *
+ * @internal
+ */
 export const BASE_REFERRAL = 'tether-wdk'
 
-/** Placeholder app name used in examples and `.env.example`; treated as unset. */
+/**
+ * Placeholder app name used in examples and `.env.example`; treated as unset.
+ *
+ * @internal
+ */
 export const APP_NAME_PLACEHOLDER = 'your-app-name'
 
-/** Max. length of the normalised app name, so that `<appName>-tether-wdk` fits in 57 characters. */
+/**
+ * Max. length of the normalised app name, so that `<appName>-tether-wdk` fits in 57 characters.
+ *
+ * @internal
+ */
 export const MAX_APP_NAME_LENGTH = 46
 
-/** Max. total of all app fees on an authenticated path, in basis points. */
+/**
+ * Max. total of all app fees on an authenticated path, in basis points.
+ *
+ * @internal
+ */
 export const MAX_TOTAL_FEE_BPS = 500
 
-/** Max. total of all app fees in keyless mode, in basis points. */
+/**
+ * Max. total of all app fees in keyless mode, in basis points.
+ *
+ * @internal
+ */
 export const MAX_KEYLESS_APP_FEE_BPS = 475
 
 /**
@@ -38,8 +59,9 @@ export const MAX_KEYLESS_APP_FEE_BPS = 475
  * a-z, 0-9, '-', '_' and '.' becomes '-', runs of separators collapse to one, leading and
  * trailing separators are dropped, and the result is cut to 46 characters.
  *
- * @param {string} appName - The app name.
- * @returns {string} The normalised app name.
+ * @internal
+ * @param {string} appName - The app name as configured.
+ * @returns {string} The normalised app name (1-46 characters).
  * @throws {ValueError} If nothing valid is left after normalising.
  */
 export function normalizeAppName (appName) {
@@ -60,11 +82,12 @@ export function normalizeAppName (appName) {
 }
 
 /**
- * Builds the 1Click referral tag (D4): 'tether-wdk', or '<appName>-tether-wdk' when an app
- * name is configured. `undefined` and the placeholder 'your-app-name' mean unset.
+ * Builds the 1Click referral tag: 'tether-wdk', or '<appName>-tether-wdk' with the normalised
+ * app name when one is configured. `undefined` and the placeholder 'your-app-name' mean unset.
  *
- * @param {string} [appName] - The app name.
- * @returns {string} The referral tag.
+ * @internal
+ * @param {string} [appName] - The app name as configured.
+ * @returns {string} The referral tag to send with quote requests.
  * @throws {ValueError} If the app name has no valid characters.
  */
 export function buildReferral (appName) {
@@ -78,9 +101,11 @@ export function buildReferral (appName) {
 /**
  * Validates the app fees: integer basis points, non-empty recipients, and a total of at most
  * 475 bps keyless or 500 bps on an authenticated path (API key, proxy or quote provider; a
- * custom fetch alone is keyless).
+ * custom fetch alone is keyless). Fees given as bigints are converted to numbers and recipients
+ * are trimmed.
  *
- * @param {AppFee[] | undefined} appFees - The app fees.
+ * @internal
+ * @param {AppFeeOption[] | undefined} appFees - The app fees as configured, or undefined if none are configured.
  * @param {boolean} authenticated - True if an authenticated path is configured (500 bps limit), false for the stricter keyless limit (475 bps).
  * @returns {AppFee[] | undefined} A normalised copy of the app fees, or undefined if none are set.
  * @throws {ValueError} If a recipient is empty.
@@ -92,12 +117,14 @@ export function validateAppFees (appFees, authenticated) {
 
   let total = 0
 
-  const result = appFees.map(({ recipient, fee }, index) => {
+  const result = appFees.map(({ recipient, fee: feeOption }, index) => {
     if (recipient.trim() === '') {
       throw new ValueError(`appFees[${index}].recipient must not be empty.`)
     }
 
-    if (!Number.isInteger(fee) || fee < 0) {
+    const fee = typeof feeOption === 'bigint' ? Number(feeOption) : feeOption
+
+    if (!Number.isSafeInteger(fee) || fee < 0) {
       throw new ValueError(`appFees[${index}].fee must be a non-negative integer (basis points).`)
     }
 

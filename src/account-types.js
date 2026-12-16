@@ -14,56 +14,61 @@
 
 'use strict'
 
+// Detection of gasless and smart accounts by duck-typing on their documented methods and
+// configuration, never by class identity: accounts may be policy Proxies
+// (`@tetherto/wdk-policies`) or come from another copy of a wallet package. Signals per package:
+//
+// - `@tetherto/wdk-wallet-evm-erc-4337`: `getUserOperationReceipt()`. Mode from `_config`:
+//   `useNativeCoins` (gas in ETH), `isSponsored` (paymaster pays), else the `paymasterToken`.
+//   `hash` is the UserOperation hash, not the bundle transaction hash.
+// - `@tetherto/wdk-wallet-solana-gasless`: `getPaymasterTokenBalance()` and a Kora
+//   `_paymaster.getPaymentInstruction()`. Fees always in `_config.paymasterToken`.
+// - `@tetherto/wdk-wallet-ton-gasless`: `getPaymasterTokenBalance()` and `_tonApiClient.gasless`.
+//   Fees in `_config.paymasterToken`; jetton transfers only.
+// - `@tetherto/wdk-wallet-tron-gasfree`: `_getGasfreeAccount()` or `_config.gasFreeProvider`.
+//   Fees in the transferred token; TRC-20 transfers only; `hash` is the gas-free provider's
+//   transfer id.
+
+/** @typedef {import('./near-intents-swidge-protocol.js').NetworkFeeMode} NetworkFeeMode */
+
 /**
- * Detection of gasless and smart accounts (D18) by duck-typing on their documented methods
- * and configuration, never by class identity: accounts may be policy Proxies
- * (`@tetherto/wdk-policies`) or come from another copy of a wallet package. Checked against:
+ * How a wallet account pays network fees and what its returned transaction hash identifies.
  *
- * - `@tetherto/wdk-wallet-evm-erc-4337` 1.0.0-beta.28: `getUserOperationReceipt()`. Mode from
- *   `_config`: `useNativeCoins` (gas in ETH), `isSponsored` (paymaster pays), else the
- *   `paymasterToken`. `hash` is the UserOperation hash, not the bundle transaction hash.
- * - `@tetherto/wdk-wallet-solana-gasless` 1.0.0-beta.10: `getPaymasterTokenBalance()` and a Kora
- *   `_paymaster.getPaymentInstruction()`. Fees always in `_config.paymasterToken`.
- * - `@tetherto/wdk-wallet-ton-gasless` 1.0.0-beta.19: `getPaymasterTokenBalance()` and
- *   `_tonApiClient.gasless`. Fees in `_config.paymasterToken`; jetton transfers only.
- * - `@tetherto/wdk-wallet-tron-gasfree` 1.0.0-beta.16: `_getGasfreeAccount()` or
- *   `_config.gasFreeProvider`. Fees in the transferred token; TRC-20 transfers only; `hash` is
- *   the gas-free provider's transfer id.
- */
-
-/**
- * @typedef {'native' | 'token' | 'sponsored'} NetworkFeeMode
- */
-
-/**
  * @typedef {Object} AccountFeeProfile
- * @property {'standard' | 'evm-erc-4337' | 'solana-gasless' | 'ton-gasless' | 'tron-gasfree' | 'gasless'} kind - The account kind.
+ * @property {'standard' | 'evm-erc-4337' | 'solana-gasless' | 'ton-gasless' | 'tron-gasfree' | 'gasless'} kind - The detected account kind: 'standard' for a regular account, 'gasless' for a paymaster account of no specific known package.
  * @property {NetworkFeeMode} feeMode - How the account pays network fees.
- * @property {string | 'source-token'} [feeToken] - The fee token's contract address in 'token' mode ('source-token': the transferred token). Undefined if the account does not expose it.
+ * @property {string} [feeToken] - In 'token' mode, the fee token's contract address, or 'source-token' when fees are paid in the transferred token. Undefined if the account does not expose it.
  * @property {boolean} nativeSends - False if the account cannot send the chain's native token.
- * @property {'transaction' | 'user-operation' | 'gasfree-transfer'} hashType - What the wallet's returned 'hash' identifies.
+ * @property {'transaction' | 'user-operation' | 'gasfree-transfer'} hashType - What the hash returned by the wallet identifies: an on-chain transaction, an ERC-4337 UserOperation, or a gas-free provider transfer.
  */
 
-/** @type {AccountFeeProfile} */
+/**
+ * The fee profile of a standard account, which pays network fees in the native token.
+ *
+ * @type {AccountFeeProfile}
+ */
 const STANDARD = Object.freeze({ kind: 'standard', feeMode: 'native', nativeSends: true, hashType: 'transaction' })
 
 /**
  * Reads a property without letting a throwing getter or Proxy trap escape.
  *
- * @param {any} target - The object.
- * @param {string} key - The property.
- * @returns {any} The value, or undefined.
+ * @param {unknown} target - The object to read from; null and undefined yield undefined.
+ * @param {string} key - The name of the property to read.
+ * @returns {unknown} The property's value, or undefined if the target is nullish or the read throws.
  */
 function read (target, key) {
   try {
-    return target == null ? undefined : target[key]
+    return target == null ? undefined : /** @type {Record<string, unknown>} */ (target)[key]
   } catch {
     return undefined
   }
 }
 
 /**
- * @param {any} target - The object.
+ * Tells whether an object has a method of the given name, without letting a throwing getter or
+ * Proxy trap escape.
+ *
+ * @param {unknown} target - The object to inspect.
  * @param {string} key - The method name.
  * @returns {boolean} True if the object has a method of that name.
  */
@@ -72,8 +77,11 @@ function hasMethod (target, key) {
 }
 
 /**
- * @param {any} config - An account configuration.
- * @returns {string | undefined} The configured paymaster token address.
+ * Reads the paymaster token address from an account configuration, given either as an address
+ * string or as an object with an 'address' property.
+ *
+ * @param {unknown} config - The account configuration.
+ * @returns {string | undefined} The configured paymaster token address, or undefined if none is set.
  */
 function paymasterToken (config) {
   const token = read(config, 'paymasterToken')
@@ -82,8 +90,11 @@ function paymasterToken (config) {
 }
 
 /**
- * Detects how an account pays network fees (D18).
+ * Detects how an account pays network fees, by duck-typing on the methods and configuration of
+ * the WDK gasless and smart-account wallet packages. An undefined or unrecognised account gets
+ * the standard profile (native fees, on-chain transaction hashes).
  *
+ * @internal
  * @param {object | undefined} account - The wallet account (possibly a policy Proxy), or undefined if none is bound.
  * @returns {AccountFeeProfile} The account's fee profile.
  */
@@ -126,11 +137,13 @@ export function getAccountFeeProfile (account) {
 }
 
 /**
- * Compares two token contract addresses: 0x addresses without letter case, others exactly.
+ * Compares two token contract addresses: 0x addresses ignore letter case, others are compared
+ * exactly.
  *
- * @param {string | undefined} a - An address.
- * @param {string | undefined} b - Another address.
- * @returns {boolean} True if both are set and equal.
+ * @internal
+ * @param {string | undefined} a - The first contract address.
+ * @param {string | undefined} b - The second contract address.
+ * @returns {boolean} True if both are set and denote the same contract.
  */
 export function sameToken (a, b) {
   if (typeof a !== 'string' || typeof b !== 'string') return false

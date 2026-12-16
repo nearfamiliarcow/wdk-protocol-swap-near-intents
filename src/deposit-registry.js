@@ -15,28 +15,42 @@
 'use strict'
 
 /**
- * Process-wide registry of the deposit addresses (+ memo) a deposit was sent to (M6: one
- * quote, one send). Module-level because WDK's `account.getSwidgeProtocol(label)` builds a new
- * protocol instance on every call, so a per-instance set would not catch a reused quote.
+ * Process-wide registry of the swidge ids (deposit address and memo) a deposit was already
+ * sent to, so that a quote is used for one deposit only. The registry is shared by every
+ * protocol instance.
  *
- * Entries are kept until the quote deadline plus one hour (after that 1Click refunds any
- * deposit, and a fresh quote never returns an old address), and the registry holds at most
+ * Entries are kept until the quote deadline plus one hour, and the registry holds at most
  * {@link MAX_USED_DEPOSITS} entries; past that, the entries closest to expiry are dropped first.
+ *
+ * @file
  */
 
-/** How long an entry outlives its quote deadline, in ms. */
+/**
+ * How long an entry outlives its quote deadline, in milliseconds (1 hour).
+ *
+ * @internal
+ */
 export const USED_DEPOSIT_GRACE_MS = 60 * 60 * 1000
 
-/** Max. number of entries kept. */
+/**
+ * The max. number of entries the registry keeps.
+ *
+ * @internal
+ */
 export const MAX_USED_DEPOSITS = 10_000
 
-/** @type {Map<string, number>} Swidge id -> expiry (ms since epoch). */
+/**
+ * The expiry (ms since epoch) of each used swidge id.
+ *
+ * @type {Map<string, number>}
+ */
 const used = new Map()
 
 /**
  * Drops expired entries, then the entries closest to expiry while the registry is too large.
  *
  * @param {number} now - The current time (ms since epoch).
+ * @returns {void} Returns once the registry is pruned.
  */
 function prune (now) {
   for (const [id, expiresAt] of used) {
@@ -50,8 +64,9 @@ function prune (now) {
 }
 
 /**
- * Tells whether a deposit was already sent to a swidge id.
+ * Tells whether a deposit was already sent to a swidge id. Drops the entry if it has expired.
  *
+ * @internal
  * @param {string} id - The swidge id (deposit address + memo).
  * @returns {boolean} True if the id is marked used and not expired.
  */
@@ -66,10 +81,12 @@ export function isDepositUsed (id) {
 }
 
 /**
- * Marks a swidge id as used, synchronously (no await between check and mark).
+ * Marks a swidge id as used, synchronously (no await between check and mark), until the quote
+ * deadline plus {@link USED_DEPOSIT_GRACE_MS}, then prunes the registry.
  *
+ * @internal
  * @param {string} id - The swidge id (deposit address + memo).
- * @param {number} deadlineMs - The quote deadline (ms since epoch).
+ * @param {number} deadlineMs - The quote deadline (ms since epoch); the current time is used if it is not finite or already past.
  * @returns {boolean} False if the id was already used (nothing was changed), true otherwise.
  */
 export function markDepositUsed (id, deadlineMs) {
@@ -83,14 +100,20 @@ export function markDepositUsed (id, deadlineMs) {
 }
 
 /**
- * @returns {number} The number of entries (for tests).
+ * Returns the number of entries in the registry, expired entries not yet pruned included.
+ *
+ * @internal
+ * @returns {number} The number of entries.
  */
 export function usedDepositCount () {
   return used.size
 }
 
 /**
- * Clears the registry (for tests).
+ * Removes every entry from the registry.
+ *
+ * @internal
+ * @returns {void} Returns once the registry is empty.
  */
 export function clearUsedDeposits () {
   used.clear()
