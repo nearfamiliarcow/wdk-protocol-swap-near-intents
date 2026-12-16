@@ -271,7 +271,8 @@ export function checkSpendOptions (options) {
  * Checks the 'recipient' of a spend into a NEAR Confidential Balance, once the owner is known and
  * before any request: it must be an owner id; for another owner's id (a private send) the obvious
  * burn ids are refused, and so is a 0x id without an EIP-55 checksum unless
- * 'allowUnchecksummedRecipient' is true. The owner's own id (a private swap) is not checked further.
+ * 'allowUnchecksummedRecipient' is true. A Tron 'T...' address is read as its 0x owner id and
+ * counts as checksummed (base58check). The owner's own id (a private swap) is not checked further.
  *
  * @internal
  * @param {SpendOptionFields} options - The swidge options of the spend.
@@ -287,7 +288,7 @@ export function checkSendRecipient (options, owner) {
 
   const accountId = parseOwnerId(recipient)
   if (accountId === undefined) {
-    throw new ValueError(`The recipient '${recipient}' is not a NEAR Confidential Balance owner id. Use the id the recipient's getConfidentialAccountId() returns: '0x' and 40 hex characters for an EVM or Tron owner, 64 lowercase hex characters for a Solana owner. A chain address such as a Tron 'T...' or a Solana base58 address is not an owner id.`)
+    throw new ValueError(`The recipient '${recipient}' is not a NEAR Confidential Balance owner id. Use the id the recipient's getConfidentialAccountId() returns: '0x' and 40 hex characters for an EVM or Tron owner, 64 lowercase hex characters for a Solana owner. A Tron owner may also give its 'T...' address. A Solana base58 address is not an owner id.`)
   }
   if (accountId === owner.accountId) return
 

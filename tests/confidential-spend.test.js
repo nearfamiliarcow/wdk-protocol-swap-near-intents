@@ -1899,8 +1899,14 @@ describe('NearIntentsSwidgeProtocol', () => {
       const EVM_CHECKSUMMED_ID = '0x724ade1293E8D4EA213920C2983B59B78bab8Fad'
       const TRON_CHECKSUMMED_ID = '0xf59F421e6bC5eDC82A4D5E12eFAbA3Ab92c3b326'
 
+      /** TRON.address with its last character changed: its base58check checksum no longer matches. */
+      const BAD_CHECKSUM_TRON_ADDRESS = `${TRON.address.slice(0, -1)}${TRON.address.endsWith('1') ? '2' : '1'}`
+
+      /** The Tron address of the 20 zero address bytes (the Tron zero address). */
+      const TRON_ZERO_ADDRESS = base58check(sha256).encode(new Uint8Array([0x41, ...new Uint8Array(20)]))
+
       const NOT_AN_OWNER_ID = [
-        ['a Tron base58 address', TRON.address],
+        ['a Tron address with a wrong base58check checksum', BAD_CHECKSUM_TRON_ADDRESS],
         ['a Solana base58 address', SOLANA.address],
         ['a 0x id with a wrong EIP-55 checksum', BAD_CHECKSUM_OWNER_ID],
         ['a Solana owner id in upper case', SOLANA.accountId.toUpperCase()],
@@ -1910,8 +1916,53 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       /** The error of a recipient that is not an owner id. */
       function notAnOwnerId (recipient) {
-        return `The recipient '${recipient}' is not a NEAR Confidential Balance owner id. Use the id the recipient's getConfidentialAccountId() returns: '0x' and 40 hex characters for an EVM or Tron owner, 64 lowercase hex characters for a Solana owner. A chain address such as a Tron 'T...' or a Solana base58 address is not an owner id.`
+        return `The recipient '${recipient}' is not a NEAR Confidential Balance owner id. Use the id the recipient's getConfidentialAccountId() returns: '0x' and 40 hex characters for an EVM or Tron owner, 64 lowercase hex characters for a Solana owner. A Tron owner may also give its 'T...' address. A Solana base58 address is not an owner id.`
       }
+
+      // A Tron 'T...' address carries its own base58check checksum: it is read as the Tron
+      // owner's 0x id and needs no EIP-55 form and no 'allowUnchecksummedRecipient'.
+      test("should quote a private send to a Tron owner's 'T...' address as its 0x owner id, without 'allowUnchecksummedRecipient'", async () => {
+        const protocol = createProtocol(ownerAccount())
+
+        const quote = await protocol.quoteSwidge({ ...PRIVATE_SEND, recipient: TRON.address })
+
+        expect(quote).toEqual({ ...DRY_WITHDRAW_QUOTE, fees: [NEAR_USDT_FEE] })
+        expect(postedBodies(fetchMock, '/v0/quote')).toEqual([privateSendRequest(TRON.accountId)])
+        expect(signMock).not.toHaveBeenCalled()
+      })
+
+      test("should send privately to a Tron owner's 'T...' address: the quote and the signed intent go to its 0x owner id", async () => {
+        const protocol = createProtocol(await signedInOwner())
+
+        const result = await protocol.swidge({ ...PRIVATE_SEND, recipient: TRON.address, allowUnchecksummedRecipient: false })
+
+        expect(result).toEqual(spendResult(liveQuote, { fees: [NEAR_USDT_FEE] }))
+        expect(postedBodies(fetchMock, '/v0/quote')).toEqual([privateSendRequest(TRON.accountId, EVM, { dry: false })])
+        expect(signMock).toHaveBeenCalledTimes(1)
+        expect(signMock).toHaveBeenCalledWith(generatedPayload())
+        const [{ signedData }] = postedBodies(fetchMock, '/v0/submit-intent')
+        expect(recoverSigner('Ethereum', signedData.payload, signedData.signature)).toBe(EVM.accountId)
+      })
+
+      test("should read a Tron owner's own 'T...' address as its own owner id: the same asset is a no-op, before the quote", async () => {
+        const protocol = createProtocol(ownerAccount(TRON))
+
+        await expectRejection(protocol.quoteSwidge({ ...PRIVATE_SEND, recipient: TRON.address }), ValueError, {
+          message: 'A private swap needs another token: the source and destination are the same asset in the same NEAR Confidential Balance.'
+        })
+        expect(fetchedUrls()).toEqual([URL_OF.tokens])
+      })
+
+      test.each([
+        ['quoteSwidge', false],
+        ['swidge', true]
+      ])('should throw a ValueError on %s for a private send to the Tron zero address, before any request', async (method, signed) => {
+        const protocol = createProtocol(signed ? await signedInOwner() : ownerAccount())
+
+        await expectRefused(protocol[method]({ ...PRIVATE_SEND, recipient: TRON_ZERO_ADDRESS }), ValueError, {
+          message: `The recipient '${TRON_ZERO_ADDRESS}' is an owner id nobody can sign for (the zero address or key, a burn address such as 0x...dEaD, a precompile, or one digit repeated): funds sent there are lost for good. Nothing was sent.`
+        })
+      })
 
       const NEAR_USDT_FEE = { ...PROTOCOL_FEE, token: NEAR_USDT_ASSET, chain: 'near' }
 

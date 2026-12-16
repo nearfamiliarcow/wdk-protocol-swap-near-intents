@@ -20,7 +20,7 @@ import { keccak_256 as keccak256 } from '@noble/hashes/sha3.js'
 import { base58, base58check, hex } from '@scure/base'
 
 import { detectAccountFamily } from './chains.js'
-import { isEvmAddress, isNearImplicitAccount } from './addresses.js'
+import { isEvmAddress, isNearImplicitAccount, isTronAddress } from './addresses.js'
 import { getAccountFeeProfile } from './account-types.js'
 import { NearIntentsErrorReason } from './errors.js'
 import { walletError } from './wallet-errors.js'
@@ -152,9 +152,20 @@ export async function getOwner (account, standard) {
   let accountId
   if (standard === 'erc191') accountId = address.toLowerCase()
   else if (standard === 'raw_ed25519') accountId = hex.encode(base58.decode(address))
-  else accountId = `${HEX_PREFIX}${hex.encode(TRON_BASE58CHECK.decode(address).subarray(TRON_PREFIX_LENGTH))}`
+  else accountId = tronOwnerId(address)
 
   return { standard, address, accountId }
+}
+
+/**
+ * Returns the owner id of a Tron address: '0x' and the 20 address bytes of the base58check
+ * address in lowercase hex, the 0x41 prefix dropped.
+ *
+ * @param {string} address - A Tron 'T...' address with a valid base58check checksum.
+ * @returns {string} The owner id.
+ */
+function tronOwnerId (address) {
+  return `${HEX_PREFIX}${hex.encode(TRON_BASE58CHECK.decode(address).subarray(TRON_PREFIX_LENGTH))}`
 }
 
 /**
@@ -177,10 +188,11 @@ function hasEip55Checksum (address) {
 /**
  * Reads a NEAR Confidential Balance owner id given as a recipient, in one of the formats of the
  * supported families: '0x' and 40 hex characters (an EVM owner, erc191, or a Tron owner,
- * tip191), or 64 hex characters (a Solana owner, raw_ed25519). A 0x id in mixed letter case
- * must carry a valid EIP-55 checksum; a 64-character id must be lowercase, as owner ids are.
- * Chain addresses of other formats (a Tron 'T...' address, a Solana base58 address) are not owner
- * ids.
+ * tip191), a Tron 'T...' address (a Tron owner, read as its 0x owner id), or 64 hex characters
+ * (a Solana owner, raw_ed25519). A 0x id in mixed letter case must carry a valid EIP-55
+ * checksum; a Tron address must carry a valid base58check checksum (isTronAddress); a
+ * 64-character id must be lowercase, as owner ids are. A Solana base58 address is not an owner
+ * id.
  *
  * @internal
  * @param {string} value - The recipient to read.
@@ -188,6 +200,7 @@ function hasEip55Checksum (address) {
  */
 export function parseOwnerId (value) {
   if (isNearImplicitAccount(value)) return value
+  if (isTronAddress(value)) return tronOwnerId(value)
   if (!isEvmAddress(value)) return undefined
 
   return !hasOwnerIdChecksum(value) || hasEip55Checksum(value) ? value.toLowerCase() : undefined
@@ -216,14 +229,16 @@ function ownerIdDigits (accountId) {
 }
 
 /**
- * Tells whether a 0x id carries an EIP-55 checksum, that is whether its letters are in mixed
- * case. An id in one letter case, or with no letters, carries none.
+ * Tells whether a 0x owner id, as the caller gave it, carries a checksum: a Tron 'T...' address
+ * carries its base58check checksum; a 0x id carries an EIP-55 checksum when its letters are in
+ * mixed case. A 0x id in one letter case, or with no letters, carries none.
  *
  * @internal
- * @param {string} value - A '0x' id of 40 hex characters.
- * @returns {boolean} True if the id is in mixed letter case.
+ * @param {string} value - A '0x' id of 40 hex characters, or a Tron 'T...' address.
+ * @returns {boolean} True for a Tron address or a 0x id in mixed letter case.
  */
 export function hasOwnerIdChecksum (value) {
+  if (isTronAddress(value)) return true
   const digits = ownerIdDigits(value)
   return digits !== digits.toLowerCase() && digits !== digits.toUpperCase()
 }
