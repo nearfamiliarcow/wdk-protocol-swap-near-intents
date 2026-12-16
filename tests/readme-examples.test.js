@@ -82,6 +82,8 @@ import { readConfidentialBalance, showOwner } from '../examples/confidential-bal
 import { shieldFromTron, shieldUsdt } from '../examples/shield.js'
 import { withdrawUsdt } from '../examples/withdraw.js'
 import { swapPrivately } from '../examples/private-swap.js'
+import { sendPrivately } from '../examples/private-send.js'
+import { bridgeNow, shieldOnEthereum, withdrawOnArbitrum } from '../examples/bridge.js'
 
 const fetchMock = jest.fn()
 const logMock = jest.fn()
@@ -1062,6 +1064,74 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
           signedData: { standard: 'erc191', payload: JSON.stringify(spendPayload(liveQuote, OWNER_ID)), signature: SIGNATURE }
         }])
         expectAccountCalls({ getAddress: [[], []] }) // sign-in, spend; no transaction
+      })
+
+      test("should send USDT privately into another owner's balance", async () => {
+        const SOLANA_OWNER_ID = 'ab'.repeat(32) // another owner's id, as their getConfidentialAccountId() returns it
+        mockSpend()
+        const nearIntents = await createNearIntents(SEED)
+
+        const status = await sendPrivately(nearIntents, SOLANA_OWNER_ID, 2_000_000n)
+
+        expect(status.status).toBe('completed')
+        expect(postedBodies(fetchMock, '/v0/quote')).toEqual([spendBody({ dry: false, destinationAsset: NEAR_USDT_ASSET, recipient: SOLANA_OWNER_ID, recipientType: 'CONFIDENTIAL_INTENTS' })])
+        expect(postedBodies(fetchMock, '/v0/submit-intent')).toEqual([{
+          type: 'swap_transfer',
+          signedData: { standard: 'erc191', payload: JSON.stringify(spendPayload(liveQuote, OWNER_ID)), signature: SIGNATURE }
+        }])
+        expectAccountCalls({ getAddress: [[], []] }) // sign-in, spend; no transaction
+      })
+
+      describe('bridge style', () => {
+        /** Routes 1Click for both options: chain deposits get an Ethereum address, balance spends a NEAR one. */
+        function mockBridge (handlers = {}) {
+          mockSpend({
+            quote: (request) => {
+              const fromBalance = request.depositType === 'CONFIDENTIAL_INTENTS'
+              const response = quoteResponse(request, { depositAddress: request.dry ? undefined : fromBalance ? nextSpendDepositAddress() : DUMMY_DEPOSIT_ADDRESS })
+              if (fromBalance) liveQuote = response
+              return response
+            },
+            ...handlers
+          })
+          getNetworkMock.mockResolvedValue({ chainId: 1n })
+          getTokenBalanceMock.mockResolvedValue(DUMMY_TOKEN_BALANCE)
+          getBalanceMock.mockResolvedValue(DUMMY_BALANCE)
+          quoteTransferMock.mockResolvedValue({ fee: DUMMY_FEE })
+          transferMock.mockResolvedValue({ hash: DUMMY_TX_HASH, fee: DUMMY_FEE })
+        }
+
+        test('should move USDT from Ethereum to Arbitrum with one confidential swap (option A)', async () => {
+          mockBridge()
+          const nearIntents = await createNearIntents(SEED)
+
+          const status = await bridgeNow(nearIntents, RECIPIENT, 5_000_000n)
+
+          expect(status.status).toBe('completed')
+          expect(postedBodies(fetchMock, '/v0/quote')).toEqual([quoteBody({ dry: false, recipient: RECIPIENT, confidentiality: 'basic' })])
+          expect(transferMock).toHaveBeenCalledWith({ token: ETH_USDT, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
+          expect(signMock).not.toHaveBeenCalled() // no sign-in, no intent
+        })
+
+        test('should shield on Ethereum, then withdraw later to Arbitrum (option B)', async () => {
+          const BALANCE_ETH_USDT = { balances: [{ tokenId: ETH_USDT_ASSET, available: '5000000', source: 'private' }] }
+          mockBridge({ balances: () => BALANCE_ETH_USDT })
+          const nearIntents = await createNearIntents(SEED)
+
+          const shielded = await shieldOnEthereum(nearIntents, 5_000_000n)
+          const withdrawn = await withdrawOnArbitrum(nearIntents, RECIPIENT, 3_000_000n)
+
+          expect([shielded.status, withdrawn.status]).toEqual(['completed', 'completed'])
+          expect(postedBodies(fetchMock, '/v0/quote')).toEqual([
+            quoteBody({ dry: false, destinationAsset: ETH_USDT_ASSET, recipient: OWNER_ID, recipientType: 'CONFIDENTIAL_INTENTS' }),
+            spendBody({ dry: false, originAsset: ETH_USDT_ASSET, destinationAsset: ARB_USDT0_ASSET, amount: '3000000', recipient: RECIPIENT })
+          ])
+          expect(transferMock).toHaveBeenCalledTimes(1) // the shield deposit; the withdraw is a signed intent
+          expect(postedBodies(fetchMock, '/v0/submit-intent')).toEqual([{
+            type: 'swap_transfer',
+            signedData: { standard: 'erc191', payload: JSON.stringify(spendPayload(liveQuote, OWNER_ID)), signature: SIGNATURE }
+          }])
+        })
       })
     })
   })

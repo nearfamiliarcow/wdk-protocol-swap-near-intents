@@ -321,7 +321,7 @@ App fees must be whole bps with a non-empty recipient. The limits are in [Fees a
 | `createShieldDeposit(options)` | Live shield quote into the account's NEAR Confidential Balance for another account or wallet to pay. Sends nothing. See [Shield](#shield). |
 | `clearConfidentialSession()` | Drops the account's session. |
 
-`quoteSwidge` and `swidge` take `toConfidentialBalance: true` to shield from the account's own chain (see [Shield](#shield)), and `fromConfidentialBalance: true` to withdraw from or swap inside the NEAR Confidential Balance (see [Spend](#spend-withdraw-and-private-swap)).
+`quoteSwidge` and `swidge` take `toConfidentialBalance: true` to shield from the account's own chain (see [Shield](#shield)), and `fromConfidentialBalance: true` to withdraw from, swap inside or send privately from the NEAR Confidential Balance (see [Spend](#spend-withdraw-private-swap-and-private-send)). For moving USDT between chains, see [Bridge style](#bridge-style-usdt-from-chain-a-to-chain-b).
 
 The swap id (`result.id`) is the deposit address. If 1Click ever returns a deposit memo, the id is `<address>#<memo>`.
 
@@ -492,11 +492,11 @@ Nothing is sent if a check fails.
 - Age: a quote past its deadline, or older than `maxQuoteAgeMs`, throws `QuoteExpiredError`.
 - One send per quote: a second deposit to the same deposit address in the same process throws `QuoteAlreadyUsedError`. The guard is per process and in memory: it does not survive a restart and is not shared between processes or devices. Topping up an `INCOMPLETE_DEPOSIT` is a send your app makes itself (see Status).
 - Memo: TON quotes come without a memo today. If a quote has one, a native TON send carries it as the text comment. Anywhere else the module throws `ValueError`.
-- Spend from a NEAR Confidential Balance: the balance is read fresh before the live quote, and the intent 1Click generates is checked field by field before the account signs it (see [Spend](#spend-withdraw-and-private-swap)).
+- Spend from a NEAR Confidential Balance: the balance is read fresh before the live quote, and the intent 1Click generates is checked field by field before the account signs it (see [Spend](#spend-withdraw-private-swap-and-private-send)).
 
 ## NEAR Confidential Balance (experimental)
 
-A NEAR Confidential Balance is a balance held inside NEAR Intents for one owner. This release reads it (owner id, sign-in session, balance), funds it (shield, see below) and spends from it (withdraw to any wallet and chain, and private swap inside the balance, see Spend). A private send to another owner comes in a later release. Background: [Confidential swaps](https://docs.near-intents.org/integration/distribution-channels/1click-api/quickstart/confidential-swaps) and [Authentication](https://docs.near-intents.org/integration/distribution-channels/1click-api/authentication) in the NEAR Intents docs.
+A NEAR Confidential Balance is a balance held inside NEAR Intents for one owner. This release reads it (owner id, sign-in session, balance), funds it (shield, see below) and spends from it (withdraw to any wallet and chain, private swap inside the balance, and private send to another owner, see Spend). Moving it to a public NEAR Intents balance is not supported (see below). Background: [Confidential swaps](https://docs.near-intents.org/integration/distribution-channels/1click-api/quickstart/confidential-swaps) and [Authentication](https://docs.near-intents.org/integration/distribution-channels/1click-api/authentication) in the NEAR Intents docs.
 
 - One owner per protocol instance: the account you bound. The module signs only with that account's message signature, `account.sign(message)`, the same call as a "sign message" in your app. It never reads keys and takes no second signer.
 - Supported owners: EVM accounts (`erc191`), Solana accounts (`raw_ed25519`) and Tron accounts (`tip191`). ERC-4337 smart accounts, Bitcoin, TON and Aptos accounts are refused before any request: `UnsupportedOperationError` (or `ConfidentialSwapError` `CONFIDENTIAL_OWNER_UNSUPPORTED` from `getConfidentialBalances`).
@@ -595,26 +595,28 @@ export async function shieldFromTron (nearIntents, tronAccount, amount) {
 }
 ```
 
-### Spend: withdraw and private swap
+### Spend: withdraw, private swap and private send
 
 Spending takes funds out of the NEAR Confidential Balance with a signed intent instead of a chain transaction. It is an option of `quoteSwidge` and `swidge`:
 
 - Withdraw to any wallet and chain: `swidge({ fromConfidentialBalance: true, fromToken, toToken, toChain, recipient, fromTokenAmount })`. `toChain` and `recipient` are required. Use the same asset for a plain withdraw, or another one to swap on the way out.
 - Private swap inside the balance: `swidge({ fromConfidentialBalance: true, toConfidentialBalance: true, fromToken, toToken, fromTokenAmount })`. The output stays in the balance.
+- Private send to another owner: the same, with `toToken` equal to `fromToken` and `recipient` the other owner's id (see Private send).
 - `fromToken` is the 1Click asset id the balance reports in `getConfidentialBalances()`, for example `nep141:usdt.tether-token.near`. For a private swap, `toToken` is an asset id too, or a token on `toChain`.
+- Amount: `fromTokenAmount` (exact-in), `toTokenAmount` (exact-out: the output you want; the quote's `fromTokenAmount` is what the balance pays, and anything 1Click does not need is refunded into the balance), or on `swidge` `useMaxAmount: true` (the whole balance of `fromToken`; there is no gas to keep back). `minAmountOut` works as for any swap. `FLEX_INPUT` is refused: the module signs only the exact quoted input.
 
 What `swidge` does, in order, each request once (never retried):
 
-1. Reads the balance fresh (it needs a session: call `authenticateConfidentialBalance()` first). If the balance holds less than `fromTokenAmount`, it throws `SwidgeError` `INSUFFICIENT_TOKEN_BALANCE` and asks for no quote.
-2. Asks for one live quote, with deposit and refunds in the balance (`CONFIDENTIAL_INTENTS`), and checks it like any quote (signature, echoed request, amounts, deadline, age, fee caps, `minAmountOut`). It marks the deposit address used: it is never used again in this process.
+1. Reads the balance fresh (it needs a session: call `authenticateConfidentialBalance()` first). If the balance holds less than `fromTokenAmount` (exact-out and max.: none of `fromToken`), it throws `SwidgeError` `INSUFFICIENT_TOKEN_BALANCE` and asks for no quote. A max. spend takes the amount held.
+2. Asks for one live quote, with deposit and refunds in the balance (`CONFIDENTIAL_INTENTS`), and checks it like any quote (signature, echoed request, amounts, deadline, age, fee caps, `minAmountOut`). Exact-out: if the balance read holds less than the quoted input, it throws `INSUFFICIENT_TOKEN_BALANCE` and signs nothing. It marks the deposit address used: it is never used again in this process.
 3. Asks 1Click for the intent (`POST /v0/generate-intent`) and checks it before anything is signed: exactly one `transfer` of exactly the quoted input, from the balance (`imt:` token of the asset), to the quote's deposit address, signed by this owner, for `intents.near` or `intents.far`, with a deadline that is ahead and not after the quote's. Anything else throws `ConfidentialSwapError` `CONFIDENTIAL_INTENT_REJECTED` and nothing is signed.
 4. Signs the exact payload string with `account.sign(payload)` and submits it (`POST /v0/submit-intent`).
 
-The result has the deposit address as `id` (follow it with `getSwidgeStatus(id)` or `waitForCompletion(id)`), no `hash`, no `transactions`, `hashType: 'intent'` and `intentHash`. There is no network fee for the account (`networkFeeMode: 'sponsored'`). `quoteSwidge` with the same options is a preview: it needs no session, reads no balance and signs nothing.
+The result has the deposit address as `id` (follow it with `getSwidgeStatus(id)` or `waitForCompletion(id)`), no `hash`, no `transactions`, `hashType: 'intent'` and `intentHash`. There is no network fee for the account (`networkFeeMode: 'sponsored'`). `quoteSwidge` with the same options is a preview: it needs no session, reads no balance and signs nothing (so it refuses `useMaxAmount`: quote the amount `getConfidentialBalances()` shows).
 
 If 1Click refuses the signature (`signature verification failed`, `invalid nonce`, `timestamp validation failed`), you get `ConfidentialSwapError` `CONFIDENTIAL_SIGNATURE_REJECTED`: the intent was not executed, request a new quote. If the submission fails in any other way (a timeout, a network error, another HTTP status), you get `ProviderError` `INTENT_OUTCOME_UNKNOWN` with `id`, `depositAddress` and `correlationId`: the intent may have been executed, so check `getSwidgeStatus(error.id)` before you try again.
 
-Rules: `EXACT_INPUT` only (`toTokenAmount`, `useMaxAmount`, `FLEX_INPUT` and `confidential: false` throw `ValueError`); `fromChain` and `refundAddress` do not apply; a private swap delivers into this account's own balance only (a `recipient` other than the owner id throws `ValueError`). Like a shield, a spend needs `apiKey` or `baseUrl`, and is refused keyless or with a `quoteProvider`. What is public: a withdraw's payout on the destination chain and the release from the treasury on `intents.near`. A private swap sends no chain transaction.
+Rules: `FLEX_INPUT` and `confidential: false` throw `ValueError`; `fromChain` and `refundAddress` do not apply; with `toConfidentialBalance`, a `recipient` must be unset or an owner id (see Private send). Like a shield, a spend needs `apiKey` or `baseUrl`, and is refused keyless or with a `quoteProvider`. What is public: a withdraw's payout on the destination chain and the release from the treasury on `intents.near`. A private swap sends no chain transaction.
 
 <!-- example: examples/withdraw.js -->
 ```js
@@ -668,6 +670,97 @@ export async function swapPrivately (nearIntents, amount) {
   await nearIntents.waitForCompletion(result.id)
 
   return nearIntents.getConfidentialBalances()
+}
+```
+
+### Private send
+
+A private send moves a token from this account's NEAR Confidential Balance into another owner's: `swidge({ fromConfidentialBalance: true, toConfidentialBalance: true, fromToken, toToken: fromToken, recipient, fromTokenAmount })`. It works like a private swap: one live quote, one checked intent, one signature, no transaction.
+
+- `recipient` is the other owner's id, the value their own `getConfidentialAccountId()` returns: `0x` and 40 hex characters for an EVM or Tron owner (lower case, or mixed case with a valid EIP-55 checksum), 64 lowercase hex characters for a Solana owner. A Tron `T...` address, a Solana base58 address, a NEAR account name or a wrong checksum throws `ValueError` before any request.
+- The token stays the same: `toToken` must equal `fromToken`. Sending to your own id needs another token (a private swap); the same token into your own balance is refused as a no-op.
+- The recipient must already control that NEAR Confidential Balance id: it belongs to the wallet that signs for it. The module cannot check that anybody does, and funds sent to an id nobody controls cannot be spent.
+- What it reveals: the amounts and timing of every shield are public, so a private send hides only the move inside the balance. It is only as private as 1Click: 1Click sees the sender, the recipient, the token and the amount.
+
+<!-- example: examples/private-send.js -->
+```js
+const BALANCE_USDT = 'nep141:usdt.tether-token.near' // USDT as getConfidentialBalances() reports it
+
+// Experimental. Sends USDT from this account's NEAR Confidential Balance into another owner's.
+// 'recipientId' is the id the recipient's own getConfidentialAccountId() returns, for example
+// '0x...' (EVM or Tron owner) or 64 hex characters (Solana owner): not a chain address. The
+// recipient must control that id. One signed intent, no transaction; the token stays the same.
+export async function sendPrivately (nearIntents, recipientId, amount) {
+  await nearIntents.authenticateConfidentialBalance() // the balance is read before the quote
+
+  const result = await nearIntents.swidge({
+    fromConfidentialBalance: true,
+    toConfidentialBalance: true,
+    fromToken: BALANCE_USDT,
+    toToken: BALANCE_USDT,
+    fromTokenAmount: amount,
+    recipient: recipientId
+  })
+
+  return nearIntents.waitForCompletion(result.id)
+}
+```
+
+### Not supported: moving to a public NEAR Intents balance
+
+The module does not move funds from the NEAR Confidential Balance into a public NEAR Intents balance (1Click recipient type `INTENTS`). The option `toIntentsBalance: true` throws `ValueError` before any request. The reason: the NEAR Intents Agent API refuses moves from a confidential balance back to the public balance, and 1Click has not confirmed that it keeps this route for partners. Withdraw to an address on a chain instead.
+
+### Bridge style: USDT from chain A to chain B
+
+Two ways to move USDT from one chain to another, both with `swidge`:
+
+- Option A, the default recommendation: one confidential swap, `swidge({ fromToken, toToken, toChain, recipient, fromTokenAmount, confidential: true })`. One quote, one deposit, no sign-in and no intent. It ships today and works without a NEAR Confidential Balance. The deposit on chain A and the payout on chain B are public and close in time and amount, so an observer can often pair them.
+- Option B, through the NEAR Confidential Balance (experimental): shield on chain A (`toConfidentialBalance: true`), and later withdraw on chain B (`fromConfidentialBalance: true`). The funds wait in the balance, so the payout can come at another time, in other amounts and to another chain, which makes the pairing harder. What it costs you extra: the fees of a second quote, a sign-in message and an intent signed with the owner account, and the owner id named on `intents.near` by the shield. The deposit and the payout are still public.
+
+Use option A unless the time gap is worth those extras. Fees: the quote shows them, for each quote.
+
+<!-- example: examples/bridge.js -->
+```js
+const ETH_USDT = '0xdAC17F958D2ee523a2206206994597C13D831ec7' // USDT on Ethereum (chain A)
+const ARB_USDT0 = '0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9' // USDT0 on Arbitrum (chain B)
+const BALANCE_ETH_USDT = 'nep141:eth-0xdac17f958d2ee523a2206206994597c13d831ec7.omft.near' // USDT on Ethereum, as the balance holds it after the shield
+
+// Option A, the default: one confidential swap from Ethereum to Arbitrum. One quote, one deposit,
+// no sign-in. The deposit and the payout are public, close in time and amount.
+export async function bridgeNow (nearIntents, recipient, amount) {
+  const result = await nearIntents.swidge({
+    fromToken: ETH_USDT,
+    toToken: ARB_USDT0,
+    toChain: 'arbitrum',
+    fromTokenAmount: amount,
+    recipient,
+    confidential: true
+  })
+  return nearIntents.waitForCompletion(result.id)
+}
+
+// Option B, step 1 (experimental): shield USDT on Ethereum into the NEAR Confidential Balance.
+export async function shieldOnEthereum (nearIntents, amount) {
+  await nearIntents.authenticateConfidentialBalance()
+
+  const result = await nearIntents.swidge({ fromToken: ETH_USDT, toToken: ETH_USDT, fromTokenAmount: amount, toConfidentialBalance: true })
+  return nearIntents.waitForCompletion(result.id)
+}
+
+// Option B, step 2, later and in any amount (experimental): withdraw from the balance to
+// Arbitrum. Costs the fees of a second quote and one more signed intent.
+export async function withdrawOnArbitrum (nearIntents, recipient, amount) {
+  await nearIntents.authenticateConfidentialBalance()
+
+  const result = await nearIntents.swidge({
+    fromConfidentialBalance: true,
+    fromToken: BALANCE_ETH_USDT,
+    toToken: ARB_USDT0,
+    toChain: 'arbitrum',
+    fromTokenAmount: amount,
+    recipient
+  })
+  return nearIntents.waitForCompletion(result.id)
 }
 ```
 
@@ -783,7 +876,7 @@ export function explain (error) {
 - A token max send keeps no gas: the native balance must cover the gas.
 - The TON gasless wallet throws a plain `Error` when its own `transferMaxFee` is exceeded. The module cannot tell it from a failure after the broadcast, so it arrives as `ProviderError` `DEPOSIT_OUTCOME_UNKNOWN` with the wallet's error as `cause`.
 - Address checks: EVM addresses are not checked for the EIP-55 checksum. Bitcoin is mainnet only. Aptos needs the long form (`0x` and 64 hex characters). Other destination chains get a basic format check, and 1Click checks the rest.
-- Not supported: limit orders, [reusable deposit addresses](https://docs.near-intents.org/integration/distribution-channels/1click-api/reusable-deposit-addresses) (authorized partners only), a private send to another owner's NEAR Confidential Balance, shielding to another owner's balance, exact-out and max. spends from the balance, moving the balance to the public NEAR Intents balance, `ANY_INPUT`, NEAR Intents accounts as recipient or refund address.
+- Not supported: limit orders, [reusable deposit addresses](https://docs.near-intents.org/integration/distribution-channels/1click-api/reusable-deposit-addresses) (authorized partners only), shielding to another owner's NEAR Confidential Balance, a swap into another owner's balance (a private send keeps the token), `FLEX_INPUT` spends and a max. spend on `quoteSwidge`, moving the balance to the public NEAR Intents balance (`toIntentsBalance` throws), `ANY_INPUT`, NEAR Intents accounts as recipient or refund address.
 - NEAR Confidential Balance (experimental): not yet tested against live 1Click. The account family is detected from the wallet class name, so a wrapper class must keep the `WalletAccountEvm`, `WalletAccountSolana` or `WalletAccountTron` name prefix. Gasless and gas-free variants of these wallets are not tested as owners.
 - Shield (experimental): whether 1Click needs the session token on a shield quote is not confirmed; the module sends it when the account has a valid session. Which assets 1Click shields is not published; a refused asset throws `OneClickRequestError`. Shield amounts and timing are public (see [Shield](#shield)).
 - Spend (experimental): the intent 1Click generates is checked against the shape the near.com app accepts; no live spend has run yet. The verifying contract is accepted as `intents.near` or `intents.far` until 1Click confirms which one it uses. A spend quote with a deposit memo is refused (`QuoteVerificationError` `INVALID_RESPONSE`), since the signed transfer carries no memo of the module's.
