@@ -21,7 +21,7 @@
 
 // The package must be imported first: its Bare entry installs the bare-wdk-runtime globals
 // (TextEncoder, AbortController, ...) that @noble needs when it loads.
-import NearIntentsSwidgeProtocol, { verifyQuoteSignature } from '@defuse-protocol/wdk-protocol-swidge-near-intents'
+import NearIntentsSwidgeProtocol from '@defuse-protocol/wdk-protocol-swidge-near-intents'
 
 import { ed25519 } from '@noble/curves/ed25519.js'
 import { sha256 } from '@noble/hashes/sha2.js'
@@ -30,18 +30,38 @@ import { base58 } from '@scure/base'
 const SIGNING_SEED = new Uint8Array(32).fill(7)
 const PUBLIC_KEY = `ed25519:${base58.encode(ed25519.getPublicKey(SIGNING_SEED))}`
 
+/** The fixed clock of the flow: 2026-12-16 12:00:00 UTC. */
+const NOW = Date.parse('2026-12-16T12:00:00.000Z')
+
 const ADDRESS = '0x4838B106FCe9647Bdf1E7877BF73cE8B0BAD5f97'
 const DUMMY_DEPOSIT_ADDRESS = '0xA3A80568DA19B015BAdC94C4Bb2c67e821D7f6d7'
 const DUMMY_TX_HASH = '0x5f2b1c4e8d7a6b3c9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d'
+const DUMMY_PAYOUT_HASH = '0x9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b7a6f5e4d3c2b1a0f9e8d'
+const DUMMY_FEE = 1000n
 const ETH_USDT = '0xdac17f958d2ee523a2206206994597c13d831ec7'
+const ETH_USDT_ASSET = `nep141:eth-${ETH_USDT}.omft.near`
 const ARB_USDT0 = '0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9'
+const ARB_USDT0_ASSET = `nep141:arb-${ARB_USDT0}.omft.near`
 
 const DUMMY_TOKENS = [
-  { assetId: `nep141:eth-${ETH_USDT}.omft.near`, decimals: 6, blockchain: 'eth', symbol: 'USDT', price: 1, contractAddress: ETH_USDT },
+  { assetId: ETH_USDT_ASSET, decimals: 6, blockchain: 'eth', symbol: 'USDT', price: 1, contractAddress: ETH_USDT },
   { assetId: 'nep141:eth.omft.near', decimals: 18, blockchain: 'eth', symbol: 'ETH', price: 3000 },
-  { assetId: `nep141:arb-${ARB_USDT0}.omft.near`, decimals: 6, blockchain: 'arb', symbol: 'USDT0', price: 1, contractAddress: ARB_USDT0 },
+  { assetId: ARB_USDT0_ASSET, decimals: 6, blockchain: 'arb', symbol: 'USDT0', price: 1, contractAddress: ARB_USDT0 },
   { assetId: 'nep141:arb.omft.near', decimals: 18, blockchain: 'arb', symbol: 'ETH', price: 3000 }
 ]
+
+/** Fakes Date at NOW (Bare has no jest clock). */
+class FixedDate extends Date {
+  constructor (...args) {
+    super(...(args.length > 0 ? args : [NOW]))
+  }
+
+  static now () {
+    return NOW
+  }
+}
+
+globalThis.Date = FixedDate
 
 /** Canonical JSON with sorted keys, as 1Click signs it (json-stable-stringify). */
 function canonicalJson (value) {
@@ -118,7 +138,7 @@ const DUMMY_STATUS = {
   correlationId: 'dummy-correlation-id',
   swapDetails: {
     originChainTxHashes: [{ hash: DUMMY_TX_HASH, explorerUrl: '' }],
-    destinationChainTxHashes: [{ hash: '0x9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b7a6f5e4d3c2b1a0f9e8d', explorerUrl: '' }]
+    destinationChainTxHashes: [{ hash: DUMMY_PAYOUT_HASH, explorerUrl: '' }]
   }
 }
 
@@ -129,7 +149,7 @@ async function fakeFetch (url, init = {}) {
   const body = init.body ? JSON.parse(init.body) : undefined
   calls.push(`${init.method ?? 'GET'} ${pathname}`)
 
-  let result = { message: 'not found' }
+  let result = { message: 'dummy-not-found' }
   let status = 200
   if (pathname.endsWith('/v0/tokens')) result = DUMMY_TOKENS
   else if (pathname.endsWith('/v0/quote')) result = quote(body)
@@ -150,14 +170,49 @@ class WalletAccountEvm {
   async getAddress () { return ADDRESS }
   async getBalance () { return 10n ** 18n }
   async getTokenBalance () { return 10n ** 12n }
-  async quoteTransfer () { return { fee: 1000n } }
-  async quoteSendTransaction () { return { fee: 1000n } }
+  async quoteTransfer () { return { fee: DUMMY_FEE } }
+  async quoteSendTransaction () { return { fee: DUMMY_FEE } }
   async sendTransaction () { throw new Error('unexpected native send') }
-  async transfer (options) { this.sent.push(options); return { hash: DUMMY_TX_HASH, fee: 1000n } }
+  async transfer (options) { this.sent.push(options); return { hash: DUMMY_TX_HASH, fee: DUMMY_FEE } }
+}
+
+/** Canonical serialisation (sorted keys, bigints and undefined values kept) for exact comparisons. */
+function serialise (value) {
+  if (value === undefined) return 'undefined'
+  if (typeof value === 'bigint') return `${value}n`
+  if (value === null || typeof value !== 'object') return JSON.stringify(value)
+  if (Array.isArray(value)) return `[${value.map(serialise).join(',')}]`
+  return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${serialise(value[key])}`).join(',')}}`
 }
 
 function check (condition, message) {
   if (!condition) throw new Error(`Bare packed flow failed: ${message}`)
+}
+
+function checkEqual (actual, expected, message) {
+  const [a, e] = [serialise(actual), serialise(expected)]
+  check(a === e, `${message}\n  expected: ${e}\n  actual:   ${a}`)
+}
+
+const NETWORK_FEE = { type: 'network', amount: DUMMY_FEE, token: 'nep141:eth.omft.near', chain: 'eth', included: false, description: 'Estimated network fee of the deposit.' }
+const WITHDRAW_FEE = { type: 'protocol', amount: 5_300n, token: ARB_USDT0_ASSET, chain: 'arb', included: true, description: '1Click withdrawal fee.' }
+
+/** The live quote request the module sends for the options of main(). */
+const LIVE_REQUEST = {
+  dry: false,
+  swapType: 'EXACT_INPUT',
+  slippageTolerance: 100,
+  originAsset: ETH_USDT_ASSET,
+  depositType: 'ORIGIN_CHAIN',
+  destinationAsset: ARB_USDT0_ASSET,
+  amount: '5000000',
+  refundTo: ADDRESS,
+  refundType: 'ORIGIN_CHAIN',
+  recipient: ADDRESS,
+  recipientType: 'DESTINATION_CHAIN',
+  deadline: '2026-12-16T12:30:00.000Z',
+  referral: 'tether-wdk',
+  confidentiality: 'public'
 }
 
 async function main () {
@@ -169,18 +224,73 @@ async function main () {
   const options = { fromToken: ETH_USDT, toToken: ARB_USDT0, toChain: 'arbitrum', fromTokenAmount: 5_000_000n }
 
   const dry = await protocol.quoteSwidge(options)
-  check(dry.fromTokenAmount === 5_000_000n && dry.toTokenAmount === 4_990_000n && dry.toTokenAmountMin === 4_940_000n, 'dry quote amounts')
+  checkEqual(dry, {
+    fromTokenAmount: 5_000_000n,
+    toTokenAmount: 4_990_000n,
+    toTokenAmountMin: 4_940_000n,
+    fees: [NETWORK_FEE, WITHDRAW_FEE],
+    estimatedDuration: 30,
+    expiry: 1_797_424_200, // NOW + 30 minutes, in unix seconds
+    minAmountIn: 5_000_000n,
+    swapType: 'EXACT_INPUT',
+    confidential: false,
+    confidentiality: 'public',
+    networkFeeMode: 'native',
+    appFeesEchoed: [],
+    networkFeeEstimate: { available: true },
+    correlationId: 'dummy-correlation-id'
+  }, 'dry quote')
 
   const result = await protocol.swidge(options)
-  check(result.id === DUMMY_DEPOSIT_ADDRESS && result.hash === DUMMY_TX_HASH && result.depositSubmitted === true, 'swidge result')
-  check(account.sent.length === 1 && account.sent[0].token === ETH_USDT && account.sent[0].recipient === DUMMY_DEPOSIT_ADDRESS && account.sent[0].amount === 5_000_000n, 'deposit transfer')
-  check(verifyQuoteSignature(result.quoteResponse, PUBLIC_KEY), 'signature re-check')
+  const DUMMY_LIVE_QUOTE = quote(LIVE_REQUEST)
+  checkEqual(result, {
+    id: DUMMY_DEPOSIT_ADDRESS,
+    hash: DUMMY_TX_HASH,
+    hashType: 'transaction',
+    fromTokenAmount: 5_000_000n,
+    toTokenAmount: 4_990_000n,
+    toTokenAmountMin: 4_940_000n,
+    fees: [{ ...NETWORK_FEE, description: 'Network fee of the deposit.' }, WITHDRAW_FEE],
+    estimatedDuration: 30,
+    expiry: 1_797_426_000, // NOW + 1 hour, in unix seconds
+    minAmountIn: 5_000_000n,
+    swapType: 'EXACT_INPUT',
+    confidential: false,
+    confidentiality: 'public',
+    networkFeeMode: 'native',
+    appFeesEchoed: [],
+    correlationId: 'dummy-correlation-id',
+    depositAddress: DUMMY_DEPOSIT_ADDRESS,
+    depositMemo: undefined,
+    depositSubmitted: true,
+    depositSubmitError: undefined,
+    initialFromTokenAmount: undefined,
+    requoted: false,
+    quoteResponse: DUMMY_LIVE_QUOTE,
+    quoteSignature: DUMMY_LIVE_QUOTE.signature,
+    transactions: [{ type: 'source', chain: 'eth', hash: DUMMY_TX_HASH }]
+  }, 'swidge result')
+  checkEqual(account.sent, [{ token: ETH_USDT, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n }], 'deposit transfer')
 
-  const status = await protocol.getSwidgeStatus(result.id)
-  check(status.status === 'completed' && status.rawStatus === 'SUCCESS', 'status')
+  const status = await protocol.getSwidgeStatus(DUMMY_DEPOSIT_ADDRESS)
+  // DUMMY_STATUS has no quote response: the swap details and chains are unknown.
+  checkEqual(status, {
+    status: 'completed',
+    rawStatus: 'SUCCESS',
+    updatedAt: '2026-12-16T12:00:00.000Z',
+    correlationId: 'dummy-correlation-id',
+    swapType: undefined,
+    minAmountIn: undefined,
+    depositedAmount: undefined,
+    refundedAmount: undefined,
+    refundReason: undefined,
+    transactions: [
+      { type: 'source', chain: undefined, hash: DUMMY_TX_HASH },
+      { type: 'destination', chain: undefined, hash: DUMMY_PAYOUT_HASH }
+    ]
+  }, 'status')
 
-  const expectedCalls = ['GET /v0/tokens', 'POST /v0/quote', 'POST /v0/quote', 'POST /v0/deposit/submit', 'GET /v0/status']
-  check(JSON.stringify(calls) === JSON.stringify(expectedCalls), `fake API calls: ${calls.join(', ')}`)
+  checkEqual(calls, ['GET /v0/tokens', 'POST /v0/quote', 'POST /v0/quote', 'POST /v0/deposit/submit', 'GET /v0/status'], 'fake API calls')
 
   console.log(`bare packed flow passed (Bare ${Bare.version}): quote, swidge, status from the packed bare entry`) // eslint-disable-line no-undef
 }

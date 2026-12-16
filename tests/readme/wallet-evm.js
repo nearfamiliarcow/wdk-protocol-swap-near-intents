@@ -13,34 +13,37 @@
 // limitations under the License.
 
 // Stand-in for '@tetherto/wdk-wallet-evm' in the README example tests (jest moduleNameMapper):
-// a wallet manager whose accounts are WalletAccountEvm stubs on Ethereum (chain id 1).
+// a wallet manager whose accounts are WalletAccountEvm stand-ins. The account methods are the
+// jest mocks below, wired into every account; the README tests stub their return values.
 
 import { jest } from '@jest/globals'
 
-import { EVM_ADDRESS } from '../support.js'
-
-export const DUMMY_TX_HASH = '0x6d2f0a3c9e1b4f7a8d5c2e0b9f4a1d3c7e6b5a4f3d2c1b0a9e8d7c6b5a4f3e2d'
+export const getNetworkMock = jest.fn()
+export const getAddressMock = jest.fn()
+export const getBalanceMock = jest.fn()
+export const getTokenBalanceMock = jest.fn()
+export const quoteSendTransactionMock = jest.fn()
+export const quoteTransferMock = jest.fn()
+export const sendTransactionMock = jest.fn()
+export const transferMock = jest.fn()
 
 /** The wallet managers the examples created, with their configuration and account. */
 export const created = []
 
 /**
- * A wdk-wallet-evm account stub on Ethereum. The class name drives the account family
- * detection; the methods are jest mocks, so the tests can check how the examples call them.
+ * A wdk-wallet-evm account stand-in. The class name drives the account family detection; as in
+ * wdk-wallet-evm, the chain id comes from the account's provider.
  */
 export class WalletAccountEvm {
-  constructor ({ balance = 10n ** 21n, tokenBalance = 10n ** 15n, fee = 2_000_000_000_000n } = {}) {
-    // As in wdk-wallet-evm, the chain id comes from the account's provider.
-    this._provider = { getNetwork: async () => ({ chainId: 1n }) }
+  _provider = { getNetwork: getNetworkMock }
 
-    this.getAddress = jest.fn(async () => EVM_ADDRESS)
-    this.getBalance = jest.fn(async () => balance)
-    this.getTokenBalance = jest.fn(async () => tokenBalance)
-    this.quoteSendTransaction = jest.fn(async () => ({ fee }))
-    this.quoteTransfer = jest.fn(async () => ({ fee }))
-    this.sendTransaction = jest.fn(async () => ({ hash: DUMMY_TX_HASH, fee }))
-    this.transfer = jest.fn(async () => ({ hash: DUMMY_TX_HASH, fee }))
-  }
+  getAddress = getAddressMock
+  getBalance = getBalanceMock
+  getTokenBalance = getTokenBalanceMock
+  quoteSendTransaction = quoteSendTransactionMock
+  quoteTransfer = quoteTransferMock
+  sendTransaction = sendTransactionMock
+  transfer = transferMock
 }
 
 export default class WalletManagerEvm {

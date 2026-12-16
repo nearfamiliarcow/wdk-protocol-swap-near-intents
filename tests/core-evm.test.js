@@ -39,13 +39,14 @@ import {
   useFixedClock
 } from './support.js'
 
-const SEED = 'test test test test test test test test test test test junk'
+const SEED = 'cook voyage document eight skate token alien guide drink uncle term abuse'
 
 const fetchMock = jest.fn()
 const requestMock = jest.fn()
+const getTokenBalanceMock = jest.fn()
 
-/** The address of the seed's first account (m/44'/60'/0'/0/0). */
-const ACCOUNT_ADDRESS = '0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266'
+/** The address of the seed's first account (m/44'/60'/0'/0/0), derived with ethers. */
+const ACCOUNT_ADDRESS = '0x405005C7c4422390F4B334F64Cf20E0b767131d0'
 
 const EXACT_IN = { fromToken: BASE_USDC, toToken: ARB_USDC, toChain: 'arbitrum', fromTokenAmount: 5_000_000n, recipient: EVM_ADDRESS }
 
@@ -57,6 +58,7 @@ let wdk
 beforeEach(() => {
   fetchMock.mockReset()
   requestMock.mockReset()
+  getTokenBalanceMock.mockReset()
   useFixedClock()
 
   // Base (chain id 8453) with an unfunded account: zero native and token balances, and
@@ -113,7 +115,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         from: ACCOUNT_ADDRESS.toLowerCase(),
         to: BASE_USDC,
         // transfer(ACCOUNT_ADDRESS, 5000000): the fee estimate simulates a deposit to the account itself.
-        data: '0xa9059cbb000000000000000000000000f39fd6e51aad88f6f4ce6ab8827279cfffb9226600000000000000000000000000000000000000000000000000000000004c4b40'
+        data: '0xa9059cbb000000000000000000000000405005c7c4422390f4b334f64cf20e0b767131d000000000000000000000000000000000000000000000000000000000004c4b40'
       }]
     }
 
@@ -151,6 +153,8 @@ describe('NearIntentsSwidgeProtocol', () => {
         body: quoteRequestBody({ refundTo: ACCOUNT_ADDRESS, confidentiality: 'public' })
       }))
       expect(requestMock).toHaveBeenCalledTimes(3)
+      expect(requestMock).toHaveBeenNthCalledWith(1, { method: 'eth_chainId', params: [] })
+      expect(requestMock).toHaveBeenNthCalledWith(2, { method: 'eth_chainId', params: [] })
       expect(requestMock).toHaveBeenNthCalledWith(3, ESTIMATE_GAS)
     })
   })
@@ -174,7 +178,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       // balanceOf(ACCOUNT_ADDRESS)
       expect(requestMock).toHaveBeenNthCalledWith(3, {
         method: 'eth_call',
-        params: [{ to: BASE_USDC, data: '0x70a08231000000000000000000000000f39fd6e51aad88f6f4ce6ab8827279cfffb92266' }, 'latest']
+        params: [{ to: BASE_USDC, data: '0x70a08231000000000000000000000000405005c7c4422390f4b334f64cf20e0b767131d0' }, 'latest']
       })
     })
 
@@ -192,14 +196,17 @@ describe('NearIntentsSwidgeProtocol', () => {
 
     test('should pass a disposal error of the wallet through unchanged', async () => {
       const DUMMY_ERROR = new DisposalError('The signer has been disposed.')
+      getTokenBalanceMock.mockRejectedValue(DUMMY_ERROR)
       const account = await wdk.getAccount('base', 0)
       // The wallet's own guard (e.g. a disposed signer) throws while 'disposed' is not yet set.
-      account.getTokenBalance = async () => { throw DUMMY_ERROR }
+      account.getTokenBalance = getTokenBalanceMock
       const swidge = account.getSwidgeProtocol('near-intents')
 
       const promise = swidge.swidge(EXACT_IN)
 
       await expect(promise).rejects.toBe(DUMMY_ERROR)
+      expect(getTokenBalanceMock).toHaveBeenCalledTimes(1)
+      expect(getTokenBalanceMock).toHaveBeenCalledWith(BASE_USDC)
       expect(fetchMock).toHaveBeenCalledTimes(1)
       expect(fetchMock).toHaveBeenCalledWith(TOKENS_URL, fetchInit('GET'))
       expect(requestMock).toHaveBeenCalledTimes(1)

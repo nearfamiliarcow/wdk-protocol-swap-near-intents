@@ -115,12 +115,45 @@ function createProtocol (account, config = {}) {
   })
 }
 
-const BALANCE = 10n ** 18n
+const DUMMY_BALANCE = 10n ** 18n
 const DUMMY_FEE = 2_000_000_000_000n
+
+/** Half of DUMMY_BALANCE: the module retries the fee estimate with it when the full balance fails. */
+const HALF_BALANCE = 500_000_000_000_000_000n
 
 function expectTokenRequest () {
   expect(fetchMock).toHaveBeenCalledTimes(1)
   expect(fetchMock).toHaveBeenCalledWith(`${DUMMY_PROXY_URL}/v0/tokens`, fetchInit('GET'))
+}
+
+/** Stubs the chain id (Base) of the EVM account. */
+function stubEvmNetwork () {
+  getNetworkMock.mockResolvedValue({ chainId: 8453n })
+}
+
+/** Stubs the chain id (Base) and the address of the EVM account. */
+function stubEvmAccount () {
+  stubEvmNetwork()
+  getAddressMock.mockResolvedValue(EVM_ADDRESS)
+}
+
+/** Asserts that the module read the chain id of the EVM account once. */
+function expectEvmNetworkRead () {
+  expect(getNetworkMock).toHaveBeenCalledTimes(1)
+  expect(getNetworkMock).toHaveBeenCalledWith()
+}
+
+/** Asserts that the module read the chain id and the address of the EVM account once each. */
+function expectEvmAccountReads () {
+  expectEvmNetworkRead()
+  expect(getAddressMock).toHaveBeenCalledTimes(1)
+  expect(getAddressMock).toHaveBeenCalledWith()
+}
+
+/** Asserts that the module read the native balance once. */
+function expectNativeBalanceRead () {
+  expect(getBalanceMock).toHaveBeenCalledTimes(1)
+  expect(getBalanceMock).toHaveBeenCalledWith()
 }
 
 describe('NearIntentsSwidgeProtocol', () => {
@@ -139,9 +172,8 @@ describe('NearIntentsSwidgeProtocol', () => {
 
   describe('getMaxSwidgeAmount', () => {
     test('should return the native balance minus 1.5 times the fee estimate', async () => {
-      getNetworkMock.mockResolvedValue({ chainId: 8453n })
-      getAddressMock.mockResolvedValue(EVM_ADDRESS)
-      getBalanceMock.mockResolvedValue(BALANCE)
+      stubEvmAccount()
+      getBalanceMock.mockResolvedValue(DUMMY_BALANCE)
       quoteSendTransactionMock.mockResolvedValue({ fee: DUMMY_FEE })
       routeFetch(fetchMock)
       const protocol = createProtocol(new WalletAccountEvm())
@@ -150,24 +182,22 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       expect(max).toBe(999_997_000_000_000_000n)
       expectTokenRequest()
-      expect(getNetworkMock).toHaveBeenCalledTimes(1)
-      expect(getBalanceMock).toHaveBeenCalledTimes(1)
-      expect(getAddressMock).toHaveBeenCalledTimes(1)
+      expectEvmAccountReads()
+      expectNativeBalanceRead()
       expect(quoteSendTransactionMock).toHaveBeenCalledTimes(1)
-      expect(quoteSendTransactionMock).toHaveBeenCalledWith({ to: EVM_ADDRESS, value: BALANCE })
+      expect(quoteSendTransactionMock).toHaveBeenCalledWith({ to: EVM_ADDRESS, value: DUMMY_BALANCE })
       expect(getTokenBalanceMock).not.toHaveBeenCalled()
       expect(sendTransactionMock).not.toHaveBeenCalled()
     })
 
     test.each([
-      ['the default multiplier, rounded up', {}, {}, BALANCE - 5n],
-      ['the configured multiplier', { maxAmountFeeMultiplier: 2 }, {}, BALANCE - 6n],
-      ['the feeMultiplier option over the configuration', { maxAmountFeeMultiplier: 2 }, { feeMultiplier: 1 }, BALANCE - 3n],
-      ['a fractional feeMultiplier option, rounded up', {}, { feeMultiplier: 1.000001 }, BALANCE - 4n]
+      ['the default multiplier, rounded up', {}, {}, DUMMY_BALANCE - 5n],
+      ['the configured multiplier', { maxAmountFeeMultiplier: 2 }, {}, DUMMY_BALANCE - 6n],
+      ['the feeMultiplier option over the configuration', { maxAmountFeeMultiplier: 2 }, { feeMultiplier: 1 }, DUMMY_BALANCE - 3n],
+      ['a fractional feeMultiplier option, rounded up', {}, { feeMultiplier: 1.000001 }, DUMMY_BALANCE - 4n]
     ])('should reserve the fee estimate times %s', async (_, CONFIG, OPTIONS, EXPECTED_MAX) => {
-      getNetworkMock.mockResolvedValue({ chainId: 8453n })
-      getAddressMock.mockResolvedValue(EVM_ADDRESS)
-      getBalanceMock.mockResolvedValue(BALANCE)
+      stubEvmAccount()
+      getBalanceMock.mockResolvedValue(DUMMY_BALANCE)
       quoteSendTransactionMock.mockResolvedValue({ fee: 3n })
       routeFetch(fetchMock)
       const protocol = createProtocol(new WalletAccountEvm(), CONFIG)
@@ -176,12 +206,14 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       expect(max).toBe(EXPECTED_MAX)
       expectTokenRequest()
+      expectEvmAccountReads()
+      expectNativeBalanceRead()
       expect(quoteSendTransactionMock).toHaveBeenCalledTimes(1)
-      expect(quoteSendTransactionMock).toHaveBeenCalledWith({ to: EVM_ADDRESS, value: BALANCE })
+      expect(quoteSendTransactionMock).toHaveBeenCalledWith({ to: EVM_ADDRESS, value: DUMMY_BALANCE })
     })
 
     test('should return the full balance of a token', async () => {
-      getNetworkMock.mockResolvedValue({ chainId: 8453n })
+      stubEvmNetwork()
       getTokenBalanceMock.mockResolvedValue(7_123_456n)
       routeFetch(fetchMock)
       const protocol = createProtocol(new WalletAccountEvm())
@@ -190,6 +222,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       expect(max).toBe(7_123_456n)
       expectTokenRequest()
+      expectEvmNetworkRead()
       expect(getTokenBalanceMock).toHaveBeenCalledTimes(1)
       expect(getTokenBalanceMock).toHaveBeenCalledWith(BASE_USDC)
       expect(getAddressMock).not.toHaveBeenCalled()
@@ -206,13 +239,13 @@ describe('NearIntentsSwidgeProtocol', () => {
       expect(max).toBe(7_123_456n)
       expectTokenRequest()
       expect(getNetworkMock).not.toHaveBeenCalled()
+      expect(getTokenBalanceMock).toHaveBeenCalledTimes(1)
       expect(getTokenBalanceMock).toHaveBeenCalledWith(ARB_USDC)
     })
 
     test('should work with a read-only account', async () => {
-      getNetworkMock.mockResolvedValue({ chainId: 8453n })
-      getAddressMock.mockResolvedValue(EVM_ADDRESS)
-      getBalanceMock.mockResolvedValue(BALANCE)
+      stubEvmAccount()
+      getBalanceMock.mockResolvedValue(DUMMY_BALANCE)
       quoteSendTransactionMock.mockResolvedValue({ fee: DUMMY_FEE })
       routeFetch(fetchMock)
       const protocol = createProtocol(new WalletAccountReadOnlyEvm())
@@ -221,11 +254,14 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       expect(max).toBe(999_997_000_000_000_000n)
       expectTokenRequest()
-      expect(quoteSendTransactionMock).toHaveBeenCalledWith({ to: EVM_ADDRESS, value: BALANCE })
+      expectEvmAccountReads()
+      expectNativeBalanceRead()
+      expect(quoteSendTransactionMock).toHaveBeenCalledTimes(1)
+      expect(quoteSendTransactionMock).toHaveBeenCalledWith({ to: EVM_ADDRESS, value: DUMMY_BALANCE })
     })
 
     test('should return zero for a zero balance without a fee estimate', async () => {
-      getNetworkMock.mockResolvedValue({ chainId: 8453n })
+      stubEvmNetwork()
       getBalanceMock.mockResolvedValue(0n)
       routeFetch(fetchMock)
       const protocol = createProtocol(new WalletAccountEvm())
@@ -233,15 +269,17 @@ describe('NearIntentsSwidgeProtocol', () => {
       const max = await protocol.getMaxSwidgeAmount({ fromToken: 'native' })
 
       expect(max).toBe(0n)
-      expect(getBalanceMock).toHaveBeenCalledTimes(1)
+      expectTokenRequest()
+      expectEvmNetworkRead()
+      expectNativeBalanceRead()
       expect(getAddressMock).not.toHaveBeenCalled()
       expect(quoteSendTransactionMock).not.toHaveBeenCalled()
     })
 
     test('should return zero if the balance does not cover the reserve', async () => {
-      getNetworkMock.mockResolvedValue({ chainId: 8453n })
-      getAddressMock.mockResolvedValue(EVM_ADDRESS)
-      getBalanceMock.mockResolvedValue(3_000_000_000_000n)
+      const DUMMY_LOW_BALANCE = 3_000_000_000_000n
+      stubEvmAccount()
+      getBalanceMock.mockResolvedValue(DUMMY_LOW_BALANCE)
       quoteSendTransactionMock.mockResolvedValue({ fee: DUMMY_FEE })
       routeFetch(fetchMock)
       const protocol = createProtocol(new WalletAccountEvm())
@@ -249,13 +287,16 @@ describe('NearIntentsSwidgeProtocol', () => {
       const max = await protocol.getMaxSwidgeAmount({ fromToken: 'native' })
 
       expect(max).toBe(0n)
-      expect(quoteSendTransactionMock).toHaveBeenCalledWith({ to: EVM_ADDRESS, value: 3_000_000_000_000n })
+      expectTokenRequest()
+      expectEvmAccountReads()
+      expectNativeBalanceRead()
+      expect(quoteSendTransactionMock).toHaveBeenCalledTimes(1)
+      expect(quoteSendTransactionMock).toHaveBeenCalledWith({ to: EVM_ADDRESS, value: DUMMY_LOW_BALANCE })
     })
 
     test('should estimate half the balance if the wallet refuses to estimate the full balance', async () => {
-      getNetworkMock.mockResolvedValue({ chainId: 8453n })
-      getAddressMock.mockResolvedValue(EVM_ADDRESS)
-      getBalanceMock.mockResolvedValue(BALANCE)
+      stubEvmAccount()
+      getBalanceMock.mockResolvedValue(DUMMY_BALANCE)
       quoteSendTransactionMock
         .mockRejectedValueOnce(new Error('insufficient funds for gas * price + value'))
         .mockResolvedValueOnce({ fee: DUMMY_FEE })
@@ -265,14 +306,16 @@ describe('NearIntentsSwidgeProtocol', () => {
       const max = await protocol.getMaxSwidgeAmount({ fromToken: 'native' })
 
       expect(max).toBe(999_997_000_000_000_000n)
+      expectTokenRequest()
+      expectEvmAccountReads()
+      expectNativeBalanceRead()
       expect(quoteSendTransactionMock).toHaveBeenCalledTimes(2)
-      expect(quoteSendTransactionMock).toHaveBeenNthCalledWith(1, { to: EVM_ADDRESS, value: BALANCE })
-      expect(quoteSendTransactionMock).toHaveBeenNthCalledWith(2, { to: EVM_ADDRESS, value: 500_000_000_000_000_000n })
+      expect(quoteSendTransactionMock).toHaveBeenNthCalledWith(1, { to: EVM_ADDRESS, value: DUMMY_BALANCE })
+      expect(quoteSendTransactionMock).toHaveBeenNthCalledWith(2, { to: EVM_ADDRESS, value: HALF_BALANCE })
     })
 
     test('should estimate one base unit for a balance of one base unit', async () => {
-      getNetworkMock.mockResolvedValue({ chainId: 8453n })
-      getAddressMock.mockResolvedValue(EVM_ADDRESS)
+      stubEvmAccount()
       getBalanceMock.mockResolvedValue(1n)
       quoteSendTransactionMock
         .mockRejectedValueOnce(new Error('insufficient funds for gas * price + value'))
@@ -283,6 +326,9 @@ describe('NearIntentsSwidgeProtocol', () => {
       const max = await protocol.getMaxSwidgeAmount({ fromToken: 'native' })
 
       expect(max).toBe(0n)
+      expectTokenRequest()
+      expectEvmAccountReads()
+      expectNativeBalanceRead()
       expect(quoteSendTransactionMock).toHaveBeenCalledTimes(2)
       expect(quoteSendTransactionMock).toHaveBeenNthCalledWith(1, { to: EVM_ADDRESS, value: 1n })
       expect(quoteSendTransactionMock).toHaveBeenNthCalledWith(2, { to: EVM_ADDRESS, value: 1n })
@@ -290,8 +336,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
     describe('gasless and smart accounts', () => {
       test('should reserve a fee paid in the source token', async () => {
-        getNetworkMock.mockResolvedValue({ chainId: 8453n })
-        getAddressMock.mockResolvedValue(EVM_ADDRESS)
+        stubEvmAccount()
         getTokenBalanceMock.mockResolvedValue(10_000_000n)
         quoteTransferMock.mockResolvedValue({ fee: 30_000n })
         routeFetch(fetchMock)
@@ -301,6 +346,8 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         expect(max).toBe(9_955_000n)
         expectTokenRequest()
+        expectEvmAccountReads()
+        expect(getTokenBalanceMock).toHaveBeenCalledTimes(1)
         expect(getTokenBalanceMock).toHaveBeenCalledWith(BASE_USDC)
         expect(quoteTransferMock).toHaveBeenCalledTimes(1)
         expect(quoteTransferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: EVM_ADDRESS, amount: 10_000_000n })
@@ -320,7 +367,11 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         expect(max).toBe(8_500_000n)
         expectTokenRequest()
+        expect(getAddressMock).toHaveBeenCalledTimes(1)
+        expect(getAddressMock).toHaveBeenCalledWith()
+        expect(getTokenBalanceMock).toHaveBeenCalledTimes(1)
         expect(getTokenBalanceMock).toHaveBeenCalledWith(TRON_USDT)
+        expect(quoteTransferMock).toHaveBeenCalledTimes(1)
         expect(quoteTransferMock).toHaveBeenCalledWith({ token: TRON_USDT, recipient: TRON_ADDRESS, amount: 10_000_000n })
       })
 
@@ -328,15 +379,17 @@ describe('NearIntentsSwidgeProtocol', () => {
         ['a fee paid in another token', new WalletAccountEvmErc4337({ paymasterToken: { address: BASE_USDC } })],
         ['a sponsored fee', new WalletAccountEvmErc4337({ isSponsored: true })]
       ])('should return the full native balance with %s', async (_, ACCOUNT) => {
-        getNetworkMock.mockResolvedValue({ chainId: 8453n })
-        getBalanceMock.mockResolvedValue(BALANCE)
+        stubEvmNetwork()
+        getBalanceMock.mockResolvedValue(DUMMY_BALANCE)
         routeFetch(fetchMock)
         const protocol = createProtocol(ACCOUNT)
 
         const max = await protocol.getMaxSwidgeAmount({ fromToken: 'native' })
 
-        expect(max).toBe(BALANCE)
-        expect(getBalanceMock).toHaveBeenCalledTimes(1)
+        expect(max).toBe(DUMMY_BALANCE)
+        expectTokenRequest()
+        expectEvmNetworkRead()
+        expectNativeBalanceRead()
         expect(quoteSendTransactionMock).not.toHaveBeenCalled()
       })
 
@@ -376,10 +429,9 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       test.each([
         ['an empty token', { fromToken: '' }, ValueError, "A token must not be empty (contract address, 'native' or 1Click asset id)."],
-        ['a token 1Click does not list', { fromToken: '0x0000000000000000000000000000000000000001' }, InvalidTokenError, "The token '0x0000000000000000000000000000000000000001' is not supported by 1Click on chain 'base'."],
-        ['a chain that is not a source chain', { fromToken: 'native', fromChain: 'near' }, ValueError, "The chain 'near' is not supported as a source chain (supported: EVM chains, Bitcoin, Solana, TON, Tron, Aptos)."]
+        ['a token 1Click does not list', { fromToken: '0x0000000000000000000000000000000000000001' }, InvalidTokenError, "The token '0x0000000000000000000000000000000000000001' is not supported by 1Click on chain 'base'."]
       ])('should throw for %s', async (_, OPTIONS, ERROR_CLASS, MESSAGE) => {
-        getNetworkMock.mockResolvedValue({ chainId: 8453n })
+        stubEvmNetwork()
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountEvm())
 
@@ -388,6 +440,21 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expect(promise).rejects.toBeInstanceOf(ERROR_CLASS)
         await expect(promise).rejects.toMatchObject({ message: MESSAGE })
         expectTokenRequest()
+        expectEvmNetworkRead()
+        expect(getBalanceMock).not.toHaveBeenCalled()
+        expect(getTokenBalanceMock).not.toHaveBeenCalled()
+      })
+
+      test('should throw a value error for a chain that is not a source chain', async () => {
+        routeFetch(fetchMock)
+        const protocol = createProtocol(new WalletAccountEvm())
+
+        const promise = protocol.getMaxSwidgeAmount({ fromToken: 'native', fromChain: 'near' })
+
+        await expect(promise).rejects.toBeInstanceOf(ValueError)
+        await expect(promise).rejects.toMatchObject({ message: "The chain 'near' is not supported as a source chain (supported: EVM chains, Bitcoin, Solana, TON, Tron, Aptos)." })
+        expectTokenRequest()
+        expect(getNetworkMock).not.toHaveBeenCalled()
         expect(getBalanceMock).not.toHaveBeenCalled()
         expect(getTokenBalanceMock).not.toHaveBeenCalled()
       })
@@ -405,41 +472,65 @@ describe('NearIntentsSwidgeProtocol', () => {
       })
 
       test.each([
-        ['a raw error of the native balance', 'native', new Error('dummy-rpc-down'), ProviderError, 'BALANCE_READ_FAILED',
+        ['a raw error', new Error('dummy-rpc-down'), ProviderError, 'BALANCE_READ_FAILED',
           'The wallet failed to read the native balance (dummy-rpc-down). Nothing was sent.'],
-        ['a raw error of the token balance', BASE_USDC, new Error('dummy-rpc-down'), ProviderError, 'BALANCE_READ_FAILED',
-          `The wallet failed to read the '${BASE_USDC}' balance (dummy-rpc-down). Nothing was sent.`],
-        ['a policy violation', 'native', new PolicyViolationError('dummy-denied'), SwidgeError, 'POLICY_VIOLATION',
+        ['a policy violation', new PolicyViolationError('dummy-denied'), SwidgeError, 'POLICY_VIOLATION',
           'A wallet policy denied the request to read the native balance (dummy-denied). Nothing was sent.'],
-        ['a disposal error', 'native', new DisposalError('dummy-disposed'), SwidgeError, 'ACCOUNT_DISPOSED',
+        ['a disposal error', new DisposalError('dummy-disposed'), SwidgeError, 'ACCOUNT_DISPOSED',
           'The account has been disposed: it cannot read the native balance. Nothing was sent.'],
-        ['an undeclared wdk error', 'native', new TimeoutError('dummy-timeout'), ProviderError, 'BALANCE_READ_FAILED',
+        ['an undeclared wdk error', new TimeoutError('dummy-timeout'), ProviderError, 'BALANCE_READ_FAILED',
           'The wallet failed to read the native balance (dummy-timeout). Nothing was sent.']
-      ])('should map %s of the balance read', async (_, FROM_TOKEN, ERROR, ERROR_CLASS, REASON, MESSAGE) => {
-        getNetworkMock.mockResolvedValue({ chainId: 8453n })
-        getBalanceMock.mockRejectedValue(ERROR)
-        getTokenBalanceMock.mockRejectedValue(ERROR)
-        routeFetch(fetchMock)
-        const protocol = createProtocol(new WalletAccountEvm())
-
-        const promise = protocol.getMaxSwidgeAmount({ fromToken: FROM_TOKEN })
-
-        await expect(promise).rejects.toBeInstanceOf(ERROR_CLASS)
-        await expect(promise).rejects.toMatchObject({ reason: REASON, cause: ERROR, message: MESSAGE })
-        expect(quoteSendTransactionMock).not.toHaveBeenCalled()
-      })
-
-      test('should pass through a declared wdk error of the balance read', async () => {
-        const ERROR = new ProviderError('dummy-provider-failure', { reason: 'dummy-reason' })
-        getNetworkMock.mockResolvedValue({ chainId: 8453n })
-        getBalanceMock.mockRejectedValue(ERROR)
+      ])('should map %s of the native balance read', async (_, DUMMY_ERROR, ERROR_CLASS, REASON, MESSAGE) => {
+        stubEvmNetwork()
+        getBalanceMock.mockRejectedValue(DUMMY_ERROR)
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountEvm())
 
         const promise = protocol.getMaxSwidgeAmount({ fromToken: 'native' })
 
-        await expect(promise).rejects.toBe(ERROR)
-        expect(getBalanceMock).toHaveBeenCalledTimes(1)
+        await expect(promise).rejects.toBeInstanceOf(ERROR_CLASS)
+        await expect(promise).rejects.toMatchObject({ reason: REASON, cause: DUMMY_ERROR, message: MESSAGE })
+        expectTokenRequest()
+        expectEvmNetworkRead()
+        expectNativeBalanceRead()
+        expect(quoteSendTransactionMock).not.toHaveBeenCalled()
+      })
+
+      test('should map a raw error of the token balance read', async () => {
+        const DUMMY_ERROR = new Error('dummy-rpc-down')
+        stubEvmNetwork()
+        getTokenBalanceMock.mockRejectedValue(DUMMY_ERROR)
+        routeFetch(fetchMock)
+        const protocol = createProtocol(new WalletAccountEvm())
+
+        const promise = protocol.getMaxSwidgeAmount({ fromToken: BASE_USDC })
+
+        await expect(promise).rejects.toBeInstanceOf(ProviderError)
+        await expect(promise).rejects.toMatchObject({
+          reason: 'BALANCE_READ_FAILED',
+          cause: DUMMY_ERROR,
+          message: `The wallet failed to read the '${BASE_USDC}' balance (dummy-rpc-down). Nothing was sent.`
+        })
+        expectTokenRequest()
+        expectEvmNetworkRead()
+        expect(getTokenBalanceMock).toHaveBeenCalledTimes(1)
+        expect(getTokenBalanceMock).toHaveBeenCalledWith(BASE_USDC)
+        expect(quoteTransferMock).not.toHaveBeenCalled()
+      })
+
+      test('should pass through a declared wdk error of the balance read', async () => {
+        const DUMMY_ERROR = new ProviderError('dummy-provider-failure', { reason: 'dummy-reason' })
+        stubEvmNetwork()
+        getBalanceMock.mockRejectedValue(DUMMY_ERROR)
+        routeFetch(fetchMock)
+        const protocol = createProtocol(new WalletAccountEvm())
+
+        const promise = protocol.getMaxSwidgeAmount({ fromToken: 'native' })
+
+        await expect(promise).rejects.toBe(DUMMY_ERROR)
+        expectTokenRequest()
+        expectEvmNetworkRead()
+        expectNativeBalanceRead()
       })
 
       test.each([
@@ -453,36 +544,42 @@ describe('NearIntentsSwidgeProtocol', () => {
           'The wallet failed to estimate the gas reserve of a ETH send (dummy-failure). Nothing was sent.'],
         ['undeclared wdk errors', new Error('dummy-first-failure'), new TimeoutError('dummy-timeout'), ProviderError, 'NETWORK_FEE_ESTIMATE_FAILED',
           'The wallet failed to estimate the gas reserve of a ETH send (dummy-timeout). Nothing was sent.']
-      ])('should map the last error if both fee estimates fail with %s', async (_, FIRST_ERROR, LAST_ERROR, ERROR_CLASS, REASON, MESSAGE) => {
-        getNetworkMock.mockResolvedValue({ chainId: 8453n })
-        getAddressMock.mockResolvedValue(EVM_ADDRESS)
-        getBalanceMock.mockResolvedValue(BALANCE)
-        quoteSendTransactionMock.mockRejectedValueOnce(FIRST_ERROR).mockRejectedValueOnce(LAST_ERROR)
+      ])('should map the last error if both fee estimates fail with %s', async (_, DUMMY_FIRST_ERROR, DUMMY_LAST_ERROR, ERROR_CLASS, REASON, MESSAGE) => {
+        stubEvmAccount()
+        getBalanceMock.mockResolvedValue(DUMMY_BALANCE)
+        quoteSendTransactionMock.mockRejectedValueOnce(DUMMY_FIRST_ERROR).mockRejectedValueOnce(DUMMY_LAST_ERROR)
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountEvm())
 
         const promise = protocol.getMaxSwidgeAmount({ fromToken: 'native' })
 
         await expect(promise).rejects.toBeInstanceOf(ERROR_CLASS)
-        await expect(promise).rejects.toMatchObject({ reason: REASON, cause: LAST_ERROR, message: MESSAGE })
+        await expect(promise).rejects.toMatchObject({ reason: REASON, cause: DUMMY_LAST_ERROR, message: MESSAGE })
+        expectTokenRequest()
+        expectEvmAccountReads()
+        expectNativeBalanceRead()
         expect(quoteSendTransactionMock).toHaveBeenCalledTimes(2)
-        expect(quoteSendTransactionMock).toHaveBeenNthCalledWith(1, { to: EVM_ADDRESS, value: BALANCE })
-        expect(quoteSendTransactionMock).toHaveBeenNthCalledWith(2, { to: EVM_ADDRESS, value: 500_000_000_000_000_000n })
+        expect(quoteSendTransactionMock).toHaveBeenNthCalledWith(1, { to: EVM_ADDRESS, value: DUMMY_BALANCE })
+        expect(quoteSendTransactionMock).toHaveBeenNthCalledWith(2, { to: EVM_ADDRESS, value: HALF_BALANCE })
       })
 
       test('should pass through a declared wdk error of the fee estimate', async () => {
-        const ERROR = new ProviderError('dummy-provider-failure', { reason: 'dummy-reason' })
-        getNetworkMock.mockResolvedValue({ chainId: 8453n })
-        getAddressMock.mockResolvedValue(EVM_ADDRESS)
-        getBalanceMock.mockResolvedValue(BALANCE)
-        quoteSendTransactionMock.mockRejectedValue(ERROR)
+        const DUMMY_ERROR = new ProviderError('dummy-provider-failure', { reason: 'dummy-reason' })
+        stubEvmAccount()
+        getBalanceMock.mockResolvedValue(DUMMY_BALANCE)
+        quoteSendTransactionMock.mockRejectedValue(DUMMY_ERROR)
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountEvm())
 
         const promise = protocol.getMaxSwidgeAmount({ fromToken: 'native' })
 
-        await expect(promise).rejects.toBe(ERROR)
+        await expect(promise).rejects.toBe(DUMMY_ERROR)
+        expectTokenRequest()
+        expectEvmAccountReads()
+        expectNativeBalanceRead()
         expect(quoteSendTransactionMock).toHaveBeenCalledTimes(2)
+        expect(quoteSendTransactionMock).toHaveBeenNthCalledWith(1, { to: EVM_ADDRESS, value: DUMMY_BALANCE })
+        expect(quoteSendTransactionMock).toHaveBeenNthCalledWith(2, { to: EVM_ADDRESS, value: HALF_BALANCE })
       })
 
       test.each([
@@ -490,26 +587,27 @@ describe('NearIntentsSwidgeProtocol', () => {
           'A wallet policy denied the request to estimate the gas reserve of a ETH send (dummy-denied). Nothing was sent.'],
         ['a disposal error', new DisposalError('dummy-disposed'), 'ACCOUNT_DISPOSED',
           'The account has been disposed: it cannot estimate the gas reserve of a ETH send. Nothing was sent.']
-      ])('should throw a swidge error at once for %s of the fee estimate', async (_, ERROR, REASON, MESSAGE) => {
-        getNetworkMock.mockResolvedValue({ chainId: 8453n })
-        getAddressMock.mockResolvedValue(EVM_ADDRESS)
-        getBalanceMock.mockResolvedValue(BALANCE)
-        quoteSendTransactionMock.mockRejectedValue(ERROR)
+      ])('should throw a swidge error at once for %s of the fee estimate', async (_, DUMMY_ERROR, REASON, MESSAGE) => {
+        stubEvmAccount()
+        getBalanceMock.mockResolvedValue(DUMMY_BALANCE)
+        quoteSendTransactionMock.mockRejectedValue(DUMMY_ERROR)
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountEvm())
 
         const promise = protocol.getMaxSwidgeAmount({ fromToken: 'native' })
 
         await expect(promise).rejects.toBeInstanceOf(SwidgeError)
-        await expect(promise).rejects.toMatchObject({ reason: REASON, cause: ERROR, message: MESSAGE })
+        await expect(promise).rejects.toMatchObject({ reason: REASON, cause: DUMMY_ERROR, message: MESSAGE })
+        expectTokenRequest()
+        expectEvmAccountReads()
+        expectNativeBalanceRead()
         expect(quoteSendTransactionMock).toHaveBeenCalledTimes(1)
-        expect(quoteSendTransactionMock).toHaveBeenCalledWith({ to: EVM_ADDRESS, value: BALANCE })
+        expect(quoteSendTransactionMock).toHaveBeenCalledWith({ to: EVM_ADDRESS, value: DUMMY_BALANCE })
       })
 
       test('should throw a provider error if the wallet returns no fee estimate', async () => {
-        getNetworkMock.mockResolvedValue({ chainId: 8453n })
-        getAddressMock.mockResolvedValue(EVM_ADDRESS)
-        getBalanceMock.mockResolvedValue(BALANCE)
+        stubEvmAccount()
+        getBalanceMock.mockResolvedValue(DUMMY_BALANCE)
         quoteSendTransactionMock.mockResolvedValue({})
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountEvm())
@@ -521,8 +619,11 @@ describe('NearIntentsSwidgeProtocol', () => {
           reason: 'NETWORK_FEE_ESTIMATE_FAILED',
           message: 'The wallet returned no fee estimate for a ETH send; the max. amount cannot be computed. Nothing was sent.'
         })
+        expectTokenRequest()
+        expectEvmAccountReads()
+        expectNativeBalanceRead()
         expect(quoteSendTransactionMock).toHaveBeenCalledTimes(1)
-        expect(quoteSendTransactionMock).toHaveBeenCalledWith({ to: EVM_ADDRESS, value: BALANCE })
+        expect(quoteSendTransactionMock).toHaveBeenCalledWith({ to: EVM_ADDRESS, value: DUMMY_BALANCE })
       })
     })
   })

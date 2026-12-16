@@ -250,15 +250,18 @@ describe('NearIntentsSwidgeProtocol', () => {
     const TRON_USDT = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t'
     const TRON_USDT_ASSET = 'nep141:tron-d28a265909efecdcee7c5028585214ea0b96f015.omft.near'
     const TRON_ADDRESS = 'TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf'
-    // A fresh raw TON deposit address per test: the module refuses a second deposit to an
-    // address for the whole process.
     let tonDepositCount = 0
-    let DUMMY_TON_DEPOSIT_ADDRESS
-    beforeEach(() => {
+
+    /**
+     * Returns a fresh raw TON deposit address. Each live quote of a test needs its own: the
+     * module refuses a second deposit to an address for the whole process.
+     */
+    function nextTonDepositAddress () {
       tonDepositCount += 1
-      DUMMY_TON_DEPOSIT_ADDRESS = `0:${tonDepositCount.toString(16).padStart(64, 'b')}`
-    })
-    const DUMMY_SOL_DEPOSIT_ADDRESS = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
+      return `0:${tonDepositCount.toString(16).padStart(64, 'b')}`
+    }
+
+    const DUMMY_SOL_DEPOSIT_ADDRESS = '9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM'
     const DUMMY_TRON_DEPOSIT_ADDRESS = 'TKHuVq1oKVruCGLvqVexFs6dawKv6fQgFs'
 
     const EXACT_IN = { fromToken: BASE_USDC, toToken: ARB_USDC, toChain: 'arbitrum', fromTokenAmount: 5_000_000n }
@@ -315,32 +318,89 @@ describe('NearIntentsSwidgeProtocol', () => {
       }
     }
 
-    /** Stubs a funded Base EVM account. */
-    function stubEvmAccount ({ balance = DUMMY_BALANCE, tokenBalance = DUMMY_TOKEN_BALANCE, fee = DUMMY_FEE, sendResult = { hash: DUMMY_TX_HASH, fee: DUMMY_SEND_FEE } } = {}) {
+    const DUMMY_SEND_RESULT = { hash: DUMMY_TX_HASH, fee: DUMMY_SEND_FEE }
+    const DUMMY_TON_FEE = 5_000_000n
+    const DUMMY_TON_SEND_RESULT = { hash: DUMMY_TX_HASH, fee: DUMMY_TON_FEE }
+
+    // The account stubs below stub only the wallet methods of one kind of deposit, and the
+    // deposit send only when the test reaches it (a sendResult).
+
+    /** Stubs the reads of a Base EVM account: its chain id and its address. */
+    function stubEvmReads () {
       getNetworkMock.mockResolvedValue({ chainId: 8453n })
       getAddressMock.mockResolvedValue(EVM_ADDRESS)
-      getBalanceMock.mockResolvedValue(balance)
-      getTokenBalanceMock.mockResolvedValue(tokenBalance)
-      quoteSendTransactionMock.mockResolvedValue({ fee })
-      quoteTransferMock.mockResolvedValue({ fee })
-      sendTransactionMock.mockResolvedValue(sendResult)
-      transferMock.mockResolvedValue(sendResult)
     }
 
-    /** Stubs a funded TON account. */
-    function stubTonAccount ({ balance = 10n ** 10n, tokenBalance = DUMMY_TOKEN_BALANCE, fee = 5_000_000n } = {}) {
+    /** Asserts the reads of the account: its chain id (EVM) and its address. */
+    function expectEvmAccountReads () {
+      expect(getNetworkMock).toHaveBeenCalledWith()
+      expect(getAddressMock).toHaveBeenCalledWith()
+    }
+
+    /** Stubs the read of a TON account: its address. */
+    function stubTonReads () {
       getAddressMock.mockResolvedValue(TON_ADDRESS)
-      getBalanceMock.mockResolvedValue(balance)
+    }
+
+    /** Asserts the read of a TON account: its address. */
+    function expectTonAccountReads () {
+      expect(getAddressMock).toHaveBeenCalledWith()
+    }
+
+    /** Asserts the wallet calls of a funded USDC deposit from a Base EVM account that pays gas in ETH. */
+    function expectEvmTokenDeposit (depositAddress, amount = 5_000_000n) {
+      expectEvmAccountReads()
+      expect(getTokenBalanceMock).toHaveBeenCalledWith(BASE_USDC)
+      expect(getBalanceMock).toHaveBeenCalledWith()
+      expect(quoteTransferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: depositAddress, amount })
+      expect(transferMock).toHaveBeenCalledTimes(1)
+      expect(transferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: depositAddress, amount })
+    }
+
+    /** Asserts the wallet calls of a funded ETH deposit from a Base EVM account. */
+    function expectEvmNativeDeposit (depositAddress, value = 10n ** 15n) {
+      expectEvmAccountReads()
+      expect(getBalanceMock).toHaveBeenCalledWith()
+      expect(quoteSendTransactionMock).toHaveBeenCalledWith({ to: depositAddress, value })
+      expect(sendTransactionMock).toHaveBeenCalledTimes(1)
+      expect(sendTransactionMock).toHaveBeenCalledWith({ to: depositAddress, value })
+    }
+
+    /** Stubs a Base EVM account funded for a token deposit. */
+    function stubEvmTokenAccount ({ tokenBalance = DUMMY_TOKEN_BALANCE, balance = DUMMY_BALANCE, fee = DUMMY_FEE, sendResult } = {}) {
+      stubEvmReads()
       getTokenBalanceMock.mockResolvedValue(tokenBalance)
-      quoteSendTransactionMock.mockResolvedValue({ fee })
+      getBalanceMock.mockResolvedValue(balance)
       quoteTransferMock.mockResolvedValue({ fee })
-      sendTransactionMock.mockResolvedValue({ hash: DUMMY_TX_HASH, fee })
-      transferMock.mockResolvedValue({ hash: DUMMY_TX_HASH, fee })
+      if (sendResult) transferMock.mockResolvedValue(sendResult)
+    }
+
+    /** Stubs a Base EVM account funded for a native deposit. */
+    function stubEvmNativeAccount ({ balance = DUMMY_BALANCE, fee = DUMMY_FEE, sendResult } = {}) {
+      stubEvmReads()
+      getBalanceMock.mockResolvedValue(balance)
+      quoteSendTransactionMock.mockResolvedValue({ fee })
+      if (sendResult) sendTransactionMock.mockResolvedValue(sendResult)
+    }
+
+    /** Stubs a TON account funded for a native deposit. */
+    function stubTonNativeAccount ({ sendResult } = {}) {
+      stubTonReads()
+      getBalanceMock.mockResolvedValue(10n ** 10n)
+      quoteSendTransactionMock.mockResolvedValue({ fee: DUMMY_TON_FEE })
+      if (sendResult) sendTransactionMock.mockResolvedValue(sendResult)
+    }
+
+    /** Stubs a TON account funded for a jetton deposit. */
+    function stubTonJettonAccount ({ tokenBalance = DUMMY_TOKEN_BALANCE, fee = DUMMY_TON_FEE } = {}) {
+      stubTonReads()
+      getTokenBalanceMock.mockResolvedValue(tokenBalance)
+      quoteTransferMock.mockResolvedValue({ fee })
     }
 
     test('should send the quoted input of an exact-in token swidge to the deposit address and report the deposit', async () => {
       const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
-      stubEvmAccount()
+      stubEvmTokenAccount({ sendResult: DUMMY_SEND_RESULT })
       stubQuote(DUMMY_DEPOSIT_ADDRESS)
       const protocol = createProtocol(new WalletAccountEvm())
 
@@ -349,6 +409,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST), submitCall({ txHash: DUMMY_TX_HASH, depositAddress: DUMMY_DEPOSIT_ADDRESS }))
       expect(getNetworkMock).toHaveBeenCalledTimes(1)
       expect(getAddressMock).toHaveBeenCalledTimes(1)
+      expectEvmAccountReads()
       expect(getTokenBalanceMock).toHaveBeenCalledTimes(2)
       expect(getTokenBalanceMock).toHaveBeenNthCalledWith(1, BASE_USDC)
       expect(getTokenBalanceMock).toHaveBeenNthCalledWith(2, BASE_USDC)
@@ -369,13 +430,16 @@ describe('NearIntentsSwidgeProtocol', () => {
       const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
       const QUOTE = { amountIn: '4050000', minAmountIn: '4010000', amountOut: '4000000', minAmountOut: '4000000' }
       const REQUEST = quoteRequestBody({ dry: false, swapType: 'EXACT_OUTPUT', amount: '4000000' })
-      stubEvmAccount()
+      stubEvmTokenAccount({ sendResult: DUMMY_SEND_RESULT })
       stubQuote(DUMMY_DEPOSIT_ADDRESS, { quote: QUOTE })
       const protocol = createProtocol(new WalletAccountEvm())
 
       const result = await protocol.swidge({ fromToken: BASE_USDC, toToken: ARB_USDC, toChain: 'arbitrum', toTokenAmount: 4_000_000n })
 
       expectFetchCalls(tokensCall(), quoteCall(REQUEST), submitCall({ txHash: DUMMY_TX_HASH, depositAddress: DUMMY_DEPOSIT_ADDRESS }))
+      expectEvmAccountReads()
+      expect(getTokenBalanceMock).toHaveBeenCalledWith(BASE_USDC)
+      expect(getBalanceMock).toHaveBeenCalledWith()
       expect(quoteTransferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 4_050_000n })
       expect(transferMock).toHaveBeenCalledTimes(1)
       expect(transferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 4_050_000n })
@@ -392,14 +456,16 @@ describe('NearIntentsSwidgeProtocol', () => {
 
     test('should send a native deposit with sendTransaction', async () => {
       const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
-      stubEvmAccount()
+      stubEvmNativeAccount({ sendResult: DUMMY_SEND_RESULT })
       stubQuote(DUMMY_DEPOSIT_ADDRESS)
       const protocol = createProtocol(new WalletAccountEvm())
 
       const result = await protocol.swidge(NATIVE)
 
       expectFetchCalls(tokensCall(), quoteCall(NATIVE_REQUEST), submitCall({ txHash: DUMMY_TX_HASH, depositAddress: DUMMY_DEPOSIT_ADDRESS }))
+      expectEvmAccountReads()
       expect(getBalanceMock).toHaveBeenCalledTimes(2)
+      expect(getBalanceMock).toHaveBeenCalledWith()
       expect(getTokenBalanceMock).not.toHaveBeenCalled()
       expect(quoteSendTransactionMock).toHaveBeenCalledWith({ to: DUMMY_DEPOSIT_ADDRESS, value: 10n ** 15n })
       expect(sendTransactionMock).toHaveBeenCalledTimes(1)
@@ -417,14 +483,14 @@ describe('NearIntentsSwidgeProtocol', () => {
       const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
       const APP_FEES = [{ recipient: 'dummy-app.near', fee: 50 }]
       const REQUEST = quoteRequestBody({ dry: false, appFees: APP_FEES })
-      stubEvmAccount()
+      stubEvmTokenAccount({ sendResult: DUMMY_SEND_RESULT })
       stubQuote(DUMMY_DEPOSIT_ADDRESS)
       const protocol = createProtocol(new WalletAccountEvm(), { appFees: APP_FEES })
 
       const result = await protocol.swidge(EXACT_IN)
 
       expectFetchCalls(tokensCall(), quoteCall(REQUEST), submitCall({ txHash: DUMMY_TX_HASH, depositAddress: DUMMY_DEPOSIT_ADDRESS }))
-      expect(transferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
+      expectEvmTokenDeposit(DUMMY_DEPOSIT_ADDRESS)
       expect(result).toEqual(swidgeResult({
         depositAddress: DUMMY_DEPOSIT_ADDRESS,
         response: quoteResponse(REQUEST, { depositAddress: DUMMY_DEPOSIT_ADDRESS }),
@@ -439,15 +505,14 @@ describe('NearIntentsSwidgeProtocol', () => {
 
     test('should swidge with an account wrapped in a policy proxy', async () => {
       const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
-      stubEvmAccount()
+      stubEvmTokenAccount({ sendResult: DUMMY_SEND_RESULT })
       stubQuote(DUMMY_DEPOSIT_ADDRESS)
       const protocol = createProtocol(new Proxy(new WalletAccountEvm(), {}))
 
       const result = await protocol.swidge(EXACT_IN)
 
       expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST), submitCall({ txHash: DUMMY_TX_HASH, depositAddress: DUMMY_DEPOSIT_ADDRESS }))
-      expect(transferMock).toHaveBeenCalledTimes(1)
-      expect(transferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
+      expectEvmTokenDeposit(DUMMY_DEPOSIT_ADDRESS)
       expect(result).toEqual(swidgeResult({
         depositAddress: DUMMY_DEPOSIT_ADDRESS,
         response: quoteResponse(LIVE_REQUEST, { depositAddress: DUMMY_DEPOSIT_ADDRESS })
@@ -495,7 +560,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       test('should throw MaximumFeeExceededError when the network fee exceeds the per-call cap', async () => {
         const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
-        stubEvmAccount()
+        stubEvmTokenAccount()
         stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountEvm())
 
@@ -504,6 +569,8 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expect(promise).rejects.toBeInstanceOf(MaximumFeeExceededError)
         await expect(promise).rejects.toMatchObject({ message: "The network fee (5.83 bps of the input) exceeds 'maxNetworkFeeBps' (5 bps). Nothing was sent." })
         expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST))
+        expectEvmAccountReads()
+        expect(getTokenBalanceMock).toHaveBeenCalledWith(BASE_USDC)
         expect(quoteTransferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
         expect(getBalanceMock).not.toHaveBeenCalled()
         expectNothingSent()
@@ -511,14 +578,14 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       test('should send when the network fee is within the per-call cap', async () => {
         const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
-        stubEvmAccount()
+        stubEvmTokenAccount({ sendResult: DUMMY_SEND_RESULT })
         stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountEvm())
 
         const result = await protocol.swidge(EXACT_IN, { maxNetworkFeeBps: 6 })
 
-        expect(transferMock).toHaveBeenCalledTimes(1)
-        expect(transferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
+        expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST), submitCall({ txHash: DUMMY_TX_HASH, depositAddress: DUMMY_DEPOSIT_ADDRESS }))
+        expectEvmTokenDeposit(DUMMY_DEPOSIT_ADDRESS)
         expect(result).toEqual(swidgeResult({
           depositAddress: DUMMY_DEPOSIT_ADDRESS,
           response: quoteResponse(LIVE_REQUEST, { depositAddress: DUMMY_DEPOSIT_ADDRESS })
@@ -526,8 +593,9 @@ describe('NearIntentsSwidgeProtocol', () => {
       })
 
       test('should throw MaximumFeeExceededError when the protocol fee exceeds a bigint cap', async () => {
-        stubEvmAccount()
-        stubQuote(nextDepositAddress())
+        const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
+        stubEvmTokenAccount()
+        stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountEvm())
 
         const promise = protocol.swidge(EXACT_IN, { maxProtocolFeeBps: 10n })
@@ -535,12 +603,17 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expect(promise).rejects.toBeInstanceOf(MaximumFeeExceededError)
         await expect(promise).rejects.toMatchObject({ message: "The protocol fee (10.60 bps of the input) exceeds 'maxProtocolFeeBps' (10 bps). Nothing was sent." })
         expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST))
+        expectEvmAccountReads()
+        expect(getTokenBalanceMock).toHaveBeenCalledWith(BASE_USDC)
+        expect(quoteTransferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
+        expect(getBalanceMock).not.toHaveBeenCalled()
         expectNothingSent()
       })
 
       test('should apply the configured cap when the call sets none', async () => {
-        stubEvmAccount()
-        stubQuote(nextDepositAddress())
+        const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
+        stubEvmTokenAccount()
+        stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountEvm(), { maxNetworkFeeBps: 1n })
 
         const promise = protocol.swidge(EXACT_IN)
@@ -548,18 +621,23 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expect(promise).rejects.toBeInstanceOf(MaximumFeeExceededError)
         await expect(promise).rejects.toMatchObject({ message: "The network fee (5.83 bps of the input) exceeds 'maxNetworkFeeBps' (1 bps). Nothing was sent." })
         expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST))
+        expectEvmAccountReads()
+        expect(getTokenBalanceMock).toHaveBeenCalledWith(BASE_USDC)
+        expect(quoteTransferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
+        expect(getBalanceMock).not.toHaveBeenCalled()
         expectNothingSent()
       })
 
       test('should let a per-call cap override the configured cap', async () => {
         const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
-        stubEvmAccount()
+        stubEvmTokenAccount({ sendResult: DUMMY_SEND_RESULT })
         stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountEvm(), { maxNetworkFeeBps: 1, maxProtocolFeeBps: 1 })
 
         const result = await protocol.swidge(EXACT_IN, { maxNetworkFeeBps: 100, maxProtocolFeeBps: 11 })
 
-        expect(transferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
+        expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST), submitCall({ txHash: DUMMY_TX_HASH, depositAddress: DUMMY_DEPOSIT_ADDRESS }))
+        expectEvmTokenDeposit(DUMMY_DEPOSIT_ADDRESS)
         expect(result).toEqual(swidgeResult({
           depositAddress: DUMMY_DEPOSIT_ADDRESS,
           response: quoteResponse(LIVE_REQUEST, { depositAddress: DUMMY_DEPOSIT_ADDRESS })
@@ -567,11 +645,12 @@ describe('NearIntentsSwidgeProtocol', () => {
       })
 
       test('should throw MaximumFeeExceededError when a capped fee has no USD price', async () => {
+        const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
         const DUMMY_TOKENS = TOKENS.map(token => token.assetId === BASE_ETH_ASSET ? { ...token, price: undefined } : token)
-        stubEvmAccount()
+        stubEvmTokenAccount()
         routeFetch(fetchMock, {
           tokens: () => DUMMY_TOKENS,
-          quote: (request) => quoteResponse(request, { depositAddress: nextDepositAddress() })
+          quote: (request) => quoteResponse(request, { depositAddress: DUMMY_DEPOSIT_ADDRESS })
         })
         const protocol = createProtocol(new WalletAccountEvm())
 
@@ -580,18 +659,25 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expect(promise).rejects.toBeInstanceOf(MaximumFeeExceededError)
         await expect(promise).rejects.toMatchObject({ message: "The network fee cannot be checked against 'maxNetworkFeeBps': 1Click has no USD price for nep141:base.omft.near. Nothing was sent." })
         expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST))
+        expectEvmAccountReads()
+        expect(getTokenBalanceMock).toHaveBeenCalledWith(BASE_USDC)
+        expect(quoteTransferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
+        expect(getBalanceMock).not.toHaveBeenCalled()
         expectNothingSent()
       })
 
       test('should send a native deposit whose same-token network fee equals the cap', async () => {
         // 5e6 nanoton of fee on 5e9 nanoton of input: 10 bps exactly.
-        stubTonAccount()
+        const DUMMY_TON_DEPOSIT_ADDRESS = nextTonDepositAddress()
+        stubTonNativeAccount({ sendResult: DUMMY_TON_SEND_RESULT })
         stubQuote(DUMMY_TON_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountTon())
 
         const result = await protocol.swidge(TON_NATIVE, { maxNetworkFeeBps: 10 })
 
         expectFetchCalls(tokensCall(), quoteCall(TON_NATIVE_REQUEST), submitCall({ txHash: DUMMY_TX_HASH, depositAddress: DUMMY_TON_DEPOSIT_ADDRESS }))
+        expectTonAccountReads()
+        expect(getBalanceMock).toHaveBeenCalledWith()
         expect(quoteSendTransactionMock).toHaveBeenCalledWith({ to: DUMMY_TON_DEPOSIT_ADDRESS, value: 5_000_000_000n })
         expect(sendTransactionMock).toHaveBeenCalledTimes(1)
         expect(sendTransactionMock).toHaveBeenCalledWith({ to: DUMMY_TON_DEPOSIT_ADDRESS, value: 5_000_000_000n })
@@ -606,7 +692,8 @@ describe('NearIntentsSwidgeProtocol', () => {
       })
 
       test('should throw MaximumFeeExceededError when a same-token network fee exceeds the cap', async () => {
-        stubTonAccount()
+        const DUMMY_TON_DEPOSIT_ADDRESS = nextTonDepositAddress()
+        stubTonNativeAccount()
         stubQuote(DUMMY_TON_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountTon())
 
@@ -615,19 +702,30 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expect(promise).rejects.toBeInstanceOf(MaximumFeeExceededError)
         await expect(promise).rejects.toMatchObject({ message: "The network fee (10.00 bps of the input) exceeds 'maxNetworkFeeBps' (9.99 bps). Nothing was sent." })
         expectFetchCalls(tokensCall(), quoteCall(TON_NATIVE_REQUEST))
+        expectTonAccountReads()
+        expect(getBalanceMock).toHaveBeenCalledWith()
+        expect(quoteSendTransactionMock).toHaveBeenCalledWith({ to: DUMMY_TON_DEPOSIT_ADDRESS, value: 5_000_000_000n })
         expectNothingSent()
       })
 
       test('should throw MaximumFeeExceededError when a gasless fee in the source token exceeds the cap', async () => {
         // 30000 USDC base units of fee on 5 USDC: 60 bps.
-        stubEvmAccount({ fee: 30_000n })
-        stubQuote(nextDepositAddress())
+        const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
+        stubEvmReads()
+        getTokenBalanceMock.mockResolvedValue(DUMMY_TOKEN_BALANCE)
+        quoteTransferMock.mockResolvedValue({ fee: 30_000n })
+        stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountEvmErc4337({ paymasterToken: { address: BASE_USDC } }))
 
         const promise = protocol.swidge(EXACT_IN, { maxNetworkFeeBps: 59 })
 
         await expect(promise).rejects.toBeInstanceOf(MaximumFeeExceededError)
         await expect(promise).rejects.toMatchObject({ message: "The network fee (60.00 bps of the input) exceeds 'maxNetworkFeeBps' (59 bps). Nothing was sent." })
+        expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST))
+        expectEvmAccountReads()
+        expect(getTokenBalanceMock).toHaveBeenCalledWith(BASE_USDC)
+        expect(quoteTransferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
+        expect(getBalanceMock).not.toHaveBeenCalled()
         expectNothingSent()
       })
 
@@ -644,7 +742,8 @@ describe('NearIntentsSwidgeProtocol', () => {
 
     describe('balance check before the live quote', () => {
       test('should throw SwidgeError INSUFFICIENT_TOKEN_BALANCE without requesting a live quote', async () => {
-        stubEvmAccount({ tokenBalance: 0n })
+        stubEvmReads()
+        getTokenBalanceMock.mockResolvedValue(0n)
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountEvm())
 
@@ -656,6 +755,7 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: 'Insufficient USDC balance: 0 < 5000000 (input). Nothing was sent and no deposit address was requested.'
         })
         expectFetchCalls(tokensCall())
+        expectEvmAccountReads()
         expect(getTokenBalanceMock).toHaveBeenCalledTimes(1)
         expect(getTokenBalanceMock).toHaveBeenCalledWith(BASE_USDC)
         expect(quoteTransferMock).not.toHaveBeenCalled()
@@ -663,7 +763,8 @@ describe('NearIntentsSwidgeProtocol', () => {
       })
 
       test('should throw SwidgeError INSUFFICIENT_BALANCE for a native input without requesting a live quote', async () => {
-        stubEvmAccount({ balance: 10n ** 15n - 1n })
+        stubEvmReads()
+        getBalanceMock.mockResolvedValue(10n ** 15n - 1n)
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountEvm())
 
@@ -675,13 +776,16 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: 'Insufficient ETH balance: 999999999999999 < 1000000000000000 (input). Nothing was sent and no deposit address was requested.'
         })
         expectFetchCalls(tokensCall())
+        expectEvmAccountReads()
         expect(getBalanceMock).toHaveBeenCalledTimes(1)
+        expect(getBalanceMock).toHaveBeenCalledWith()
         expect(quoteSendTransactionMock).not.toHaveBeenCalled()
         expectNothingSent()
       })
 
       test('should throw SwidgeError INSUFFICIENT_TOKEN_BALANCE for an exact-out swidge with a zero balance', async () => {
-        stubEvmAccount({ tokenBalance: 0n })
+        stubEvmReads()
+        getTokenBalanceMock.mockResolvedValue(0n)
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountEvm())
 
@@ -693,13 +797,15 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: 'Insufficient USDC balance: 0; an exact-out swap needs a USDC balance. Nothing was sent and no deposit address was requested.'
         })
         expectFetchCalls(tokensCall())
+        expectEvmAccountReads()
         expect(getTokenBalanceMock).toHaveBeenCalledWith(BASE_USDC)
         expectNothingSent()
       })
     })
 
     test('should throw SwidgeError COULD_NOT_MET_THRESHOLD when the quoted minimum is below minAmountOut', async () => {
-      stubEvmAccount()
+      stubEvmReads()
+      getTokenBalanceMock.mockResolvedValue(DUMMY_TOKEN_BALANCE)
       stubQuote(nextDepositAddress())
       const protocol = createProtocol(new WalletAccountEvm())
 
@@ -711,6 +817,8 @@ describe('NearIntentsSwidgeProtocol', () => {
         message: "The quoted minimum output 4944241 is below the 'minAmountOut' option 5000000."
       })
       expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST))
+      expectEvmAccountReads()
+      expect(getTokenBalanceMock).toHaveBeenCalledWith(BASE_USDC)
       expect(quoteTransferMock).not.toHaveBeenCalled()
       expectNothingSent()
     })
@@ -729,8 +837,10 @@ describe('NearIntentsSwidgeProtocol', () => {
         const SECOND_MAX = 999_985_000_000_000_000n
         const FIRST_REQUEST = quoteRequestBody({ dry: false, originAsset: BASE_ETH_ASSET, amount: String(FIRST_MAX) })
         const SECOND_REQUEST = quoteRequestBody({ dry: false, originAsset: BASE_ETH_ASSET, amount: String(SECOND_MAX) })
-        stubEvmAccount()
+        stubEvmReads()
+        getBalanceMock.mockResolvedValue(DUMMY_BALANCE)
         quoteSendTransactionMock.mockImplementation(async ({ to }) => ({ fee: to === EVM_ADDRESS ? DUMMY_FEE : DUMMY_SPIKED_FEE }))
+        sendTransactionMock.mockResolvedValue(DUMMY_SEND_RESULT)
         stubQuotes(DUMMY_DEPOSIT_ADDRESS_1, DUMMY_DEPOSIT_ADDRESS_2)
         const protocol = createProtocol(new WalletAccountEvm())
 
@@ -744,7 +854,9 @@ describe('NearIntentsSwidgeProtocol', () => {
           quoteCall(SECOND_REQUEST),
           submitCall({ txHash: DUMMY_TX_HASH, depositAddress: DUMMY_DEPOSIT_ADDRESS_2 })
         )
+        expectEvmAccountReads()
         expect(getBalanceMock).toHaveBeenCalledTimes(6)
+        expect(getBalanceMock).toHaveBeenCalledWith()
         expect(quoteSendTransactionMock).toHaveBeenCalledTimes(4)
         expect(quoteSendTransactionMock).toHaveBeenNthCalledWith(1, { to: EVM_ADDRESS, value: DUMMY_BALANCE })
         expect(quoteSendTransactionMock).toHaveBeenNthCalledWith(2, { to: DUMMY_DEPOSIT_ADDRESS_1, value: FIRST_MAX })
@@ -765,7 +877,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       test('should recompute a token max. that dropped before the live quote, with a single live quote', async () => {
         const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
         const REQUEST = quoteRequestBody({ dry: false, amount: '6000000' })
-        stubEvmAccount()
+        stubEvmTokenAccount({ sendResult: DUMMY_SEND_RESULT })
         getTokenBalanceMock.mockResolvedValueOnce(7_000_000n).mockResolvedValue(6_000_000n)
         stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountEvm())
@@ -773,9 +885,8 @@ describe('NearIntentsSwidgeProtocol', () => {
         const result = await protocol.swidge(MAX_TOKEN)
 
         expectFetchCalls(tokensCall(), tokensCall(), tokensCall(), quoteCall(REQUEST), submitCall({ txHash: DUMMY_TX_HASH, depositAddress: DUMMY_DEPOSIT_ADDRESS }))
-        expect(getTokenBalanceMock).toHaveBeenCalledTimes(5)
-        expect(transferMock).toHaveBeenCalledTimes(1)
-        expect(transferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 6_000_000n })
+        expect(getTokenBalanceMock.mock.calls).toEqual(Array(5).fill([BASE_USDC]))
+        expectEvmTokenDeposit(DUMMY_DEPOSIT_ADDRESS, 6_000_000n)
         expect(result).toEqual(swidgeResult({
           depositAddress: DUMMY_DEPOSIT_ADDRESS,
           response: quoteResponse(REQUEST, { depositAddress: DUMMY_DEPOSIT_ADDRESS }),
@@ -787,8 +898,9 @@ describe('NearIntentsSwidgeProtocol', () => {
       })
 
       test('should not quote again when a token max. lacks native gas (a smaller amount would not help)', async () => {
-        stubEvmAccount({ tokenBalance: 5_000_000n, balance: 1n })
-        stubQuote(nextDepositAddress())
+        const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
+        stubEvmTokenAccount({ tokenBalance: 5_000_000n, balance: 1n })
+        stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountEvm())
 
         const promise = protocol.swidge(MAX_TOKEN)
@@ -799,11 +911,15 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: 'Insufficient ETH for gas: 1 < 2000000000000 (estimated gas of the USDC deposit). Nothing was sent.'
         })
         expectFetchCalls(tokensCall(), tokensCall(), quoteCall(LIVE_REQUEST))
+        expectEvmAccountReads()
+        expect(getTokenBalanceMock).toHaveBeenCalledWith(BASE_USDC)
+        expect(getBalanceMock).toHaveBeenCalledWith()
+        expect(quoteTransferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
         expectNothingSent()
       })
 
       test('should not quote again when the recomputed max. is zero', async () => {
-        stubEvmAccount()
+        stubEvmNativeAccount()
         getBalanceMock.mockResolvedValueOnce(DUMMY_BALANCE).mockResolvedValue(0n)
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountEvm())
@@ -816,7 +932,10 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: 'Insufficient ETH balance: 0 < 999997000000000000 (input). Nothing was sent and no deposit address was requested.'
         })
         expectFetchCalls(tokensCall(), tokensCall())
+        expectEvmAccountReads()
         expect(getBalanceMock).toHaveBeenCalledTimes(3)
+        expect(getBalanceMock).toHaveBeenCalledWith()
+        expect(quoteSendTransactionMock).toHaveBeenCalledWith({ to: EVM_ADDRESS, value: DUMMY_BALANCE })
         expectNothingSent()
       })
 
@@ -824,7 +943,9 @@ describe('NearIntentsSwidgeProtocol', () => {
         const DUMMY_DEPOSIT_ADDRESS_1 = nextDepositAddress()
         const DUMMY_DEPOSIT_ADDRESS_2 = nextDepositAddress()
         const FEES = { [EVM_ADDRESS]: DUMMY_FEE, [DUMMY_DEPOSIT_ADDRESS_1]: 10_000_000_000_000n, [DUMMY_DEPOSIT_ADDRESS_2]: 100_000_000_000_000n }
-        stubEvmAccount()
+        const SECOND_MAX = 999_985_000_000_000_000n
+        stubEvmReads()
+        getBalanceMock.mockResolvedValue(DUMMY_BALANCE)
         quoteSendTransactionMock.mockImplementation(async ({ to }) => ({ fee: FEES[to] }))
         stubQuotes(DUMMY_DEPOSIT_ADDRESS_1, DUMMY_DEPOSIT_ADDRESS_2)
         const protocol = createProtocol(new WalletAccountEvm())
@@ -836,16 +957,25 @@ describe('NearIntentsSwidgeProtocol', () => {
           reason: 'INSUFFICIENT_BALANCE',
           message: 'Insufficient ETH balance: 1000000000000000000 < 999985000000000000 (input) + 100000000000000 (estimated gas). Nothing was sent.'
         })
-        expect(postedBodies(fetchMock, '/v0/quote')).toEqual([
-          quoteRequestBody({ dry: false, originAsset: BASE_ETH_ASSET, amount: String(FIRST_MAX) }),
-          quoteRequestBody({ dry: false, originAsset: BASE_ETH_ASSET, amount: '999985000000000000' })
-        ])
-        expect(postedBodies(fetchMock, '/v0/deposit/submit')).toEqual([])
+        expectFetchCalls(
+          tokensCall(),
+          tokensCall(),
+          quoteCall(quoteRequestBody({ dry: false, originAsset: BASE_ETH_ASSET, amount: String(FIRST_MAX) })),
+          tokensCall(),
+          quoteCall(quoteRequestBody({ dry: false, originAsset: BASE_ETH_ASSET, amount: String(SECOND_MAX) }))
+        )
+        expectEvmAccountReads()
+        expect(getBalanceMock).toHaveBeenCalledWith()
+        expect(quoteSendTransactionMock).toHaveBeenCalledTimes(4)
+        expect(quoteSendTransactionMock).toHaveBeenNthCalledWith(1, { to: EVM_ADDRESS, value: DUMMY_BALANCE })
+        expect(quoteSendTransactionMock).toHaveBeenNthCalledWith(2, { to: DUMMY_DEPOSIT_ADDRESS_1, value: FIRST_MAX })
+        expect(quoteSendTransactionMock).toHaveBeenNthCalledWith(3, { to: EVM_ADDRESS, value: DUMMY_BALANCE })
+        expect(quoteSendTransactionMock).toHaveBeenNthCalledWith(4, { to: DUMMY_DEPOSIT_ADDRESS_2, value: SECOND_MAX })
         expectNothingSent()
       })
 
       test('should throw SwidgeError INSUFFICIENT_BALANCE when nothing is spendable after reserving gas', async () => {
-        stubEvmAccount({ balance: DUMMY_FEE })
+        stubEvmNativeAccount({ balance: DUMMY_FEE })
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountEvm())
 
@@ -857,6 +987,8 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: "The account has no spendable balance of 'native' after reserving gas. Nothing was sent."
         })
         expectFetchCalls(tokensCall())
+        expectEvmAccountReads()
+        expect(getBalanceMock).toHaveBeenCalledWith()
         expect(quoteSendTransactionMock).toHaveBeenCalledWith({ to: EVM_ADDRESS, value: DUMMY_FEE })
         expectNothingSent()
       })
@@ -868,7 +1000,8 @@ describe('NearIntentsSwidgeProtocol', () => {
         ['an empty', { quote: { depositAddress: '' } }],
         ['a blank', { quote: { depositAddress: '   ' } }]
       ])('should throw QuoteVerificationError INVALID_RESPONSE for %s deposit address', async (_, options) => {
-        stubEvmAccount()
+        stubEvmReads()
+        getTokenBalanceMock.mockResolvedValue(DUMMY_TOKEN_BALANCE)
         routeFetch(fetchMock, { quote: (request) => quoteResponse(request, options) })
         const protocol = createProtocol(new WalletAccountEvm())
 
@@ -881,12 +1014,16 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: `Unusable 1Click quote: the live quote has no deposit address. (correlationId: ${DUMMY_CORRELATION_ID}) Nothing was sent.`
         })
         expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST))
+        expectEvmAccountReads()
+        expect(getTokenBalanceMock).toHaveBeenCalledWith(BASE_USDC)
         expect(quoteTransferMock).not.toHaveBeenCalled()
         expectNothingSent()
       })
 
       test('should throw QuoteVerificationError INVALID_DEPOSIT_ADDRESS for a deposit address of another chain', async () => {
-        stubEvmAccount()
+        const DUMMY_TON_DEPOSIT_ADDRESS = nextTonDepositAddress()
+        stubEvmReads()
+        getTokenBalanceMock.mockResolvedValue(DUMMY_TOKEN_BALANCE)
         stubQuote(DUMMY_TON_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountEvm())
 
@@ -899,6 +1036,9 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: `Unusable 1Click quote: the deposit address '${DUMMY_TON_DEPOSIT_ADDRESS}' is not a valid 'base' address. (correlationId: ${DUMMY_CORRELATION_ID}) Nothing was sent.`
         })
         expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST))
+        expectEvmAccountReads()
+        expect(getTokenBalanceMock).toHaveBeenCalledWith(BASE_USDC)
+        expect(quoteTransferMock).not.toHaveBeenCalled()
         expectNothingSent()
       })
 
@@ -906,7 +1046,8 @@ describe('NearIntentsSwidgeProtocol', () => {
         ['a missing', undefined],
         ['an invalid', 'dummy-deadline']
       ])('should throw QuoteVerificationError INVALID_RESPONSE for %s deadline', async (_, deadline) => {
-        stubEvmAccount()
+        stubEvmReads()
+        getTokenBalanceMock.mockResolvedValue(DUMMY_TOKEN_BALANCE)
         stubQuote(nextDepositAddress(), { quote: { deadline } })
         const protocol = createProtocol(new WalletAccountEvm())
 
@@ -919,11 +1060,15 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: `Unusable 1Click quote: the live quote has no valid deadline. (correlationId: ${DUMMY_CORRELATION_ID}) Nothing was sent.`
         })
         expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST))
+        expectEvmAccountReads()
+        expect(getTokenBalanceMock).toHaveBeenCalledWith(BASE_USDC)
+        expect(quoteTransferMock).not.toHaveBeenCalled()
         expectNothingSent()
       })
 
       test('should throw QuoteExpiredError QUOTE_EXPIRED for a quote at its deadline', async () => {
-        stubEvmAccount()
+        stubEvmReads()
+        getTokenBalanceMock.mockResolvedValue(DUMMY_TOKEN_BALANCE)
         stubQuote(nextDepositAddress(), { quote: { deadline: '2026-12-16T12:00:00.000Z' } })
         const protocol = createProtocol(new WalletAccountEvm())
 
@@ -936,12 +1081,15 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: `The 1Click quote expired at 2026-12-16T12:00:00.000Z. (correlationId: ${DUMMY_CORRELATION_ID}) Nothing was sent; request a new quote.`
         })
         expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST))
+        expectEvmAccountReads()
+        expect(getTokenBalanceMock).toHaveBeenCalledWith(BASE_USDC)
         expect(quoteTransferMock).not.toHaveBeenCalled()
         expectNothingSent()
       })
 
       test('should throw QuoteExpiredError QUOTE_STALE for a quote signed more than maxQuoteAgeMs ago', async () => {
-        stubEvmAccount()
+        stubEvmReads()
+        getTokenBalanceMock.mockResolvedValue(DUMMY_TOKEN_BALANCE)
         stubQuote(nextDepositAddress(), { timestamp: '2026-12-16T11:57:59.999Z' })
         const protocol = createProtocol(new WalletAccountEvm())
 
@@ -954,20 +1102,23 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: `The 1Click quote is 120 s old, more than 'maxQuoteAgeMs' (120000 ms). (correlationId: ${DUMMY_CORRELATION_ID}) Nothing was sent; request a new quote.`
         })
         expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST))
+        expectEvmAccountReads()
+        expect(getTokenBalanceMock).toHaveBeenCalledWith(BASE_USDC)
+        expect(quoteTransferMock).not.toHaveBeenCalled()
         expectNothingSent()
       })
 
       test('should send a quote within the configured maxQuoteAgeMs', async () => {
         const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
         const DUMMY_TIMESTAMP = '2026-12-16T11:57:59.000Z'
-        stubEvmAccount()
+        stubEvmTokenAccount({ sendResult: DUMMY_SEND_RESULT })
         stubQuote(DUMMY_DEPOSIT_ADDRESS, { timestamp: DUMMY_TIMESTAMP })
         const protocol = createProtocol(new WalletAccountEvm(), { maxQuoteAgeMs: 300_000 })
 
         const result = await protocol.swidge(EXACT_IN)
 
-        expect(transferMock).toHaveBeenCalledTimes(1)
-        expect(transferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
+        expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST), submitCall({ txHash: DUMMY_TX_HASH, depositAddress: DUMMY_DEPOSIT_ADDRESS }))
+        expectEvmTokenDeposit(DUMMY_DEPOSIT_ADDRESS)
         expect(result).toEqual(swidgeResult({
           depositAddress: DUMMY_DEPOSIT_ADDRESS,
           response: quoteResponse(LIVE_REQUEST, { depositAddress: DUMMY_DEPOSIT_ADDRESS, timestamp: DUMMY_TIMESTAMP })
@@ -978,33 +1129,45 @@ describe('NearIntentsSwidgeProtocol', () => {
         ['stale', NOW + 120_001, 'QUOTE_STALE', `The 1Click quote is 120 s old, more than 'maxQuoteAgeMs' (120000 ms). (correlationId: ${DUMMY_CORRELATION_ID}) Nothing was sent; request a new quote.`],
         ['expired', Date.parse(DUMMY_QUOTE_DEADLINE), 'QUOTE_EXPIRED', `The 1Click quote expired at ${DUMMY_QUOTE_DEADLINE}. (correlationId: ${DUMMY_CORRELATION_ID}) Nothing was sent; request a new quote.`]
       ])('should throw QuoteExpiredError for a quote that went %s during the balance checks', async (_, time, reason, message) => {
-        stubEvmAccount()
+        const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
+        stubEvmTokenAccount()
         getBalanceMock.mockImplementation(async () => {
           jest.setSystemTime(time)
           return DUMMY_BALANCE
         })
-        stubQuote(nextDepositAddress())
+        stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountEvm())
 
         const promise = protocol.swidge(EXACT_IN)
 
         await expect(promise).rejects.toBeInstanceOf(QuoteExpiredError)
         await expect(promise).rejects.toMatchObject({ reason, message, correlationId: DUMMY_CORRELATION_ID })
-        expect(getBalanceMock).toHaveBeenCalledTimes(1)
         expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST))
+        expectEvmAccountReads()
+        expect(getTokenBalanceMock).toHaveBeenCalledWith(BASE_USDC)
+        expect(quoteTransferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
+        expect(getBalanceMock).toHaveBeenCalledTimes(1)
+        expect(getBalanceMock).toHaveBeenCalledWith()
         expectNothingSent()
       })
 
       test('should send without a network fee entry when the wallet returns no fee estimate', async () => {
         const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
-        stubEvmAccount()
+        stubEvmReads()
+        getTokenBalanceMock.mockResolvedValue(DUMMY_TOKEN_BALANCE)
         quoteTransferMock.mockResolvedValue({})
+        transferMock.mockResolvedValue(DUMMY_SEND_RESULT)
         stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountEvm())
 
         const result = await protocol.swidge(EXACT_IN)
 
+        expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST), submitCall({ txHash: DUMMY_TX_HASH, depositAddress: DUMMY_DEPOSIT_ADDRESS }))
+        expectEvmAccountReads()
+        expect(getTokenBalanceMock).toHaveBeenCalledWith(BASE_USDC)
+        expect(quoteTransferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
         expect(getBalanceMock).not.toHaveBeenCalled()
+        expect(transferMock).toHaveBeenCalledTimes(1)
         expect(transferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
         expect(result).toEqual(swidgeResult({
           depositAddress: DUMMY_DEPOSIT_ADDRESS,
@@ -1017,13 +1180,16 @@ describe('NearIntentsSwidgeProtocol', () => {
     describe('deposit memos', () => {
       test('should attach the memo of a native TON deposit as the text comment and report it', async () => {
         const DUMMY_MEMO = '1234567'
-        stubTonAccount()
+        const DUMMY_TON_DEPOSIT_ADDRESS = nextTonDepositAddress()
+        stubTonNativeAccount({ sendResult: DUMMY_TON_SEND_RESULT })
         stubQuote(DUMMY_TON_DEPOSIT_ADDRESS, { quote: { depositMemo: DUMMY_MEMO } })
         const protocol = createProtocol(new WalletAccountTon())
 
         const result = await protocol.swidge(TON_NATIVE)
 
         expectFetchCalls(tokensCall(), quoteCall(TON_NATIVE_REQUEST), submitCall({ txHash: DUMMY_TX_HASH, depositAddress: DUMMY_TON_DEPOSIT_ADDRESS, memo: DUMMY_MEMO }))
+        expectTonAccountReads()
+        expect(getBalanceMock).toHaveBeenCalledWith()
         expect(quoteSendTransactionMock).toHaveBeenCalledWith({ to: DUMMY_TON_DEPOSIT_ADDRESS, value: 5_000_000_000n, body: DUMMY_MEMO })
         expect(sendTransactionMock).toHaveBeenCalledTimes(1)
         expect(sendTransactionMock).toHaveBeenCalledWith({ to: DUMMY_TON_DEPOSIT_ADDRESS, value: 5_000_000_000n, body: DUMMY_MEMO })
@@ -1042,8 +1208,9 @@ describe('NearIntentsSwidgeProtocol', () => {
       test('should set the memo id on the error of a failed TON memo deposit', async () => {
         const DUMMY_MEMO = '1234567'
         const DUMMY_ERROR = new Error('dummy-timeout')
+        const DUMMY_TON_DEPOSIT_ADDRESS = nextTonDepositAddress()
         const ID = `${DUMMY_TON_DEPOSIT_ADDRESS}#${DUMMY_MEMO}`
-        stubTonAccount()
+        stubTonNativeAccount()
         sendTransactionMock.mockRejectedValue(DUMMY_ERROR)
         stubQuote(DUMMY_TON_DEPOSIT_ADDRESS, { quote: { depositMemo: DUMMY_MEMO } })
         const protocol = createProtocol(new WalletAccountTon())
@@ -1058,16 +1225,20 @@ describe('NearIntentsSwidgeProtocol', () => {
           id: ID,
           depositAddress: DUMMY_TON_DEPOSIT_ADDRESS
         })
-        expect(sendTransactionMock).toHaveBeenCalledWith({ to: DUMMY_TON_DEPOSIT_ADDRESS, value: 5_000_000_000n, body: DUMMY_MEMO })
         expectFetchCalls(tokensCall(), quoteCall(TON_NATIVE_REQUEST))
+        expectTonAccountReads()
+        expect(getBalanceMock).toHaveBeenCalledWith()
+        expect(quoteSendTransactionMock).toHaveBeenCalledWith({ to: DUMMY_TON_DEPOSIT_ADDRESS, value: 5_000_000_000n, body: DUMMY_MEMO })
+        expect(sendTransactionMock).toHaveBeenCalledWith({ to: DUMMY_TON_DEPOSIT_ADDRESS, value: 5_000_000_000n, body: DUMMY_MEMO })
       })
 
       test.each([
-        ['an EVM token transfer', () => new WalletAccountEvm(), stubEvmAccount, EXACT_IN, LIVE_REQUEST, () => nextDepositAddress(), "1Click requires a memo for this deposit on 'base', which this account cannot attach to a token transfer. Nothing was sent."],
-        ['an EVM native send', () => new WalletAccountEvm(), stubEvmAccount, NATIVE, NATIVE_REQUEST, () => nextDepositAddress(), "1Click requires a memo for this deposit on 'base', which this account cannot attach to a native send. Nothing was sent."],
-        ['a TON jetton transfer', () => new WalletAccountTon(), stubTonAccount, TON_JETTON, TON_JETTON_REQUEST, () => DUMMY_TON_DEPOSIT_ADDRESS, "1Click requires a memo for this deposit on 'ton', which this account cannot attach to a token transfer. Nothing was sent."]
-      ])('should throw ValueError for a memo on %s', async (_, createAccount, stubAccount, options, request, depositAddress, message) => {
-        stubAccount()
+        ['an EVM token transfer', () => new WalletAccountEvm(), stubEvmReads, expectEvmAccountReads, getTokenBalanceMock, [BASE_USDC], EXACT_IN, LIVE_REQUEST, nextDepositAddress, "1Click requires a memo for this deposit on 'base', which this account cannot attach to a token transfer. Nothing was sent."],
+        ['an EVM native send', () => new WalletAccountEvm(), stubEvmReads, expectEvmAccountReads, getBalanceMock, [], NATIVE, NATIVE_REQUEST, nextDepositAddress, "1Click requires a memo for this deposit on 'base', which this account cannot attach to a native send. Nothing was sent."],
+        ['a TON jetton transfer', () => new WalletAccountTon(), stubTonReads, expectTonAccountReads, getTokenBalanceMock, [TON_USDT], TON_JETTON, TON_JETTON_REQUEST, nextTonDepositAddress, "1Click requires a memo for this deposit on 'ton', which this account cannot attach to a token transfer. Nothing was sent."]
+      ])('should throw ValueError for a memo on %s', async (_, createAccount, stubReads, expectReads, balanceMock, balanceArgs, options, request, depositAddress, message) => {
+        stubReads()
+        balanceMock.mockResolvedValue(10n ** 18n)
         stubQuote(depositAddress(), { quote: { depositMemo: '777' } })
         const protocol = createProtocol(createAccount())
 
@@ -1076,6 +1247,8 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expect(promise).rejects.toBeInstanceOf(ValueError)
         await expect(promise).rejects.toMatchObject({ message })
         expectFetchCalls(tokensCall(), quoteCall(request))
+        expectReads()
+        expect(balanceMock).toHaveBeenCalledWith(...balanceArgs)
         expect(quoteTransferMock).not.toHaveBeenCalled()
         expect(quoteSendTransactionMock).not.toHaveBeenCalled()
         expectNothingSent()
@@ -1089,8 +1262,9 @@ describe('NearIntentsSwidgeProtocol', () => {
         ['a memo with the aP9l BoC prefix', 'aP9lckEBAQEAAgAAAEysuc0=', 'aP9lckEBAQEAAgAAAEysuc0='],
         ['a memo with the rMOn BoC prefix', 'rMOnckEBAQEAAgAAAEysuc0=', 'rMOnckEBAQEAAgAAAEysuc0=']
       ])('should throw ValueError for %s on a native TON deposit', async (_, memo, shown) => {
-        stubTonAccount()
-        stubQuote(DUMMY_TON_DEPOSIT_ADDRESS, { quote: { depositMemo: memo } })
+        stubTonReads()
+        getBalanceMock.mockResolvedValue(10n ** 10n)
+        stubQuote(nextTonDepositAddress(), { quote: { depositMemo: memo } })
         const protocol = createProtocol(new WalletAccountTon())
 
         const promise = protocol.swidge(TON_NATIVE)
@@ -1098,6 +1272,8 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expect(promise).rejects.toBeInstanceOf(ValueError)
         await expect(promise).rejects.toMatchObject({ message: `The 1Click deposit memo '${shown}' cannot be sent safely as a TON text comment. Nothing was sent.` })
         expectFetchCalls(tokensCall(), quoteCall(TON_NATIVE_REQUEST))
+        expectTonAccountReads()
+        expect(getBalanceMock).toHaveBeenCalledWith()
         expect(quoteSendTransactionMock).not.toHaveBeenCalled()
         expectNothingSent()
       })
@@ -1106,7 +1282,7 @@ describe('NearIntentsSwidgeProtocol', () => {
     describe('one quote, one send', () => {
       test('should throw QuoteAlreadyUsedError when a quote comes back with a used deposit address', async () => {
         const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
-        stubEvmAccount()
+        stubEvmTokenAccount({ sendResult: DUMMY_SEND_RESULT })
         stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountEvm())
         await protocol.swidge(EXACT_IN)
@@ -1119,15 +1295,14 @@ describe('NearIntentsSwidgeProtocol', () => {
           correlationId: DUMMY_CORRELATION_ID,
           message: `A deposit was already sent to the 1Click deposit address '${DUMMY_DEPOSIT_ADDRESS}': one quote, one send. Nothing was sent; request a new quote.`
         })
+        expectEvmTokenDeposit(DUMMY_DEPOSIT_ADDRESS)
         expect(quoteTransferMock).toHaveBeenCalledTimes(1)
-        expect(transferMock).toHaveBeenCalledTimes(1)
-        expect(transferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
         expect(postedBodies(fetchMock, '/v0/deposit/submit')).toEqual([{ txHash: DUMMY_TX_HASH, depositAddress: DUMMY_DEPOSIT_ADDRESS }])
       })
 
       test('should throw QuoteAlreadyUsedError when another protocol instance used the deposit address', async () => {
         const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
-        stubEvmAccount()
+        stubEvmTokenAccount({ sendResult: DUMMY_SEND_RESULT })
         stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const account = new WalletAccountEvm()
         await createProtocol(account).swidge(EXACT_IN)
@@ -1141,13 +1316,13 @@ describe('NearIntentsSwidgeProtocol', () => {
           correlationId: DUMMY_CORRELATION_ID,
           message: `A deposit was already sent to the 1Click deposit address '${DUMMY_DEPOSIT_ADDRESS}': one quote, one send. Nothing was sent; request a new quote.`
         })
-        expect(transferMock).toHaveBeenCalledTimes(1)
-        expect(transferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
+        expectEvmTokenDeposit(DUMMY_DEPOSIT_ADDRESS)
+        expect(postedBodies(fetchMock, '/v0/deposit/submit')).toEqual([{ txHash: DUMMY_TX_HASH, depositAddress: DUMMY_DEPOSIT_ADDRESS }])
       })
 
       test('should send once when two instances swidge concurrently on the same deposit address', async () => {
         const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
-        stubEvmAccount()
+        stubEvmTokenAccount({ sendResult: DUMMY_SEND_RESULT })
         stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const account = new WalletAccountEvm()
         const first = createProtocol(account)
@@ -1162,17 +1337,17 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(results[1].reason).toBeInstanceOf(QuoteAlreadyUsedError)
         expect(postedBodies(fetchMock, '/v0/quote')).toEqual([LIVE_REQUEST, LIVE_REQUEST])
         expect(postedBodies(fetchMock, '/v0/deposit/submit')).toEqual([{ txHash: DUMMY_TX_HASH, depositAddress: DUMMY_DEPOSIT_ADDRESS }])
-        expect(transferMock).toHaveBeenCalledTimes(1)
-        expect(transferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
+        expectEvmTokenDeposit(DUMMY_DEPOSIT_ADDRESS)
       })
 
       test('should keep the deposit address used after a failed send', async () => {
         const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
-        stubEvmAccount()
-        transferMock.mockRejectedValueOnce(new Error('dummy-timeout'))
+        const DUMMY_ERROR = new Error('dummy-timeout')
+        stubEvmTokenAccount()
+        transferMock.mockRejectedValue(DUMMY_ERROR)
         stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountEvm())
-        await expect(protocol.swidge(EXACT_IN)).rejects.toBeInstanceOf(ProviderError)
+        const firstError = await protocol.swidge(EXACT_IN).catch((error) => error)
 
         const promise = protocol.swidge(EXACT_IN)
 
@@ -1181,7 +1356,13 @@ describe('NearIntentsSwidgeProtocol', () => {
           reason: 'QUOTE_ALREADY_USED',
           message: `A deposit was already sent to the 1Click deposit address '${DUMMY_DEPOSIT_ADDRESS}': one quote, one send. Nothing was sent; request a new quote.`
         })
-        expect(transferMock).toHaveBeenCalledTimes(1)
+        expect(firstError).toBeInstanceOf(ProviderError)
+        expect(firstError).toMatchObject({
+          reason: 'DEPOSIT_SEND_FAILED',
+          message: `The wallet failed to send the deposit to '${DUMMY_DEPOSIT_ADDRESS}' (dummy-timeout).${SEND_SUFFIX(DUMMY_DEPOSIT_ADDRESS)}`,
+          cause: DUMMY_ERROR
+        })
+        expectEvmTokenDeposit(DUMMY_DEPOSIT_ADDRESS)
         expect(postedBodies(fetchMock, '/v0/deposit/submit')).toEqual([])
       })
     })
@@ -1189,7 +1370,7 @@ describe('NearIntentsSwidgeProtocol', () => {
     describe('deposit report', () => {
       test('should return the result with the error of a failed deposit report', async () => {
         const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
-        stubEvmAccount()
+        stubEvmTokenAccount({ sendResult: DUMMY_SEND_RESULT })
         routeFetch(fetchMock, {
           quote: (request) => quoteResponse(request, { depositAddress: DUMMY_DEPOSIT_ADDRESS }),
           submit: () => jsonResponse({ message: 'dummy-submit-failed', correlationId: 'dummy-correlation-id' }, 500)
@@ -1199,7 +1380,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         const result = await protocol.swidge(EXACT_IN)
 
         expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST), submitCall({ txHash: DUMMY_TX_HASH, depositAddress: DUMMY_DEPOSIT_ADDRESS }))
-        expect(transferMock).toHaveBeenCalledTimes(1)
+        expectEvmTokenDeposit(DUMMY_DEPOSIT_ADDRESS)
         expect(result).toEqual(swidgeResult({
           depositAddress: DUMMY_DEPOSIT_ADDRESS,
           response: quoteResponse(LIVE_REQUEST, { depositAddress: DUMMY_DEPOSIT_ADDRESS }),
@@ -1207,12 +1388,17 @@ describe('NearIntentsSwidgeProtocol', () => {
           depositSubmitError: new OneClickApiError('1Click API POST /v0/deposit/submit failed with HTTP 500: dummy-submit-failed (correlationId: dummy-correlation-id).', { reason: 'INTERNAL_SERVER_ERROR' })
         }))
         expect(result.depositSubmitError).toBeInstanceOf(OneClickApiError)
-        expect(result.depositSubmitError).toMatchObject({ reason: 'INTERNAL_SERVER_ERROR', status: 500, correlationId: 'dummy-correlation-id' })
+        expect(result.depositSubmitError).toMatchObject({
+          reason: 'INTERNAL_SERVER_ERROR',
+          message: '1Click API POST /v0/deposit/submit failed with HTTP 500: dummy-submit-failed (correlationId: dummy-correlation-id).',
+          status: 500,
+          correlationId: 'dummy-correlation-id'
+        })
       })
 
       test('should return the result with the error of an unreachable deposit report', async () => {
         const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
-        stubEvmAccount()
+        stubEvmTokenAccount({ sendResult: DUMMY_SEND_RESULT })
         routeFetch(fetchMock, {
           quote: (request) => quoteResponse(request, { depositAddress: DUMMY_DEPOSIT_ADDRESS }),
           submit: () => { throw new TypeError('dummy-socket-hang-up') }
@@ -1222,6 +1408,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         const result = await protocol.swidge(EXACT_IN)
 
         expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST), submitCall({ txHash: DUMMY_TX_HASH, depositAddress: DUMMY_DEPOSIT_ADDRESS }))
+        expectEvmTokenDeposit(DUMMY_DEPOSIT_ADDRESS)
         expect(result).toEqual(swidgeResult({
           depositAddress: DUMMY_DEPOSIT_ADDRESS,
           response: quoteResponse(LIVE_REQUEST, { depositAddress: DUMMY_DEPOSIT_ADDRESS }),
@@ -1229,19 +1416,24 @@ describe('NearIntentsSwidgeProtocol', () => {
           depositSubmitError: new OneClickApiError('1Click API POST /v0/deposit/submit could not be reached.', { reason: 'NETWORK_ERROR' })
         }))
         expect(result.depositSubmitError).toBeInstanceOf(OneClickApiError)
-        expect(result.depositSubmitError).toMatchObject({ reason: 'NETWORK_ERROR' })
+        expect(result.depositSubmitError).toMatchObject({
+          reason: 'NETWORK_ERROR',
+          message: '1Click API POST /v0/deposit/submit could not be reached.',
+          status: undefined,
+          correlationId: undefined
+        })
       })
 
       test('should not report a deposit the wallet returned no hash for', async () => {
         const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
-        stubEvmAccount({ sendResult: { fee: DUMMY_SEND_FEE } })
+        stubEvmTokenAccount({ sendResult: { fee: DUMMY_SEND_FEE } })
         stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountEvm())
 
         const result = await protocol.swidge(EXACT_IN)
 
         expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST))
-        expect(transferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
+        expectEvmTokenDeposit(DUMMY_DEPOSIT_ADDRESS)
         expect(result).toEqual(swidgeResult({
           depositAddress: DUMMY_DEPOSIT_ADDRESS,
           response: quoteResponse(LIVE_REQUEST, { depositAddress: DUMMY_DEPOSIT_ADDRESS }),
@@ -1256,13 +1448,14 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       test('should keep the estimated network fee when the wallet returns no fee', async () => {
         const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
-        stubEvmAccount({ sendResult: { hash: DUMMY_TX_HASH } })
+        stubEvmTokenAccount({ sendResult: { hash: DUMMY_TX_HASH } })
         stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountEvm())
 
         const result = await protocol.swidge(EXACT_IN)
 
-        expect(transferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
+        expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST), submitCall({ txHash: DUMMY_TX_HASH, depositAddress: DUMMY_DEPOSIT_ADDRESS }))
+        expectEvmTokenDeposit(DUMMY_DEPOSIT_ADDRESS)
         expect(result).toEqual(swidgeResult({
           depositAddress: DUMMY_DEPOSIT_ADDRESS,
           response: quoteResponse(LIVE_REQUEST, { depositAddress: DUMMY_DEPOSIT_ADDRESS }),
@@ -1273,14 +1466,21 @@ describe('NearIntentsSwidgeProtocol', () => {
       test('should not report the UserOperation hash of an ERC-4337 account that pays the fee in the source token', async () => {
         const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
         const DUMMY_USER_OPERATION_HASH = '0x' + 'ab'.repeat(32)
-        stubEvmAccount({ tokenBalance: 5_030_000n, fee: 30_000n, sendResult: { hash: DUMMY_USER_OPERATION_HASH, fee: 30_000n } })
+        stubEvmReads()
+        getTokenBalanceMock.mockResolvedValue(5_030_000n)
+        quoteTransferMock.mockResolvedValue({ fee: 30_000n })
+        transferMock.mockResolvedValue({ hash: DUMMY_USER_OPERATION_HASH, fee: 30_000n })
         stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountEvmErc4337({ paymasterToken: { address: BASE_USDC } }))
 
         const result = await protocol.swidge(EXACT_IN)
 
         expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST))
+        expectEvmAccountReads()
         expect(getTokenBalanceMock).toHaveBeenCalledTimes(2)
+        expect(getTokenBalanceMock).toHaveBeenNthCalledWith(1, BASE_USDC)
+        expect(getTokenBalanceMock).toHaveBeenNthCalledWith(2, BASE_USDC)
+        expect(quoteTransferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
         expect(getBalanceMock).not.toHaveBeenCalled()
         expect(getPaymasterTokenBalanceMock).not.toHaveBeenCalled()
         expect(getUserOperationReceiptMock).not.toHaveBeenCalled()
@@ -1313,8 +1513,10 @@ describe('NearIntentsSwidgeProtocol', () => {
         const result = await protocol.swidge({ fromToken: TRON_USDT, toToken: ARB_USDC, toChain: 'arb', fromTokenAmount: 5_000_000n, recipient: EVM_ADDRESS })
 
         expectFetchCalls(tokensCall(), quoteCall(REQUEST))
+        expect(getAddressMock).toHaveBeenCalledWith()
         expect(getTokenBalanceMock).toHaveBeenCalledTimes(2)
-        expect(getTokenBalanceMock).toHaveBeenCalledWith(TRON_USDT)
+        expect(getTokenBalanceMock).toHaveBeenNthCalledWith(1, TRON_USDT)
+        expect(getTokenBalanceMock).toHaveBeenNthCalledWith(2, TRON_USDT)
         expect(getBalanceMock).not.toHaveBeenCalled()
         expect(quoteTransferMock).toHaveBeenCalledWith({ token: TRON_USDT, recipient: DUMMY_TRON_DEPOSIT_ADDRESS, amount: 5_000_000n })
         expect(transferMock).toHaveBeenCalledWith({ token: TRON_USDT, recipient: DUMMY_TRON_DEPOSIT_ADDRESS, amount: 5_000_000n })
@@ -1337,7 +1539,7 @@ describe('NearIntentsSwidgeProtocol', () => {
     describe('balance check after the live quote', () => {
       test('should throw SwidgeError INSUFFICIENT_BALANCE when the native balance does not cover input and gas', async () => {
         const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
-        stubEvmAccount({ balance: 1_001_999_999_999_999n })
+        stubEvmNativeAccount({ balance: 1_001_999_999_999_999n })
         stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountEvm())
 
@@ -1349,14 +1551,17 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: 'Insufficient ETH balance: 1001999999999999 < 1000000000000000 (input) + 2000000000000 (estimated gas). Nothing was sent.'
         })
         expectFetchCalls(tokensCall(), quoteCall(NATIVE_REQUEST))
+        expectEvmAccountReads()
         expect(getBalanceMock).toHaveBeenCalledTimes(2)
+        expect(getBalanceMock).toHaveBeenCalledWith()
         expect(quoteSendTransactionMock).toHaveBeenCalledWith({ to: DUMMY_DEPOSIT_ADDRESS, value: 10n ** 15n })
         expectNothingSent()
       })
 
       test('should throw SwidgeError INSUFFICIENT_BALANCE when the native balance does not cover the gas of a token deposit', async () => {
-        stubEvmAccount({ tokenBalance: 5_000_000n, balance: 1_999_999_999_999n })
-        stubQuote(nextDepositAddress())
+        const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
+        stubEvmTokenAccount({ tokenBalance: 5_000_000n, balance: 1_999_999_999_999n })
+        stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountEvm())
 
         const promise = protocol.swidge(EXACT_IN)
@@ -1367,14 +1572,20 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: 'Insufficient ETH for gas: 1999999999999 < 2000000000000 (estimated gas of the USDC deposit). Nothing was sent.'
         })
         expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST))
+        expectEvmAccountReads()
+        expect(getTokenBalanceMock).toHaveBeenCalledWith(BASE_USDC)
+        expect(quoteTransferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
         expect(getBalanceMock).toHaveBeenCalledTimes(1)
+        expect(getBalanceMock).toHaveBeenCalledWith()
         expectNothingSent()
       })
 
       test('should throw SwidgeError INSUFFICIENT_TOKEN_BALANCE when the token balance dropped after the live quote', async () => {
-        stubEvmAccount()
+        const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
+        stubEvmReads()
         getTokenBalanceMock.mockResolvedValueOnce(5_000_000n).mockResolvedValue(4_999_999n)
-        stubQuote(nextDepositAddress())
+        quoteTransferMock.mockResolvedValue({ fee: DUMMY_FEE })
+        stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountEvm())
 
         const promise = protocol.swidge(EXACT_IN)
@@ -1384,14 +1595,22 @@ describe('NearIntentsSwidgeProtocol', () => {
           reason: 'INSUFFICIENT_TOKEN_BALANCE',
           message: 'Insufficient USDC balance: 4999999 < 5000000. Nothing was sent.'
         })
+        expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST))
+        expectEvmAccountReads()
         expect(getTokenBalanceMock).toHaveBeenCalledTimes(2)
+        expect(getTokenBalanceMock).toHaveBeenNthCalledWith(1, BASE_USDC)
+        expect(getTokenBalanceMock).toHaveBeenNthCalledWith(2, BASE_USDC)
+        expect(quoteTransferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
         expect(getBalanceMock).not.toHaveBeenCalled()
         expectNothingSent()
       })
 
       test('should throw SwidgeError INSUFFICIENT_TOKEN_BALANCE when the source token does not cover input and gasless fee', async () => {
-        stubEvmAccount({ tokenBalance: 5_029_999n, balance: 0n, fee: 30_000n })
-        stubQuote(nextDepositAddress())
+        const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
+        stubEvmReads()
+        getTokenBalanceMock.mockResolvedValue(5_029_999n)
+        quoteTransferMock.mockResolvedValue({ fee: 30_000n })
+        stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountEvmErc4337({ paymasterToken: { address: BASE_USDC } }))
 
         const promise = protocol.swidge(EXACT_IN)
@@ -1401,6 +1620,10 @@ describe('NearIntentsSwidgeProtocol', () => {
           reason: 'INSUFFICIENT_TOKEN_BALANCE',
           message: 'Insufficient USDC balance: 5029999 < 5000000 (input) + 30000 (network fee paid in USDC). Nothing was sent.'
         })
+        expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST))
+        expectEvmAccountReads()
+        expect(getTokenBalanceMock).toHaveBeenCalledWith(BASE_USDC)
+        expect(quoteTransferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
         expect(getBalanceMock).not.toHaveBeenCalled()
         expectNothingSent()
       })
@@ -1417,8 +1640,11 @@ describe('NearIntentsSwidgeProtocol', () => {
         const result = await protocol.swidge({ fromToken: SOL_USDC, toToken: ARB_USDC, toChain: 'arb', fromTokenAmount: 5_000_000n, recipient: EVM_ADDRESS })
 
         expectFetchCalls(tokensCall(), quoteCall(REQUEST), submitCall({ txHash: DUMMY_TX_HASH, depositAddress: DUMMY_SOL_DEPOSIT_ADDRESS }))
+        expect(getAddressMock).toHaveBeenCalledWith()
         expect(getTokenBalanceMock).toHaveBeenCalledTimes(2)
-        expect(getTokenBalanceMock).toHaveBeenCalledWith(SOL_USDC)
+        expect(getTokenBalanceMock).toHaveBeenNthCalledWith(1, SOL_USDC)
+        expect(getTokenBalanceMock).toHaveBeenNthCalledWith(2, SOL_USDC)
+        expect(quoteTransferMock).toHaveBeenCalledWith({ token: SOL_USDC, recipient: DUMMY_SOL_DEPOSIT_ADDRESS, amount: 5_000_000n })
         expect(getBalanceMock).not.toHaveBeenCalled()
         expect(getPaymasterTokenBalanceMock).not.toHaveBeenCalled()
         expect(transferMock).toHaveBeenCalledWith({ token: SOL_USDC, recipient: DUMMY_SOL_DEPOSIT_ADDRESS, amount: 5_000_000n })
@@ -1433,7 +1659,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       test('should throw SwidgeError INSUFFICIENT_TOKEN_BALANCE when the paymaster token balance does not cover the fee', async () => {
         const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
-        stubEvmAccount({ balance: 10n ** 15n, fee: 30_000n })
+        stubEvmNativeAccount({ balance: 10n ** 15n, fee: 30_000n })
         getPaymasterTokenBalanceMock.mockResolvedValue(29_999n)
         stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountEvmErc4337({ paymasterToken: { address: BASE_SUSDC } }))
@@ -1446,8 +1672,11 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: 'Insufficient sUSDC for the gasless network fee: 29999 < 30000 (fee of the ETH deposit, paid in sUSDC). Nothing was sent.'
         })
         expectFetchCalls(tokensCall(), quoteCall(NATIVE_REQUEST))
+        expectEvmAccountReads()
         expect(getBalanceMock).toHaveBeenCalledTimes(2)
+        expect(getBalanceMock).toHaveBeenCalledWith()
         expect(getPaymasterTokenBalanceMock).toHaveBeenCalledTimes(1)
+        expect(getPaymasterTokenBalanceMock).toHaveBeenCalledWith()
         expect(getTokenBalanceMock).not.toHaveBeenCalled()
         expect(quoteSendTransactionMock).toHaveBeenCalledWith({ to: DUMMY_DEPOSIT_ADDRESS, value: 10n ** 15n })
         expectNothingSent()
@@ -1456,7 +1685,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       test('should send a native deposit whose paymaster token balance covers the fee', async () => {
         const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
         const DUMMY_USER_OPERATION_HASH = '0x' + 'cd'.repeat(32)
-        stubEvmAccount({ balance: 10n ** 15n, fee: 30_000n, sendResult: { hash: DUMMY_USER_OPERATION_HASH, fee: 30_000n } })
+        stubEvmNativeAccount({ balance: 10n ** 15n, fee: 30_000n, sendResult: { hash: DUMMY_USER_OPERATION_HASH, fee: 30_000n } })
         getPaymasterTokenBalanceMock.mockResolvedValue(30_000n)
         stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountEvmErc4337({ paymasterToken: { address: BASE_SUSDC } }))
@@ -1464,8 +1693,12 @@ describe('NearIntentsSwidgeProtocol', () => {
         const result = await protocol.swidge(NATIVE)
 
         expectFetchCalls(tokensCall(), quoteCall(NATIVE_REQUEST))
+        expectEvmAccountReads()
         expect(getBalanceMock).toHaveBeenCalledTimes(2)
+        expect(getBalanceMock).toHaveBeenCalledWith()
+        expect(quoteSendTransactionMock).toHaveBeenCalledWith({ to: DUMMY_DEPOSIT_ADDRESS, value: 10n ** 15n })
         expect(getPaymasterTokenBalanceMock).toHaveBeenCalledTimes(1)
+        expect(getPaymasterTokenBalanceMock).toHaveBeenCalledWith()
         expect(sendTransactionMock).toHaveBeenCalledTimes(1)
         expect(sendTransactionMock).toHaveBeenCalledWith({ to: DUMMY_DEPOSIT_ADDRESS, value: 10n ** 15n })
         expect(result).toEqual(swidgeResult({
@@ -1485,9 +1718,10 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       test('should name an unlisted paymaster token by its address when its balance does not cover the fee', async () => {
         const BASE_USDT = '0xfde4c96c8593536e31f229ea8f37b2ada2699bb2'
-        stubEvmAccount({ balance: 10n ** 15n, fee: 30_000n })
+        const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
+        stubEvmNativeAccount({ balance: 10n ** 15n, fee: 30_000n })
         getPaymasterTokenBalanceMock.mockResolvedValue(29_999n)
-        stubQuote(nextDepositAddress())
+        stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountEvmErc4337({ paymasterToken: { address: BASE_USDT } }))
 
         const promise = protocol.swidge(NATIVE)
@@ -1497,13 +1731,20 @@ describe('NearIntentsSwidgeProtocol', () => {
           reason: 'INSUFFICIENT_TOKEN_BALANCE',
           message: `Insufficient ${BASE_USDT} for the gasless network fee: 29999 < 30000 (fee of the ETH deposit, paid in ${BASE_USDT}). Nothing was sent.`
         })
+        expectFetchCalls(tokensCall(), quoteCall(NATIVE_REQUEST))
+        expectEvmAccountReads()
+        expect(getBalanceMock).toHaveBeenCalledWith()
+        expect(quoteSendTransactionMock).toHaveBeenCalledWith({ to: DUMMY_DEPOSIT_ADDRESS, value: 10n ** 15n })
         expect(getPaymasterTokenBalanceMock).toHaveBeenCalledTimes(1)
+        expect(getPaymasterTokenBalanceMock).toHaveBeenCalledWith()
         expectNothingSent()
       })
 
       test('should throw SwidgeError INSUFFICIENT_TOKEN_BALANCE when the fee token balance read with getTokenBalance does not cover the fee', async () => {
-        stubEvmAccount({ balance: 10n ** 15n, tokenBalance: 29_999n, fee: 30_000n })
-        stubQuote(nextDepositAddress())
+        const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
+        stubEvmNativeAccount({ balance: 10n ** 15n, fee: 30_000n })
+        getTokenBalanceMock.mockResolvedValue(29_999n)
+        stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountEvmErc4337Basic({ paymasterToken: BASE_SUSDC }))
 
         const promise = protocol.swidge(NATIVE)
@@ -1513,6 +1754,10 @@ describe('NearIntentsSwidgeProtocol', () => {
           reason: 'INSUFFICIENT_TOKEN_BALANCE',
           message: 'Insufficient sUSDC for the gasless network fee: 29999 < 30000 (fee of the ETH deposit, paid in sUSDC). Nothing was sent.'
         })
+        expectFetchCalls(tokensCall(), quoteCall(NATIVE_REQUEST))
+        expectEvmAccountReads()
+        expect(getBalanceMock).toHaveBeenCalledWith()
+        expect(quoteSendTransactionMock).toHaveBeenCalledWith({ to: DUMMY_DEPOSIT_ADDRESS, value: 10n ** 15n })
         expect(getTokenBalanceMock).toHaveBeenCalledTimes(1)
         expect(getTokenBalanceMock).toHaveBeenCalledWith(BASE_SUSDC)
         expectNothingSent()
@@ -1520,14 +1765,17 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       test('should skip the fee token check when the account does not expose its fee token', async () => {
         const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
-        stubEvmAccount({ balance: 10n ** 15n, fee: 30_000n, sendResult: { hash: DUMMY_TX_HASH, fee: 30_000n } })
+        stubEvmNativeAccount({ balance: 10n ** 15n, fee: 30_000n, sendResult: { hash: DUMMY_TX_HASH, fee: 30_000n } })
         stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountEvmErc4337({}))
 
         const result = await protocol.swidge(NATIVE)
 
         expectFetchCalls(tokensCall(), quoteCall(NATIVE_REQUEST))
+        expectEvmAccountReads()
         expect(getBalanceMock).toHaveBeenCalledTimes(2)
+        expect(getBalanceMock).toHaveBeenCalledWith()
+        expect(quoteSendTransactionMock).toHaveBeenCalledWith({ to: DUMMY_DEPOSIT_ADDRESS, value: 10n ** 15n })
         expect(getPaymasterTokenBalanceMock).not.toHaveBeenCalled()
         expect(getTokenBalanceMock).not.toHaveBeenCalled()
         expect(sendTransactionMock).toHaveBeenCalledWith({ to: DUMMY_DEPOSIT_ADDRESS, value: 10n ** 15n })
@@ -1547,13 +1795,19 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       test('should send a sponsored deposit without native gas, within a zero network fee cap', async () => {
         const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
-        stubEvmAccount({ balance: 0n, tokenBalance: 5_000_000n, fee: 0n, sendResult: { hash: DUMMY_TX_HASH, fee: 0n } })
+        stubEvmReads()
+        getTokenBalanceMock.mockResolvedValue(5_000_000n)
+        quoteTransferMock.mockResolvedValue({ fee: 0n })
+        transferMock.mockResolvedValue({ hash: DUMMY_TX_HASH, fee: 0n })
         stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountEvmErc4337({ isSponsored: true }))
 
         const result = await protocol.swidge(EXACT_IN, { maxNetworkFeeBps: 0 })
 
         expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST))
+        expectEvmAccountReads()
+        expect(getTokenBalanceMock).toHaveBeenCalledWith(BASE_USDC)
+        expect(quoteTransferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
         expect(getBalanceMock).not.toHaveBeenCalled()
         expect(getPaymasterTokenBalanceMock).not.toHaveBeenCalled()
         expect(transferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
@@ -1570,7 +1824,8 @@ describe('NearIntentsSwidgeProtocol', () => {
       })
 
       test('should throw SwidgeError INSUFFICIENT_TOKEN_BALANCE when a TON gasless jetton balance does not cover input and fee', async () => {
-        stubTonAccount({ tokenBalance: 5_039_999n, fee: 40_000n })
+        const DUMMY_TON_DEPOSIT_ADDRESS = nextTonDepositAddress()
+        stubTonJettonAccount({ tokenBalance: 5_039_999n, fee: 40_000n })
         stubQuote(DUMMY_TON_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountTonGasless())
 
@@ -1582,13 +1837,14 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: 'Insufficient USDT balance: 5039999 < 5000000 (input) + 40000 (network fee paid in USDT). Nothing was sent.'
         })
         expectFetchCalls(tokensCall(), quoteCall(TON_JETTON_REQUEST))
+        expectTonAccountReads()
+        expect(getTokenBalanceMock).toHaveBeenCalledWith(TON_USDT)
         expect(quoteTransferMock).toHaveBeenCalledWith({ token: TON_USDT, recipient: DUMMY_TON_DEPOSIT_ADDRESS, amount: 5_000_000n })
         expect(getPaymasterTokenBalanceMock).not.toHaveBeenCalled()
         expectNothingSent()
       })
 
       test('should throw ValueError for a native deposit from a TON gasless account, before any request', async () => {
-        getAddressMock.mockResolvedValue(TON_ADDRESS)
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountTonGasless())
 
@@ -1597,15 +1853,17 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expect(promise).rejects.toBeInstanceOf(ValueError)
         await expect(promise).rejects.toMatchObject({ message: 'This ton-gasless account can only send tokens, not the native GRAM; swidge a token instead.' })
         expectFetchCalls(tokensCall())
+        expect(getAddressMock).not.toHaveBeenCalled()
         expect(getBalanceMock).not.toHaveBeenCalled()
         expectNothingSent()
       })
 
       test('should throw ProviderError BALANCE_READ_FAILED when the paymaster token balance cannot be read', async () => {
         const DUMMY_ERROR = new Error('dummy-paymaster-down')
-        stubEvmAccount({ balance: 10n ** 15n, fee: 30_000n })
+        const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
+        stubEvmNativeAccount({ balance: 10n ** 15n, fee: 30_000n })
         getPaymasterTokenBalanceMock.mockRejectedValue(DUMMY_ERROR)
-        stubQuote(nextDepositAddress())
+        stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountEvmErc4337({ paymasterToken: { address: BASE_SUSDC } }))
 
         const promise = protocol.swidge(NATIVE)
@@ -1616,24 +1874,79 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: 'The wallet failed to read the paymaster token balance (dummy-paymaster-down). Nothing was sent.',
           cause: DUMMY_ERROR
         })
+        expectFetchCalls(tokensCall(), quoteCall(NATIVE_REQUEST))
+        expectEvmAccountReads()
+        expect(getBalanceMock).toHaveBeenCalledWith()
+        expect(quoteSendTransactionMock).toHaveBeenCalledWith({ to: DUMMY_DEPOSIT_ADDRESS, value: 10n ** 15n })
         expect(getPaymasterTokenBalanceMock).toHaveBeenCalledTimes(1)
+        expect(getPaymasterTokenBalanceMock).toHaveBeenCalledWith()
         expectNothingSent()
       })
     })
 
     describe('wallet errors', () => {
+      // The wallet calls of a 5 USDC deposit and of a 0.001 ETH deposit from a Base EVM account.
+      const TOKEN_DEPOSIT = {
+        options: EXACT_IN,
+        request: LIVE_REQUEST,
+        balanceMock: getTokenBalanceMock,
+        balanceArgs: [BASE_USDC],
+        balance: DUMMY_TOKEN_BALANCE,
+        feeMock: quoteTransferMock,
+        feeArgs: (depositAddress) => [{ token: BASE_USDC, recipient: depositAddress, amount: 5_000_000n }],
+        sendMock: transferMock,
+        stubAccount: stubEvmTokenAccount,
+        expectDeposit: expectEvmTokenDeposit
+      }
+      const NATIVE_DEPOSIT = {
+        options: NATIVE,
+        request: NATIVE_REQUEST,
+        balanceMock: getBalanceMock,
+        balanceArgs: [],
+        balance: DUMMY_BALANCE,
+        feeMock: quoteSendTransactionMock,
+        feeArgs: (depositAddress) => [{ to: depositAddress, value: 10n ** 15n }],
+        sendMock: sendTransactionMock,
+        stubAccount: stubEvmNativeAccount,
+        expectDeposit: expectEvmNativeDeposit
+      }
+
+      /** Stubs a Base EVM account whose balance read ('balance') or fee estimate ('fee') of the deposit fails. */
+      function stubFailingStep (deposit, step, error) {
+        stubEvmReads()
+        if (step === 'balance') {
+          deposit.balanceMock.mockRejectedValue(error)
+          return
+        }
+        deposit.balanceMock.mockResolvedValue(deposit.balance)
+        deposit.feeMock.mockRejectedValue(error)
+      }
+
+      /** Asserts the requests and the wallet calls up to the failed step, and that nothing was sent. */
+      function expectFailedStep (deposit, step, depositAddress) {
+        expectEvmAccountReads()
+        expect(deposit.balanceMock).toHaveBeenCalledWith(...deposit.balanceArgs)
+        if (step === 'balance') {
+          expectFetchCalls(tokensCall())
+          expect(deposit.feeMock).not.toHaveBeenCalled()
+        } else {
+          expectFetchCalls(tokensCall(), quoteCall(deposit.request))
+          expect(deposit.feeMock).toHaveBeenCalledWith(...deposit.feeArgs(depositAddress))
+        }
+        expectNothingSent()
+      }
+
       test.each([
-        ['a balance read', 'getTokenBalance', EXACT_IN, "read the '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913' balance"],
-        ['a fee estimate', 'quoteTransfer', EXACT_IN, 'estimate the network fee of the USDC deposit']
-      ])('should throw SwidgeError POLICY_VIOLATION when a wallet policy denies %s', async (_, method, options, action) => {
+        ['a balance read', 'balance', "read the '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913' balance"],
+        ['a fee estimate', 'fee', 'estimate the network fee of the USDC deposit']
+      ])('should throw SwidgeError POLICY_VIOLATION when a wallet policy denies %s', async (_, step, action) => {
+        const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
         const DUMMY_ERROR = new PolicyViolationError('dummy-denied')
-        stubEvmAccount()
-        const mock = { getTokenBalance: getTokenBalanceMock, quoteTransfer: quoteTransferMock }[method]
-        mock.mockRejectedValue(DUMMY_ERROR)
-        stubQuote(nextDepositAddress())
+        stubFailingStep(TOKEN_DEPOSIT, step, DUMMY_ERROR)
+        stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountEvm())
 
-        const promise = protocol.swidge(options)
+        const promise = protocol.swidge(EXACT_IN)
 
         await expect(promise).rejects.toBeInstanceOf(SwidgeError)
         await expect(promise).rejects.toMatchObject({
@@ -1641,13 +1954,13 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: `A wallet policy denied the request to ${action} (dummy-denied). Nothing was sent.`,
           cause: DUMMY_ERROR
         })
-        expectNothingSent()
+        expectFailedStep(TOKEN_DEPOSIT, step, DUMMY_DEPOSIT_ADDRESS)
       })
 
       test('should throw SwidgeError POLICY_VIOLATION with the swidge id when a wallet policy denies the deposit', async () => {
         const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
         const DUMMY_ERROR = new PolicyViolationError('dummy-denied')
-        stubEvmAccount()
+        stubEvmTokenAccount()
         transferMock.mockRejectedValue(DUMMY_ERROR)
         stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountEvm())
@@ -1663,24 +1976,23 @@ describe('NearIntentsSwidgeProtocol', () => {
           depositAddress: DUMMY_DEPOSIT_ADDRESS
         })
         expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST))
-        expect(transferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
+        expectEvmTokenDeposit(DUMMY_DEPOSIT_ADDRESS)
       })
 
       test.each([
-        ['a DisposalError of a balance read', 'getTokenBalance', () => new DisposalError('dummy-disposed')],
-        ['a ProviderError of a fee estimate', 'quoteTransfer', () => new ProviderError('dummy-provider-down', { reason: 'DUMMY_REASON' })]
-      ])('should pass %s through unchanged', async (_, method, createError) => {
+        ['a DisposalError of a balance read', 'balance', () => new DisposalError('dummy-disposed')],
+        ['a ProviderError of a fee estimate', 'fee', () => new ProviderError('dummy-provider-down', { reason: 'DUMMY_REASON' })]
+      ])('should pass %s through unchanged', async (_, step, createError) => {
+        const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
         const DUMMY_ERROR = createError()
-        stubEvmAccount()
-        const mock = { getTokenBalance: getTokenBalanceMock, quoteTransfer: quoteTransferMock }[method]
-        mock.mockRejectedValue(DUMMY_ERROR)
-        stubQuote(nextDepositAddress())
+        stubFailingStep(TOKEN_DEPOSIT, step, DUMMY_ERROR)
+        stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountEvm())
 
         const promise = protocol.swidge(EXACT_IN)
 
         await expect(promise).rejects.toBe(DUMMY_ERROR)
-        expectNothingSent()
+        expectFailedStep(TOKEN_DEPOSIT, step, DUMMY_DEPOSIT_ADDRESS)
       })
 
       test.each([
@@ -1689,7 +2001,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       ])('should pass a %s of the deposit send through unchanged, with the swidge id', async (_, createError) => {
         const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
         const DUMMY_ERROR = createError()
-        stubEvmAccount()
+        stubEvmTokenAccount()
         transferMock.mockRejectedValue(DUMMY_ERROR)
         stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountEvm())
@@ -1698,57 +2010,52 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         await expect(promise).rejects.toBe(DUMMY_ERROR)
         await expect(promise).rejects.toMatchObject({ id: DUMMY_DEPOSIT_ADDRESS, depositAddress: DUMMY_DEPOSIT_ADDRESS })
-        expect(transferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
+        expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST))
+        expectEvmTokenDeposit(DUMMY_DEPOSIT_ADDRESS)
       })
-
       test.each([
-        ['a reason INSUFFICIENT_TOKEN_BALANCE', EXACT_IN, () => new TransferError('dummy-insufficient-token', { reason: 'INSUFFICIENT_TOKEN_BALANCE' }), 'INSUFFICIENT_TOKEN_BALANCE'],
-        ['a reason INSUFFICIENT_BALANCE', EXACT_IN, () => new TransferError('dummy-insufficient', { reason: 'INSUFFICIENT_BALANCE' }), 'INSUFFICIENT_BALANCE'],
-        ['an ERC-20 balance revert', EXACT_IN, () => new Error('execution reverted: ERC20: transfer amount exceeds balance'), 'INSUFFICIENT_TOKEN_BALANCE'],
-        ['a generic balance message on a token', EXACT_IN, () => new Error('Insufficient balance for the transfer'), 'INSUFFICIENT_TOKEN_BALANCE'],
-        ['a "not enough funds" message on a token', EXACT_IN, () => new Error('not enough funds'), 'INSUFFICIENT_TOKEN_BALANCE'],
-        ['a nested gas balance message', EXACT_IN, () => Object.assign(new Error('dummy-estimate-failed'), { error: { message: 'insufficient gas balance' } }), 'INSUFFICIENT_BALANCE'],
-        ['the ethers INSUFFICIENT_FUNDS code', NATIVE, () => Object.assign(new Error('insufficient funds for intrinsic transaction cost'), { code: 'INSUFFICIENT_FUNDS' }), 'INSUFFICIENT_BALANCE'],
-        ['an ethers node message', NATIVE, () => Object.assign(new Error('could not coalesce error'), { info: { error: { message: 'insufficient funds for gas * price + value' } } }), 'INSUFFICIENT_BALANCE'],
-        ['a cause with the INSUFFICIENT_FUNDS code', NATIVE, () => new Error('dummy-wrapped', { cause: Object.assign(new Error('dummy-inner'), { code: 'INSUFFICIENT_FUNDS' }) }), 'INSUFFICIENT_BALANCE'],
-        ['a generic balance message on a native token', NATIVE, () => new Error('Insufficient balance'), 'INSUFFICIENT_BALANCE']
-      ])('should throw SwidgeError for a fee estimate failing with %s', async (_, options, createError, reason) => {
+        ['a reason INSUFFICIENT_TOKEN_BALANCE', 'token', () => new TransferError('dummy-insufficient-token', { reason: 'INSUFFICIENT_TOKEN_BALANCE' }), 'INSUFFICIENT_TOKEN_BALANCE'],
+        ['a reason INSUFFICIENT_BALANCE', 'token', () => new TransferError('dummy-insufficient', { reason: 'INSUFFICIENT_BALANCE' }), 'INSUFFICIENT_BALANCE'],
+        ['an ERC-20 balance revert', 'token', () => new Error('execution reverted: ERC20: transfer amount exceeds balance'), 'INSUFFICIENT_TOKEN_BALANCE'],
+        ['a generic balance message on a token', 'token', () => new Error('Insufficient balance for the transfer'), 'INSUFFICIENT_TOKEN_BALANCE'],
+        ['a "not enough funds" message on a token', 'token', () => new Error('not enough funds'), 'INSUFFICIENT_TOKEN_BALANCE'],
+        ['a nested gas balance message', 'token', () => Object.assign(new Error('dummy-estimate-failed'), { error: { message: 'insufficient gas balance' } }), 'INSUFFICIENT_BALANCE'],
+        ['the ethers INSUFFICIENT_FUNDS code', 'native', () => Object.assign(new Error('insufficient funds for intrinsic transaction cost'), { code: 'INSUFFICIENT_FUNDS' }), 'INSUFFICIENT_BALANCE'],
+        ['an ethers node message', 'native', () => Object.assign(new Error('could not coalesce error'), { info: { error: { message: 'insufficient funds for gas * price + value' } } }), 'INSUFFICIENT_BALANCE'],
+        ['a cause with the INSUFFICIENT_FUNDS code', 'native', () => new Error('dummy-wrapped', { cause: Object.assign(new Error('dummy-inner'), { code: 'INSUFFICIENT_FUNDS' }) }), 'INSUFFICIENT_BALANCE'],
+        ['a generic balance message on a native token', 'native', () => new Error('Insufficient balance'), 'INSUFFICIENT_BALANCE']
+      ])('should throw SwidgeError for a fee estimate failing with %s', async (_, kind, createError, reason) => {
+        const DEPOSIT = kind === 'native' ? NATIVE_DEPOSIT : TOKEN_DEPOSIT
         const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
         const DUMMY_ERROR = createError()
-        const native = options === NATIVE
-        stubEvmAccount()
-        const mock = native ? quoteSendTransactionMock : quoteTransferMock
-        mock.mockRejectedValue(DUMMY_ERROR)
+        stubFailingStep(DEPOSIT, 'fee', DUMMY_ERROR)
         stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountEvm())
 
-        const promise = protocol.swidge(options)
+        const promise = protocol.swidge(DEPOSIT.options)
 
         await expect(promise).rejects.toBeInstanceOf(SwidgeError)
         await expect(promise).rejects.toMatchObject({
           reason,
-          message: `The wallet cannot estimate the network fee of the ${native ? 'ETH' : 'USDC'} deposit for lack of balance (${DUMMY_ERROR.message}). Nothing was sent.`,
+          message: `The wallet cannot estimate the network fee of the ${kind === 'native' ? 'ETH' : 'USDC'} deposit for lack of balance (${DUMMY_ERROR.message}). Nothing was sent.`,
           cause: DUMMY_ERROR
         })
-        expectFetchCalls(tokensCall(), quoteCall(native ? NATIVE_REQUEST : LIVE_REQUEST))
-        expect(mock).toHaveBeenCalledWith(native ? { to: DUMMY_DEPOSIT_ADDRESS, value: 10n ** 15n } : { token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
-        expectNothingSent()
+        expectFailedStep(DEPOSIT, 'fee', DUMMY_DEPOSIT_ADDRESS)
       })
 
       test.each([
-        ['an ethers INSUFFICIENT_FUNDS on a native send', NATIVE, () => Object.assign(new Error('insufficient funds for intrinsic transaction cost'), { code: 'INSUFFICIENT_FUNDS' }), 'INSUFFICIENT_BALANCE'],
-        ['an ERC-20 balance revert on a token send', EXACT_IN, () => new Error('execution reverted: ERC20: transfer amount exceeds balance'), 'INSUFFICIENT_TOKEN_BALANCE']
-      ])('should throw SwidgeError with the swidge id for %s', async (_, options, createError, reason) => {
+        ['an ethers INSUFFICIENT_FUNDS on a native send', 'native', () => Object.assign(new Error('insufficient funds for intrinsic transaction cost'), { code: 'INSUFFICIENT_FUNDS' }), 'INSUFFICIENT_BALANCE'],
+        ['an ERC-20 balance revert on a token send', 'token', () => new Error('execution reverted: ERC20: transfer amount exceeds balance'), 'INSUFFICIENT_TOKEN_BALANCE']
+      ])('should throw SwidgeError with the swidge id for %s', async (_, kind, createError, reason) => {
+        const DEPOSIT = kind === 'native' ? NATIVE_DEPOSIT : TOKEN_DEPOSIT
         const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
         const DUMMY_ERROR = createError()
-        const native = options === NATIVE
-        stubEvmAccount()
-        const mock = native ? sendTransactionMock : transferMock
-        mock.mockRejectedValue(DUMMY_ERROR)
+        DEPOSIT.stubAccount()
+        DEPOSIT.sendMock.mockRejectedValue(DUMMY_ERROR)
         stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountEvm())
 
-        const promise = protocol.swidge(options)
+        const promise = protocol.swidge(DEPOSIT.options)
 
         await expect(promise).rejects.toBeInstanceOf(SwidgeError)
         await expect(promise).rejects.toMatchObject({
@@ -1758,14 +2065,13 @@ describe('NearIntentsSwidgeProtocol', () => {
           id: DUMMY_DEPOSIT_ADDRESS,
           depositAddress: DUMMY_DEPOSIT_ADDRESS
         })
-        expect(mock).toHaveBeenCalledWith(native ? { to: DUMMY_DEPOSIT_ADDRESS, value: 10n ** 15n } : { token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
-        expectFetchCalls(tokensCall(), quoteCall(native ? NATIVE_REQUEST : LIVE_REQUEST))
+        expectFetchCalls(tokensCall(), quoteCall(DEPOSIT.request))
+        DEPOSIT.expectDeposit(DUMMY_DEPOSIT_ADDRESS)
       })
 
       test('should throw SwidgeError ACCOUNT_DISPOSED for a DisposalError that is not a WDK error', async () => {
         const DUMMY_ERROR = new ForeignDisposalError('dummy-disposed')
-        stubEvmAccount()
-        getTokenBalanceMock.mockRejectedValue(DUMMY_ERROR)
+        stubFailingStep(TOKEN_DEPOSIT, 'balance', DUMMY_ERROR)
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountEvm())
 
@@ -1777,14 +2083,13 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: "The account has been disposed: it cannot read the '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913' balance. Nothing was sent.",
           cause: DUMMY_ERROR
         })
-        expectFetchCalls(tokensCall())
-        expectNothingSent()
+        expectFailedStep(TOKEN_DEPOSIT, 'balance')
       })
 
       test('should throw SwidgeError ACCOUNT_DISPOSED with the swidge id for a deposit send failing with a DisposalError that is not a WDK error', async () => {
         const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
         const DUMMY_ERROR = new ForeignDisposalError('dummy-disposed')
-        stubEvmAccount()
+        stubEvmTokenAccount()
         transferMock.mockRejectedValue(DUMMY_ERROR)
         stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountEvm())
@@ -1799,31 +2104,33 @@ describe('NearIntentsSwidgeProtocol', () => {
           id: DUMMY_DEPOSIT_ADDRESS,
           depositAddress: DUMMY_DEPOSIT_ADDRESS
         })
+        expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST))
+        expectEvmTokenDeposit(DUMMY_DEPOSIT_ADDRESS)
       })
 
       test.each([
-        ['a TransactionError of a native balance read', NATIVE, 'getBalance', () => new TransactionError('dummy-read-failed', { reason: 'DUMMY_REASON' }), 'BALANCE_READ_FAILED', 'The wallet failed to read the native balance (dummy-read-failed). Nothing was sent.'],
-        ['a TransactionError of a native fee estimate', NATIVE, 'quoteSendTransaction', () => new TransactionError('dummy-estimate-failed', { reason: 'DUMMY_REASON' }), 'NETWORK_FEE_ESTIMATE_FAILED', 'The wallet failed to estimate the network fee of the ETH deposit (dummy-estimate-failed). Nothing was sent.'],
-        ['a TransferError of a token fee estimate', EXACT_IN, 'quoteTransfer', () => new TransferError('dummy-estimate-failed', { reason: 'DUMMY_REASON' }), 'NETWORK_FEE_ESTIMATE_FAILED', 'The wallet failed to estimate the network fee of the USDC deposit (dummy-estimate-failed). Nothing was sent.']
-      ])('should throw SwidgeError with the operation reason for %s', async (_, options, method, createError, reason, message) => {
+        ['a TransactionError of a native balance read', 'native', 'balance', () => new TransactionError('dummy-read-failed', { reason: 'DUMMY_REASON' }), 'BALANCE_READ_FAILED', 'The wallet failed to read the native balance (dummy-read-failed). Nothing was sent.'],
+        ['a TransactionError of a native fee estimate', 'native', 'fee', () => new TransactionError('dummy-estimate-failed', { reason: 'DUMMY_REASON' }), 'NETWORK_FEE_ESTIMATE_FAILED', 'The wallet failed to estimate the network fee of the ETH deposit (dummy-estimate-failed). Nothing was sent.'],
+        ['a TransferError of a token fee estimate', 'token', 'fee', () => new TransferError('dummy-estimate-failed', { reason: 'DUMMY_REASON' }), 'NETWORK_FEE_ESTIMATE_FAILED', 'The wallet failed to estimate the network fee of the USDC deposit (dummy-estimate-failed). Nothing was sent.']
+      ])('should throw SwidgeError with the operation reason for %s', async (_, kind, step, createError, reason, message) => {
+        const DEPOSIT = kind === 'native' ? NATIVE_DEPOSIT : TOKEN_DEPOSIT
+        const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
         const DUMMY_ERROR = createError()
-        stubEvmAccount()
-        const mock = { getBalance: getBalanceMock, quoteSendTransaction: quoteSendTransactionMock, quoteTransfer: quoteTransferMock }[method]
-        mock.mockRejectedValue(DUMMY_ERROR)
-        stubQuote(nextDepositAddress())
+        stubFailingStep(DEPOSIT, step, DUMMY_ERROR)
+        stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountEvm())
 
-        const promise = protocol.swidge(options)
+        const promise = protocol.swidge(DEPOSIT.options)
 
         await expect(promise).rejects.toBeInstanceOf(SwidgeError)
         await expect(promise).rejects.toMatchObject({ reason, message, cause: DUMMY_ERROR })
-        expectNothingSent()
+        expectFailedStep(DEPOSIT, step, DUMMY_DEPOSIT_ADDRESS)
       })
 
       test('should throw SwidgeError DEPOSIT_SEND_FAILED with the swidge id for a TransferError of the deposit send', async () => {
         const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
         const DUMMY_ERROR = new TransferError('dummy-transfer-failed', { reason: 'DUMMY_REASON' })
-        stubEvmAccount()
+        stubEvmTokenAccount()
         transferMock.mockRejectedValue(DUMMY_ERROR)
         stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountEvm())
@@ -1838,27 +2145,28 @@ describe('NearIntentsSwidgeProtocol', () => {
           id: DUMMY_DEPOSIT_ADDRESS,
           depositAddress: DUMMY_DEPOSIT_ADDRESS
         })
-        expect(transferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
+        expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST))
+        expectEvmTokenDeposit(DUMMY_DEPOSIT_ADDRESS)
       })
 
       test.each([
-        ['a raw error of a token balance read', EXACT_IN, 'getTokenBalance', () => new Error('dummy-socket-hang-up'), 'BALANCE_READ_FAILED', "The wallet failed to read the '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913' balance (dummy-socket-hang-up). Nothing was sent."],
-        ['an undeclared WDK error of a token balance read', EXACT_IN, 'getTokenBalance', () => new WdkError('dummy-wdk-error'), 'BALANCE_READ_FAILED', "The wallet failed to read the '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913' balance (dummy-wdk-error). Nothing was sent."],
-        ['a raw error of a fee estimate', EXACT_IN, 'quoteTransfer', () => new Error('missing revert data'), 'NETWORK_FEE_ESTIMATE_FAILED', 'The wallet failed to estimate the network fee of the USDC deposit (missing revert data). Nothing was sent.'],
-        ['a thrown string of a native fee estimate', NATIVE, 'quoteSendTransaction', () => 'dummy-boom', 'NETWORK_FEE_ESTIMATE_FAILED', 'The wallet failed to estimate the network fee of the ETH deposit (dummy-boom). Nothing was sent.']
-      ])('should throw ProviderError for %s', async (_, options, method, createError, reason, message) => {
+        ['a raw error of a token balance read', 'token', 'balance', () => new Error('dummy-socket-hang-up'), 'BALANCE_READ_FAILED', "The wallet failed to read the '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913' balance (dummy-socket-hang-up). Nothing was sent."],
+        ['an undeclared WDK error of a token balance read', 'token', 'balance', () => new WdkError('dummy-wdk-error'), 'BALANCE_READ_FAILED', "The wallet failed to read the '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913' balance (dummy-wdk-error). Nothing was sent."],
+        ['a raw error of a fee estimate', 'token', 'fee', () => new Error('missing revert data'), 'NETWORK_FEE_ESTIMATE_FAILED', 'The wallet failed to estimate the network fee of the USDC deposit (missing revert data). Nothing was sent.'],
+        ['a thrown string of a native fee estimate', 'native', 'fee', () => 'dummy-boom', 'NETWORK_FEE_ESTIMATE_FAILED', 'The wallet failed to estimate the network fee of the ETH deposit (dummy-boom). Nothing was sent.']
+      ])('should throw ProviderError for %s', async (_, kind, step, createError, reason, message) => {
+        const DEPOSIT = kind === 'native' ? NATIVE_DEPOSIT : TOKEN_DEPOSIT
+        const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
         const DUMMY_ERROR = createError()
-        stubEvmAccount()
-        const mock = { getTokenBalance: getTokenBalanceMock, quoteTransfer: quoteTransferMock, quoteSendTransaction: quoteSendTransactionMock }[method]
-        mock.mockRejectedValue(DUMMY_ERROR)
-        stubQuote(nextDepositAddress())
+        stubFailingStep(DEPOSIT, step, DUMMY_ERROR)
+        stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountEvm())
 
-        const promise = protocol.swidge(options)
+        const promise = protocol.swidge(DEPOSIT.options)
 
         await expect(promise).rejects.toBeInstanceOf(ProviderError)
         await expect(promise).rejects.toMatchObject({ reason, message, cause: DUMMY_ERROR })
-        expectNothingSent()
+        expectFailedStep(DEPOSIT, step, DUMMY_DEPOSIT_ADDRESS)
       })
 
       test.each([
@@ -1867,7 +2175,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       ])('should throw ProviderError DEPOSIT_SEND_FAILED with the swidge id for %s of the deposit send', async (_, createError, shown) => {
         const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
         const DUMMY_ERROR = createError()
-        stubEvmAccount()
+        stubEvmTokenAccount()
         transferMock.mockRejectedValue(DUMMY_ERROR)
         stubQuote(DUMMY_DEPOSIT_ADDRESS)
         const protocol = createProtocol(new WalletAccountEvm())
@@ -1883,7 +2191,7 @@ describe('NearIntentsSwidgeProtocol', () => {
           depositAddress: DUMMY_DEPOSIT_ADDRESS
         })
         expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST))
-        expect(transferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
+        expectEvmTokenDeposit(DUMMY_DEPOSIT_ADDRESS)
       })
     })
   })

@@ -18,13 +18,22 @@
 // through quoteSwidge with the production signing key (the default), with options that rebuild
 // the captured request.
 
-import { describe, expect, jest, test } from '@jest/globals'
+import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals'
 
 import NearIntentsSwidgeProtocol, { QuoteVerificationError, verifyQuoteSignature } from '../index.js'
 
-import { DUMMY_API_KEY, TOKENS, jsonResponse, loadFixture } from './support.js'
+import { DEFAULT_BASE_URL, DUMMY_API_KEY, TOKENS, fetchInit, jsonResponse, loadFixture, useFixedClock } from './support.js'
 
 const BPS_PER_UNIT = 10_000
+
+/** The deadline the module sends for EVM, Solana and TON source chains: NOW + 30 minutes. */
+const DEADLINE = '2026-12-16T12:30:00.000Z'
+
+/** The deadline the module sends for Bitcoin-family source chains: NOW + 2 hours. */
+const SLOW_CHAIN_DEADLINE = '2026-12-16T14:00:00.000Z'
+
+/** DEADLINE in Unix seconds: the expiry of a dry quote. */
+const EXPIRY = 1797424200
 
 const fetchMock = jest.fn()
 
@@ -55,14 +64,50 @@ function optionsFor (request) {
 }
 
 /**
+ * The quote request body the module sends for the options of a captured request, at the fixed
+ * clock.
+ */
+function requestBodyFor (request, { confidential = request.confidentiality === 'basic', appFees } = {}) {
+  const body = {
+    dry: true,
+    swapType: request.swapType,
+    slippageTolerance: request.slippageTolerance,
+    originAsset: request.originAsset,
+    depositType: 'ORIGIN_CHAIN',
+    destinationAsset: request.destinationAsset,
+    amount: request.amount,
+    refundTo: request.refundTo,
+    refundType: 'ORIGIN_CHAIN',
+    recipient: request.recipient,
+    recipientType: 'DESTINATION_CHAIN',
+    deadline: chainOf(request.originAsset) === 'btc' ? SLOW_CHAIN_DEADLINE : DEADLINE,
+    referral: 'tether-wdk',
+    confidentiality: confidential ? 'basic' : 'public'
+  }
+  if (appFees) body.appFees = appFees
+  return body
+}
+
+/**
+ * Asserts the two requests of a quote: the token list, then the quote.
+ */
+function expectQuoteRequests (body, keyed) {
+  const apiKey = keyed ? DUMMY_API_KEY : undefined
+  expect(fetchMock).toHaveBeenCalledTimes(2)
+  expect(fetchMock).toHaveBeenNthCalledWith(1, `${DEFAULT_BASE_URL}/v0/tokens`, fetchInit('GET', { apiKey }))
+  expect(fetchMock).toHaveBeenNthCalledWith(2, `${DEFAULT_BASE_URL}/v0/quote`, fetchInit('POST', { body, apiKey }))
+}
+
+/**
  * Builds an unbound protocol that answers every quote with the given response.
  */
 function protocolFor (response, { keyed = false, appFees } = {}) {
-  fetchMock.mockReset()
   fetchMock.mockImplementation(async (url) => new URL(url).pathname === '/v0/tokens' ? jsonResponse(TOKENS) : jsonResponse(response, 201))
 
   return new NearIntentsSwidgeProtocol(undefined, {
-    fetch: fetchMock,
+    // A fresh fetch function per test: the token list cache is scoped by the fetch function, so
+    // every test sees its own token list request.
+    fetch: (...args) => fetchMock(...args),
     ...(keyed ? { apiKey: DUMMY_API_KEY } : {}),
     ...(appFees ? { appFees } : {})
   })
@@ -71,6 +116,15 @@ function protocolFor (response, { keyed = false, appFees } = {}) {
 const clone = (value) => JSON.parse(JSON.stringify(value))
 
 describe('NearIntentsSwidgeProtocol', () => {
+  beforeEach(() => {
+    fetchMock.mockReset()
+    useFixedClock()
+  })
+
+  afterEach(() => {
+    jest.useRealTimers()
+  })
+
   describe('quoteSwidge with recorded 1Click quotes', () => {
     test.each([
       ['live-keyless-sol.json', false],
@@ -88,35 +142,75 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       const quote = await protocol.quoteSwidge(optionsFor(request))
 
-      expect(quote).toMatchObject({
+      expectQuoteRequests(requestBodyFor(request), keyed)
+      expect(quote).toEqual({
         fromTokenAmount: BigInt(json.quote.amountIn),
         toTokenAmount: BigInt(json.quote.amountOut),
         toTokenAmountMin: BigInt(json.quote.minAmountOut),
+        fees: [{
+          type: 'protocol',
+          amount: BigInt(json.quote.withdrawFee),
+          token: request.destinationAsset,
+          chain: chainOf(request.destinationAsset),
+          included: true,
+          description: '1Click withdrawal fee.'
+        }],
+        estimatedDuration: json.quote.timeEstimate,
+        expiry: EXPIRY,
         minAmountIn: BigInt(json.quote.minAmountIn),
         swapType: request.swapType,
+        confidential: request.confidentiality === 'basic',
         confidentiality: json.quoteRequest.confidentiality,
+        networkFeeMode: 'native',
         appFeesEchoed: [],
-        correlationId: json.correlationId,
-        networkFeeEstimate: { available: false, reason: 'UNSUPPORTED' }
+        networkFeeEstimate: { available: false, reason: 'UNSUPPORTED' },
+        correlationId: json.correlationId
       })
     })
 
-    test('should accept the keyless 50 bps app fee echoed as 25 bps', async () => {
-      const { request, json } = loadFixture('live-keyless-fees50.json')
-      const protocol = protocolFor(clone(json), { appFees: request.appFees })
+    test.each([
+      ['keyless', 'live-keyless-fees50.json', false, 25, 'public'],
+      ['keyed', 'live-keyed-fees50.json', true, 50, 'basic']
+    ])('should accept the %s 50 bps app fee quote %s', async (_, name, keyed, echoedFee, confidentiality) => {
+      const { request, json } = loadFixture(name)
+      const protocol = protocolFor(clone(json), { keyed, appFees: request.appFees })
 
       const quote = await protocol.quoteSwidge(optionsFor(request))
 
-      expect(quote.appFeesEchoed).toEqual([{ recipient: 'tether-wdk.near', fee: 25 }])
-    })
-
-    test('should accept the keyed 50 bps app fee echoed unchanged', async () => {
-      const { request, json } = loadFixture('live-keyed-fees50.json')
-      const protocol = protocolFor(clone(json), { keyed: true, appFees: request.appFees })
-
-      const quote = await protocol.quoteSwidge(optionsFor(request))
-
-      expect(quote.appFeesEchoed).toEqual([{ recipient: 'tether-wdk.near', fee: 50 }])
+      expectQuoteRequests(requestBodyFor(request, { appFees: request.appFees }), keyed)
+      expect(quote).toEqual({
+        fromTokenAmount: BigInt(json.quote.amountIn),
+        toTokenAmount: BigInt(json.quote.amountOut),
+        toTokenAmountMin: BigInt(json.quote.minAmountOut),
+        fees: [
+          {
+            type: 'protocol',
+            amount: 5300n,
+            token: 'nep141:arb-0xaf88d065e77c8cc2239327c5edb3a432268e5831.omft.near',
+            chain: 'arb',
+            included: true,
+            description: '1Click withdrawal fee.'
+          },
+          {
+            type: 'affiliate',
+            amount: 25000n,
+            token: 'nep141:base-0x833589fcd6edb6e08f4c7c32d4f71b54bda02913.omft.near',
+            chain: 'base',
+            included: true,
+            description: 'App fee of 50 bps for tether-wdk.near.'
+          }
+        ],
+        estimatedDuration: json.quote.timeEstimate,
+        expiry: EXPIRY,
+        minAmountIn: 5000000n,
+        swapType: 'EXACT_INPUT',
+        confidential: confidentiality === 'basic',
+        confidentiality,
+        networkFeeMode: 'native',
+        appFeesEchoed: [{ recipient: 'tether-wdk.near', fee: echoedFee }],
+        networkFeeEstimate: { available: false, reason: 'UNSUPPORTED' },
+        correlationId: json.correlationId
+      })
     })
 
     test('should refuse a halved app fee echo on an authenticated path', async () => {
@@ -130,6 +224,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         reason: 'QUOTE_MISMATCH',
         message: `Unusable 1Click quote: the quote's app fees are not the requested ones. (correlationId: ${json.correlationId}) Nothing was sent.`
       })
+      expectQuoteRequests(requestBodyFor(request, { appFees: request.appFees }), true)
     })
 
     test('should refuse a tampered app fee echo (app fees are not signed)', async () => {
@@ -145,6 +240,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         reason: 'QUOTE_MISMATCH',
         message: `Unusable 1Click quote: the quote's app fees are not the requested ones. (correlationId: ${json.correlationId}) Nothing was sent.`
       })
+      expectQuoteRequests(requestBodyFor(request, { appFees: request.appFees }), false)
     })
 
     test('should refuse a keyed quote echoed public when basic was requested (the module always sends confidentiality)', async () => {
@@ -158,6 +254,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         reason: 'QUOTE_MISMATCH',
         message: `Unusable 1Click quote: the quote's confidentiality 'public' is not the requested 'basic'. (correlationId: ${json.correlationId}) Nothing was sent.`
       })
+      expectQuoteRequests(requestBodyFor(request, { confidential: true }), true)
     })
 
     test.each([
@@ -177,6 +274,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         reason: 'QUOTE_MISMATCH',
         message: `Unusable 1Click quote: the quote's confidentiality 'public' is not the requested 'basic'. (correlationId: ${json.correlationId}) Nothing was sent.`
       })
+      expectQuoteRequests(requestBodyFor(request), true)
     })
 
     test.each([
@@ -188,7 +286,8 @@ describe('NearIntentsSwidgeProtocol', () => {
       const { request, json } = loadFixture(name)
       const tampered = clone(json)
       tampered.quote.amountOut = String(BigInt(tampered.quote.amountOut) + 1n)
-      const protocol = protocolFor(tampered, { keyed: request.confidentiality === 'basic' })
+      const keyed = request.confidentiality === 'basic'
+      const protocol = protocolFor(tampered, { keyed })
 
       const promise = protocol.quoteSwidge(optionsFor(request))
 
@@ -197,6 +296,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         reason: 'INVALID_SIGNATURE',
         message: `Unusable 1Click quote: its 1Click signature did not verify. (correlationId: ${json.correlationId}) Nothing was sent.`
       })
+      expectQuoteRequests(requestBodyFor(request), keyed)
     })
 
     // Known upstream issue, being fixed by 1Click: quotes with Bitcoin on either side are
@@ -210,20 +310,18 @@ describe('NearIntentsSwidgeProtocol', () => {
       ['live-keyless-dest-btc.json', false],
       ['live-keyed-btc.json', true]
     ])('should refuse the Bitcoin quote %s with INVALID_SIGNATURE and name the Bitcoin issue', async (name, keyed) => {
-      const { status, request, json } = loadFixture(name)
+      const { request, json } = loadFixture(name)
       const protocol = protocolFor(clone(json), { keyed })
 
       const promise = protocol.quoteSwidge(optionsFor(request))
 
-      expect(status).toBe(201)
-      expect([request.originAsset, request.destinationAsset]).toContain('nep141:btc.omft.near')
-      expect(verifyQuoteSignature(json)).toBe(false)
       await expect(promise).rejects.toBeInstanceOf(QuoteVerificationError)
       await expect(promise).rejects.toMatchObject({
         reason: 'INVALID_SIGNATURE',
         correlationId: json.correlationId,
         message: `Unusable 1Click quote: its 1Click signature did not verify. (correlationId: ${json.correlationId}) Nothing was sent. This is likely the known 1Click issue: quotes with Bitcoin as the source or the destination currently fail signature verification, so Bitcoin is blocked until 1Click fixes it.`
       })
+      expectQuoteRequests(requestBodyFor(request), keyed)
     })
 
     test.each([
@@ -240,6 +338,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         reason: 'INVALID_SIGNATURE',
         message: `Unusable 1Click quote: its 1Click signature did not verify. (correlationId: ${json.correlationId}) Nothing was sent. The asset '${request.originAsset}' is marked deprecated by 1Click, and quotes for deprecated assets fail signature verification. Use the current asset '${current}' instead.`
       })
+      expectQuoteRequests(requestBodyFor(request), false)
     })
 
     test('should refuse an unsigned Bitcoin quote as not signed, without the Bitcoin hint', async () => {
@@ -255,6 +354,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         reason: 'INVALID_SIGNATURE',
         message: `Unusable 1Click quote: it is not signed. (correlationId: ${json.correlationId}) Nothing was sent.`
       })
+      expectQuoteRequests(requestBodyFor(request), false)
     })
   })
 })
@@ -279,19 +379,17 @@ describe('verifyQuoteSignature', () => {
     expect(verifyQuoteSignature(json)).toBe(true)
   })
 
-  test('should verify a quote whose unsigned app fee echo was changed', () => {
-    const { json } = loadFixture('live-keyless-fees50.json')
-    const tampered = clone(json)
-    tampered.quoteRequest.appFees[0].fee = 24
+  test.each([
+    'live-keyless-btc-small.json',
+    'live-keyless-btc-big.json',
+    'live-keyless-btc-legacy.json',
+    'live-keyless-btc.json',
+    'live-keyless-btc-to-arb.json',
+    'live-keyless-dest-btc.json',
+    'live-keyed-btc.json'
+  ])('should not verify the Bitcoin quote %s (known 1Click issue)', (name) => {
+    const { json } = loadFixture(name)
 
-    expect(verifyQuoteSignature(tampered)).toBe(true)
-  })
-
-  test('should not verify a quote whose signed amountOut was changed', () => {
-    const { json } = loadFixture('live-keyless-sol.json')
-    const tampered = clone(json)
-    tampered.quote.amountOut = String(BigInt(tampered.quote.amountOut) + 1n)
-
-    expect(verifyQuoteSignature(tampered)).toBe(false)
+    expect(verifyQuoteSignature(json)).toBe(false)
   })
 })

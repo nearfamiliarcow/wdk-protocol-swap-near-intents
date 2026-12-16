@@ -155,8 +155,6 @@ const DUMMY_CORRELATION_ID = 'f428c837-f6de-4712-ae8a-cec721c0f3a2'
 /** Unix seconds of REQUEST_DEADLINE: a dry quote expires with its request deadline. */
 const EXPIRY = 1797424200
 
-const ROUTE = "USDC on 'base' -> USDC on 'arb'"
-
 const PROTOCOL_FEE = { type: 'protocol', amount: 5_300n, token: ARB_USDC_ASSET, chain: 'arb', included: true, description: '1Click withdrawal fee.' }
 
 function networkFee (overrides = {}) {
@@ -184,10 +182,41 @@ function expectedQuote (overrides = {}) {
   }
 }
 
-function stubEvmAccount ({ fee = DUMMY_FEE } = {}) {
+/** Stubs the chain id (Base) and the address of the EVM account. */
+function stubEvmAccount () {
   getNetworkMock.mockResolvedValue({ chainId: 8453n })
   getAddressMock.mockResolvedValue(EVM_ADDRESS)
+}
+
+/** Asserts that the module read the chain id and the address of the EVM account. */
+function expectEvmAccountReads () {
+  expect(getNetworkMock).toHaveBeenCalledWith()
+  expect(getAddressMock).toHaveBeenCalledWith()
+}
+
+/** Stubs the address of the EVM account only: the source chain is configured, so its chain id is not read. */
+function stubEvmAddress () {
+  getAddressMock.mockResolvedValue(EVM_ADDRESS)
+}
+
+/** Stubs the chain id of the EVM account only: the call fails before the module reads its address. */
+function stubEvmNetwork () {
+  getNetworkMock.mockResolvedValue({ chainId: 8453n })
+}
+
+/** Asserts that the module read the chain id of the EVM account, and failed before reading its address. */
+function expectEvmNetworkReadOnly () {
+  expect(getNetworkMock).toHaveBeenCalledWith()
+  expect(getAddressMock).not.toHaveBeenCalled()
+}
+
+/** Stubs the network fee estimate of a token deposit. */
+function stubTokenEstimate (fee = DUMMY_FEE) {
   quoteTransferMock.mockResolvedValue({ fee })
+}
+
+/** Stubs the network fee estimate of a native deposit. */
+function stubNativeEstimate (fee = DUMMY_FEE) {
   quoteSendTransactionMock.mockResolvedValue({ fee })
 }
 
@@ -195,6 +224,13 @@ function expectRequests (body, { baseUrl = DUMMY_PROXY_URL, apiKey } = {}) {
   expect(fetchMock).toHaveBeenCalledTimes(2)
   expect(fetchMock).toHaveBeenNthCalledWith(1, `${baseUrl}/v0/tokens`, fetchInit('GET', { apiKey }))
   expect(fetchMock).toHaveBeenNthCalledWith(2, `${baseUrl}/v0/quote`, fetchInit('POST', { body, apiKey }))
+}
+
+/** Asserts the requests and account reads of a quote the module rejected before the fee estimate. */
+function expectRejectedQuote (body, options) {
+  expectRequests(body, options)
+  expectEvmAccountReads()
+  expect(quoteTransferMock).not.toHaveBeenCalled()
 }
 
 function expectTokenRequestOnly ({ baseUrl = DUMMY_PROXY_URL } = {}) {
@@ -205,6 +241,18 @@ function expectTokenRequestOnly ({ baseUrl = DUMMY_PROXY_URL } = {}) {
 function expectTokenTransferEstimate (amount = 5_000_000n) {
   expect(quoteTransferMock).toHaveBeenCalledTimes(1)
   expect(quoteTransferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: EVM_ADDRESS, amount })
+}
+
+/** Stubs the EVM account reads and the network fee estimate of a USDC deposit. */
+function stubTokenDeposit (fee = DUMMY_FEE) {
+  stubEvmAccount()
+  stubTokenEstimate(fee)
+}
+
+/** Asserts the EVM account reads and the network fee estimate of a USDC deposit. */
+function expectTokenDeposit (amount = 5_000_000n) {
+  expectEvmAccountReads()
+  expectTokenTransferEstimate(amount)
 }
 
 async function expectVerificationError (promise, reason, problem, hint = '') {
@@ -233,6 +281,7 @@ describe('NearIntentsSwidgeProtocol', () => {
   describe('quoteSwidge', () => {
     test('should quote an exact-in token swidge', async () => {
       stubEvmAccount()
+      stubTokenEstimate()
       routeFetch(fetchMock)
       const protocol = createProtocol(new WalletAccountEvm())
 
@@ -240,7 +289,9 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       expectRequests(quoteRequestBody())
       expect(getNetworkMock).toHaveBeenCalledTimes(1)
+      expect(getNetworkMock).toHaveBeenCalledWith()
       expect(getAddressMock).toHaveBeenCalledTimes(1)
+      expect(getAddressMock).toHaveBeenCalledWith()
       expectTokenTransferEstimate()
       expect(quoteSendTransactionMock).not.toHaveBeenCalled()
       expect(sendTransactionMock).not.toHaveBeenCalled()
@@ -250,6 +301,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
     test('should quote an exact-out swidge', async () => {
       stubEvmAccount()
+      stubTokenEstimate()
       routeFetch(fetchMock, {
         quote: (request) => quoteResponse(request, { quote: { amountIn: '4050000', minAmountIn: '4010000', amountOut: '4000000', minAmountOut: '4000000' } })
       })
@@ -258,6 +310,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       const quote = await protocol.quoteSwidge(EXACT_OUT)
 
       expectRequests(quoteRequestBody({ swapType: 'EXACT_OUTPUT', amount: '4000000' }))
+      expectEvmAccountReads()
       expectTokenTransferEstimate(4_050_000n)
       expect(quote).toEqual(expectedQuote({
         fromTokenAmount: 4_050_000n,
@@ -271,12 +324,14 @@ describe('NearIntentsSwidgeProtocol', () => {
     test('should quote a native swidge with a native fee estimate', async () => {
       const AMOUNT = 10n ** 15n
       stubEvmAccount()
+      stubNativeEstimate()
       routeFetch(fetchMock)
       const protocol = createProtocol(new WalletAccountEvm())
 
       const quote = await protocol.quoteSwidge({ fromToken: 'native', toToken: ARB_USDC, toChain: 'arbitrum', fromTokenAmount: AMOUNT })
 
       expectRequests(quoteRequestBody({ originAsset: BASE_ETH_ASSET, amount: '1000000000000000' }))
+      expectEvmAccountReads()
       expect(quoteSendTransactionMock).toHaveBeenCalledTimes(1)
       expect(quoteSendTransactionMock).toHaveBeenCalledWith({ to: EVM_ADDRESS, value: AMOUNT })
       expect(quoteTransferMock).not.toHaveBeenCalled()
@@ -285,12 +340,14 @@ describe('NearIntentsSwidgeProtocol', () => {
 
     test('should quote with a read-only account', async () => {
       stubEvmAccount()
+      stubTokenEstimate()
       routeFetch(fetchMock)
       const protocol = createProtocol(new WalletAccountReadOnlyEvm())
 
       const quote = await protocol.quoteSwidge(EXACT_IN)
 
       expectRequests(quoteRequestBody())
+      expectEvmAccountReads()
       expectTokenTransferEstimate()
       expect(quote).toEqual(expectedQuote())
     })
@@ -306,52 +363,56 @@ describe('NearIntentsSwidgeProtocol', () => {
     })
 
     test('should accept a 1Click asset id and an upper-case contract address as tokens', async () => {
-      stubEvmAccount()
+      stubTokenDeposit()
       routeFetch(fetchMock)
       const protocol = createProtocol(new WalletAccountEvm())
 
       const quote = await protocol.quoteSwidge({ ...EXACT_IN, fromToken: BASE_USDC_ASSET, toToken: '0xAF88D065E77C8CC2239327C5EDB3A432268E5831' })
 
       expectRequests(quoteRequestBody())
+      expectTokenDeposit()
       expect(quote).toEqual(expectedQuote())
     })
 
     test('should accept number amounts', async () => {
-      stubEvmAccount()
+      stubTokenDeposit()
       routeFetch(fetchMock)
       const protocol = createProtocol(new WalletAccountEvm())
 
       const quote = await protocol.quoteSwidge({ ...EXACT_IN, fromTokenAmount: 5_000_000, minAmountOut: 4_944_241 })
 
       expectRequests(quoteRequestBody())
+      expectTokenDeposit()
       expect(quote).toEqual(expectedQuote())
     })
 
     test('should quote a same-chain swap when the destination chain is omitted', async () => {
-      stubEvmAccount()
+      stubTokenDeposit()
       routeFetch(fetchMock)
       const protocol = createProtocol(new WalletAccountEvm())
 
       const quote = await protocol.quoteSwidge({ fromToken: BASE_USDC, toToken: 'native', fromTokenAmount: 5_000_000n })
 
       expectRequests(quoteRequestBody({ destinationAsset: BASE_ETH_ASSET }))
+      expectTokenDeposit()
       expect(quote).toEqual(expectedQuote({ fees: [networkFee(), { ...PROTOCOL_FEE, token: BASE_ETH_ASSET, chain: 'base' }] }))
     })
 
     test('should bridge the same token to its counterpart on the destination chain', async () => {
-      stubEvmAccount()
+      stubTokenDeposit()
       routeFetch(fetchMock)
       const protocol = createProtocol(new WalletAccountEvm())
 
       const quote = await protocol.quoteSwidge({ ...EXACT_IN, toToken: BASE_USDC })
 
       expectRequests(quoteRequestBody())
+      expectTokenDeposit()
       expect(quote).toEqual(expectedQuote())
     })
 
     test('should throw an invalid token error if a bridged token has no counterpart on the destination chain', async () => {
       const KAITO = '0x98d0baa52b2d063e780de12f615f963fe8537553'
-      stubEvmAccount()
+      stubEvmNetwork()
       routeFetch(fetchMock)
       const protocol = createProtocol(new WalletAccountEvm())
 
@@ -360,11 +421,12 @@ describe('NearIntentsSwidgeProtocol', () => {
       await expect(promise).rejects.toBeInstanceOf(InvalidTokenError)
       await expect(promise).rejects.toMatchObject({ message: `The token '${KAITO}' is not supported by 1Click on chain 'arb'.` })
       expectTokenRequestOnly()
+      expectEvmNetworkReadOnly()
     })
 
     test('should throw an invalid token error if 1Click does not list the destination token on the destination chain', async () => {
       const KAITO = '0x98d0baa52b2d063e780de12f615f963fe8537553'
-      stubEvmAccount()
+      stubEvmNetwork()
       routeFetch(fetchMock)
       const protocol = createProtocol(new WalletAccountEvm())
 
@@ -373,6 +435,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       await expect(promise).rejects.toBeInstanceOf(InvalidTokenError)
       await expect(promise).rejects.toMatchObject({ message: `The token '${KAITO}' is not supported by 1Click on chain 'arb'.` })
       expectTokenRequestOnly()
+      expectEvmNetworkReadOnly()
     })
 
     test.each([
@@ -380,30 +443,32 @@ describe('NearIntentsSwidgeProtocol', () => {
       ['no expiry for a malformed quote deadline', { deadline: 'dummy-deadline' }, undefined],
       ['no expiry for a quote deadline that is not a string', { deadline: 1797426000 }, undefined]
     ])('should return %s', async (_, QUOTE, EXPECTED_EXPIRY) => {
-      stubEvmAccount()
+      stubTokenDeposit()
       routeFetch(fetchMock, { quote: (request) => quoteResponse(request, { quote: QUOTE }) })
       const protocol = createProtocol(new WalletAccountEvm())
 
       const quote = await protocol.quoteSwidge(EXACT_IN)
 
       expectRequests(quoteRequestBody())
+      expectTokenDeposit()
       expect(quote).toEqual(expectedQuote({ expiry: EXPECTED_EXPIRY }))
     })
 
     test('should itemise no protocol fee if the quote has no withdrawal fee', async () => {
-      stubEvmAccount()
+      stubTokenDeposit()
       routeFetch(fetchMock, { quote: (request) => quoteResponse(request, { quote: { withdrawFee: undefined } }) })
       const protocol = createProtocol(new WalletAccountEvm())
 
       const quote = await protocol.quoteSwidge(EXACT_IN)
 
       expectRequests(quoteRequestBody())
+      expectTokenDeposit()
       expect(quote).toEqual(expectedQuote({ fees: [networkFee()] }))
     })
 
     test('should reuse the 1Click token list within the cache ttl', async () => {
       const BASE_URL = 'https://dummy-cache-proxy.example'
-      stubEvmAccount()
+      stubTokenDeposit()
       routeFetch(fetchMock)
       const protocol = createProtocol(new WalletAccountEvm(), { baseUrl: BASE_URL, tokenCacheTtlMs: undefined })
       await protocol.quoteSwidge(EXACT_IN)
@@ -414,12 +479,16 @@ describe('NearIntentsSwidgeProtocol', () => {
       expect(fetchMock).toHaveBeenNthCalledWith(1, `${BASE_URL}/v0/tokens`, fetchInit('GET'))
       expect(fetchMock).toHaveBeenNthCalledWith(2, `${BASE_URL}/v0/quote`, fetchInit('POST', { body: quoteRequestBody() }))
       expect(fetchMock).toHaveBeenNthCalledWith(3, `${BASE_URL}/v0/quote`, fetchInit('POST', { body: quoteRequestBody() }))
+      expectEvmAccountReads()
+      expect(quoteTransferMock).toHaveBeenCalledTimes(2)
+      expect(quoteTransferMock).toHaveBeenNthCalledWith(1, { token: BASE_USDC, recipient: EVM_ADDRESS, amount: 5_000_000n })
+      expect(quoteTransferMock).toHaveBeenNthCalledWith(2, { token: BASE_USDC, recipient: EVM_ADDRESS, amount: 5_000_000n })
       expect(quote).toEqual(expectedQuote())
     })
 
     test('should throw an invalid token error if 1Click does not list the token on the chain', async () => {
       const TOKEN = '0x0000000000000000000000000000000000000001'
-      stubEvmAccount()
+      stubEvmNetwork()
       routeFetch(fetchMock)
       const protocol = createProtocol(new WalletAccountEvm())
 
@@ -428,10 +497,11 @@ describe('NearIntentsSwidgeProtocol', () => {
       await expect(promise).rejects.toBeInstanceOf(InvalidTokenError)
       await expect(promise).rejects.toMatchObject({ message: `The token '${TOKEN}' is not supported by 1Click on chain 'base'.` })
       expectTokenRequestOnly()
+      expectEvmNetworkReadOnly()
     })
 
     test('should throw an invalid token error if a 1Click asset id is on another chain', async () => {
-      stubEvmAccount()
+      stubEvmNetwork()
       routeFetch(fetchMock)
       const protocol = createProtocol(new WalletAccountEvm())
 
@@ -440,10 +510,11 @@ describe('NearIntentsSwidgeProtocol', () => {
       await expect(promise).rejects.toBeInstanceOf(InvalidTokenError)
       await expect(promise).rejects.toMatchObject({ message: `The 1Click asset '${ARB_USDC_ASSET}' is on chain 'arb', not 'base'.` })
       expectTokenRequestOnly()
+      expectEvmNetworkReadOnly()
     })
 
     test('should throw a value error for a malformed 1Click asset id', async () => {
-      stubEvmAccount()
+      stubEvmNetwork()
       routeFetch(fetchMock)
       const protocol = createProtocol(new WalletAccountEvm())
 
@@ -452,10 +523,11 @@ describe('NearIntentsSwidgeProtocol', () => {
       await expect(promise).rejects.toBeInstanceOf(ValueError)
       await expect(promise).rejects.toMatchObject({ message: "The 1Click asset id 'nep141:bad id' is not well-formed (expected 'nep141:...', 'nep245:...' or 'nep171:...')." })
       expectTokenRequestOnly()
+      expectEvmNetworkReadOnly()
     })
 
     test('should throw a value error if the source and destination token are the same asset', async () => {
-      stubEvmAccount()
+      stubEvmNetwork()
       routeFetch(fetchMock)
       const protocol = createProtocol(new WalletAccountEvm())
 
@@ -464,6 +536,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       await expect(promise).rejects.toBeInstanceOf(ValueError)
       await expect(promise).rejects.toMatchObject({ message: 'The source and destination token are the same asset.' })
       expectTokenRequestOnly()
+      expectEvmNetworkReadOnly()
     })
 
     describe('amounts and slippage', () => {
@@ -487,13 +560,14 @@ describe('NearIntentsSwidgeProtocol', () => {
         ['the configured default slippage', { defaultSlippage: 0.005 }, {}, 50],
         ['the slippage option over the configuration', { defaultSlippage: 0.005 }, { slippage: 0.02 }, 200]
       ])('should send %s in basis points', async (_, CONFIG, OPTIONS, SLIPPAGE_BPS) => {
-        stubEvmAccount()
+        stubTokenDeposit()
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountEvm(), CONFIG)
 
         const quote = await protocol.quoteSwidge({ ...EXACT_IN, ...OPTIONS })
 
         expectRequests(quoteRequestBody({ slippageTolerance: SLIPPAGE_BPS }))
+        expectTokenDeposit()
         expect(quote).toEqual(expectedQuote())
       })
 
@@ -510,17 +584,19 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: "The quoted minimum output 4944241 is below the 'minAmountOut' option 4944242."
         })
         expectRequests(quoteRequestBody())
+        expectEvmAccountReads()
         expect(quoteTransferMock).not.toHaveBeenCalled()
       })
 
       test('should accept a quoted minimum output equal to the minimum amount out', async () => {
-        stubEvmAccount()
+        stubTokenDeposit()
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountEvm())
 
         const quote = await protocol.quoteSwidge({ ...EXACT_IN, minAmountOut: 4_944_241n })
 
         expectRequests(quoteRequestBody())
+        expectTokenDeposit()
         expect(quote).toEqual(expectedQuote())
       })
     })
@@ -530,14 +606,15 @@ describe('NearIntentsSwidgeProtocol', () => {
         ['EXACT_INPUT with the input amount', { ...EXACT_IN, swapType: 'EXACT_INPUT' }, quoteRequestBody(), 'EXACT_INPUT'],
         ['EXACT_OUTPUT with the output amount', { ...EXACT_OUT, swapType: 'EXACT_OUTPUT' }, quoteRequestBody({ swapType: 'EXACT_OUTPUT', amount: '4000000' }), 'EXACT_OUTPUT']
       ])('should accept %s', async (_, OPTIONS, BODY, SWAP_TYPE) => {
-        stubEvmAccount()
+        stubTokenDeposit()
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountEvm())
 
         const quote = await protocol.quoteSwidge(OPTIONS)
 
         expectRequests(BODY)
-        expect(quote.swapType).toBe(SWAP_TYPE)
+        expectTokenDeposit()
+        expect(quote).toEqual(expectedQuote({ swapType: SWAP_TYPE }))
       })
 
       test.each([
@@ -555,13 +632,14 @@ describe('NearIntentsSwidgeProtocol', () => {
       })
 
       test('should quote a FLEX_INPUT swidge with its minimum input', async () => {
-        stubEvmAccount()
+        stubTokenDeposit()
         routeFetch(fetchMock, { quote: (request) => quoteResponse(request, { quote: { minAmountIn: '4950000' } }) })
         const protocol = createProtocol(new WalletAccountEvm())
 
         const quote = await protocol.quoteSwidge({ ...EXACT_IN, swapType: 'FLEX_INPUT' })
 
         expectRequests(quoteRequestBody({ swapType: 'FLEX_INPUT' }))
+        expectTokenDeposit()
         expect(quote).toEqual(expectedQuote({ swapType: 'FLEX_INPUT', minAmountIn: 4_950_000n }))
       })
 
@@ -570,18 +648,19 @@ describe('NearIntentsSwidgeProtocol', () => {
         ['an exact-out swidge', EXACT_OUT, quoteRequestBody({ swapType: 'EXACT_OUTPUT', amount: '4000000' }), 'EXACT_OUTPUT'],
         ['an exact-in swidge with an EXACT_INPUT swap type', { ...EXACT_IN, swapType: 'EXACT_INPUT' }, quoteRequestBody(), 'EXACT_INPUT']
       ])('should apply a FLEX_INPUT configuration to %s', async (_, OPTIONS, BODY, SWAP_TYPE) => {
-        stubEvmAccount()
+        stubTokenDeposit()
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountEvm(), { swapType: 'FLEX_INPUT' })
 
         const quote = await protocol.quoteSwidge(OPTIONS)
 
         expectRequests(BODY)
-        expect(quote.swapType).toBe(SWAP_TYPE)
+        expectTokenDeposit()
+        expect(quote).toEqual(expectedQuote({ swapType: SWAP_TYPE }))
       })
 
       test('should use the input amount as minimum input if the quote has none', async () => {
-        stubEvmAccount()
+        stubTokenDeposit()
         routeFetch(fetchMock, {
           quote: (request) => quoteResponse(request, { quote: { amountIn: '4050000', minAmountIn: undefined, amountOut: '4000000', minAmountOut: '4000000', timeEstimate: undefined } })
         })
@@ -590,6 +669,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         const quote = await protocol.quoteSwidge(EXACT_OUT)
 
         expectRequests(quoteRequestBody({ swapType: 'EXACT_OUTPUT', amount: '4000000' }))
+        expectTokenDeposit(4_050_000n)
         expect(quote).toEqual(expectedQuote({
           fromTokenAmount: 4_050_000n,
           toTokenAmount: 4_000_000n,
@@ -603,24 +683,26 @@ describe('NearIntentsSwidgeProtocol', () => {
 
     describe('confidentiality and authentication', () => {
       test('should quote publicly in pure keyless mode', async () => {
-        stubEvmAccount()
+        stubTokenDeposit()
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountEvm(), { baseUrl: undefined })
 
         const quote = await protocol.quoteSwidge(EXACT_IN)
 
         expectRequests(quoteRequestBody({ confidentiality: 'public' }), { baseUrl: DEFAULT_BASE_URL })
+        expectTokenDeposit()
         expect(quote).toEqual(expectedQuote({ confidential: false, confidentiality: 'public' }))
       })
 
       test('should send the api key and quote confidentially with an api key', async () => {
-        stubEvmAccount()
+        stubTokenDeposit()
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountEvm(), { baseUrl: undefined, apiKey: DUMMY_API_KEY })
 
         const quote = await protocol.quoteSwidge(EXACT_IN)
 
         expectRequests(quoteRequestBody(), { baseUrl: DEFAULT_BASE_URL, apiKey: DUMMY_API_KEY })
+        expectTokenDeposit()
         expect(quote).toEqual(expectedQuote())
       })
 
@@ -630,13 +712,14 @@ describe('NearIntentsSwidgeProtocol', () => {
         ['the confidential option over the configuration', { confidential: false }, { confidential: true }, DUMMY_PROXY_URL, 'basic'],
         ['the confidential configuration over a keyless default', { baseUrl: undefined, confidential: true }, {}, DEFAULT_BASE_URL, 'basic']
       ])('should apply %s', async (_, CONFIG, OPTIONS, BASE_URL, CONFIDENTIALITY) => {
-        stubEvmAccount()
+        stubTokenDeposit()
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountEvm(), CONFIG)
 
         const quote = await protocol.quoteSwidge({ ...EXACT_IN, ...OPTIONS })
 
         expectRequests(quoteRequestBody({ confidentiality: CONFIDENTIALITY }), { baseUrl: BASE_URL })
+        expectTokenDeposit()
         expect(quote).toEqual(expectedQuote({ confidential: CONFIDENTIALITY === 'basic', confidentiality: CONFIDENTIALITY }))
       })
 
@@ -655,6 +738,7 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: "1Click requires partner authentication for confidential swaps (User authentication is required for confidential intent quotes). Configure a partner API key ('apiKey'), or a proxy ('baseUrl') or 'quoteProvider' that adds one; or set 'confidential: false' to swap publicly. Nothing was sent."
         })
         expectRequests(quoteRequestBody())
+        expectEvmAccountReads()
       })
 
       test('should throw a 1Click api error for a 401 on a public quote', async () => {
@@ -671,6 +755,7 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: '1Click API POST /v0/quote failed with HTTP 401: User authentication is required for confidential intent quotes. Check the API key.'
         })
         expectRequests(quoteRequestBody({ confidentiality: 'public' }))
+        expectEvmAccountReads()
       })
 
       test('should throw a 1Click api error for a 401 unrelated to confidentiality', async () => {
@@ -686,6 +771,7 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: '1Click API POST /v0/quote failed with HTTP 401: Invalid API key. Check the API key.'
         })
         expectRequests(quoteRequestBody())
+        expectEvmAccountReads()
       })
 
       test.each([
@@ -706,10 +792,13 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: `1Click rejected a confidential FLEX_INPUT swap (${API_MESSAGE}) (correlationId: dummy-correlation-id). Use an exact-in swap, or set 'confidential: false' for this FLEX_INPUT swap. Nothing was sent.`
         })
         expectRequests(quoteRequestBody({ swapType: 'FLEX_INPUT' }))
+        expectEvmAccountReads()
       })
     })
 
     describe('1Click quote rejections', () => {
+      const ROUTE = "USDC on 'base' -> USDC on 'arb'"
+
       test.each([
         ['an invalid recipient', loadFixture('error-recipient-not-valid.json'), 400,
           `1Click rejected the recipient '${EVM_ADDRESS}': it must be a valid address on 'arb' (recipient is not valid) (correlationId: 11b66ce6-9261-4ef6-9cd6-8c89db9da319)`],
@@ -739,6 +828,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expect(promise).rejects.toBeInstanceOf(OneClickRequestError)
         await expect(promise).rejects.toMatchObject({ method: 'POST', path: '/v0/quote', status: STATUS, apiMessage: BODY.message, message: MESSAGE })
         expectRequests(quoteRequestBody())
+        expectEvmAccountReads()
       })
 
       test.each([
@@ -757,6 +847,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expect(promise).rejects.toBeInstanceOf(OneClickRequestError)
         await expect(promise).rejects.toMatchObject({ status: 400, correlationId: 'dummy-correlation-id', message: MESSAGE })
         expectRequests(quoteRequestBody({ appFees: APP_FEES }))
+        expectEvmAccountReads()
       })
 
       test('should throw a 1Click api error for a server error, without a retry', async () => {
@@ -773,6 +864,7 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: '1Click API POST /v0/quote failed with HTTP 503: dummy-unavailable.'
         })
         expectRequests(quoteRequestBody())
+        expectEvmAccountReads()
       })
 
       test('should throw a 1Click api error if the quote request cannot reach 1Click', async () => {
@@ -788,12 +880,13 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: '1Click API POST /v0/quote could not be reached.'
         })
         expectRequests(quoteRequestBody())
+        expectEvmAccountReads()
       })
     })
 
     describe('quote provider', () => {
       test('should request the quote from the quote provider and the tokens from 1Click', async () => {
-        stubEvmAccount()
+        stubTokenDeposit()
         routeFetch(fetchMock)
         quoteProviderMock.mockImplementation(async (request) => quoteResponse(request))
         const protocol = createProtocol(new WalletAccountEvm(), { baseUrl: undefined, quoteProvider: quoteProviderMock })
@@ -803,11 +896,12 @@ describe('NearIntentsSwidgeProtocol', () => {
         expectTokenRequestOnly({ baseUrl: DEFAULT_BASE_URL })
         expect(quoteProviderMock).toHaveBeenCalledTimes(1)
         expect(quoteProviderMock).toHaveBeenCalledWith(quoteRequestBody())
+        expectTokenDeposit()
         expect(quote).toEqual(expectedQuote())
       })
 
       test('should pass the quote provider a copy of the request', async () => {
-        stubEvmAccount()
+        stubTokenDeposit()
         routeFetch(fetchMock)
         quoteProviderMock.mockImplementation(async (request) => {
           const response = quoteResponse(request)
@@ -820,20 +914,26 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         expectTokenRequestOnly()
         expect(quoteProviderMock).toHaveBeenCalledTimes(1)
+        // The provider changed the recipient of its copy (jest records that object); the quote still matches the request the module built.
+        expect(quoteProviderMock).toHaveBeenCalledWith(quoteRequestBody({ recipient: 'dummy-recipient' }))
+        expectTokenDeposit()
         expect(quote).toEqual(expectedQuote())
       })
 
       test('should pass through a wdk error of the quote contract', async () => {
-        const ERROR = new ValueError('dummy-invalid-request')
+        const DUMMY_ERROR = new ValueError('dummy-invalid-request')
         stubEvmAccount()
         routeFetch(fetchMock)
-        quoteProviderMock.mockRejectedValue(ERROR)
+        quoteProviderMock.mockRejectedValue(DUMMY_ERROR)
         const protocol = createProtocol(new WalletAccountEvm(), { quoteProvider: quoteProviderMock })
 
         const promise = protocol.quoteSwidge(EXACT_IN)
 
-        await expect(promise).rejects.toBe(ERROR)
+        await expect(promise).rejects.toBe(DUMMY_ERROR)
+        expectTokenRequestOnly()
+        expect(quoteProviderMock).toHaveBeenCalledTimes(1)
         expect(quoteProviderMock).toHaveBeenCalledWith(quoteRequestBody())
+        expectEvmAccountReads()
       })
 
       test.each([
@@ -842,24 +942,27 @@ describe('NearIntentsSwidgeProtocol', () => {
         ['a wdk error outside the quote contract', new TimeoutError('dummy-timeout'), 'The quoteProvider failed: dummy-timeout'],
         ['a thrown string', 'dummy-failure', 'The quoteProvider failed: dummy-failure'],
         ['a thrown object without a message', { status: 500 }, 'The quoteProvider failed: [object Object]']
-      ])('should wrap %s in a provider error', async (_, ERROR, MESSAGE) => {
+      ])('should wrap %s in a provider error', async (_, DUMMY_ERROR, MESSAGE) => {
         stubEvmAccount()
         routeFetch(fetchMock)
-        quoteProviderMock.mockRejectedValue(ERROR)
+        quoteProviderMock.mockRejectedValue(DUMMY_ERROR)
         const protocol = createProtocol(new WalletAccountEvm(), { quoteProvider: quoteProviderMock })
 
         const promise = protocol.quoteSwidge(EXACT_IN)
 
         await expect(promise).rejects.toBeInstanceOf(ProviderError)
-        await expect(promise).rejects.toMatchObject({ reason: 'QUOTE_PROVIDER_ERROR', cause: ERROR, message: MESSAGE })
+        await expect(promise).rejects.toMatchObject({ reason: 'QUOTE_PROVIDER_ERROR', cause: DUMMY_ERROR, message: MESSAGE })
+        expectTokenRequestOnly()
+        expect(quoteProviderMock).toHaveBeenCalledTimes(1)
         expect(quoteProviderMock).toHaveBeenCalledWith(quoteRequestBody())
+        expectEvmAccountReads()
       })
 
       test('should throw a confidential swap error if the quote provider relays a confidential 401', async () => {
-        const ERROR = Object.assign(new Error('User authentication is required for confidential intent quotes'), { status: 401 })
+        const DUMMY_ERROR = Object.assign(new Error('User authentication is required for confidential intent quotes'), { status: 401 })
         stubEvmAccount()
         routeFetch(fetchMock)
-        quoteProviderMock.mockRejectedValue(ERROR)
+        quoteProviderMock.mockRejectedValue(DUMMY_ERROR)
         const protocol = createProtocol(new WalletAccountEvm(), { quoteProvider: quoteProviderMock })
 
         const promise = protocol.quoteSwidge(EXACT_IN)
@@ -868,16 +971,20 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expect(promise).rejects.toMatchObject({
           reason: ConfidentialSwapErrorReason.AUTHENTICATION_REQUIRED,
           status: 401,
-          cause: ERROR,
+          cause: DUMMY_ERROR,
           message: "1Click requires partner authentication for confidential swaps (User authentication is required for confidential intent quotes). Configure a partner API key ('apiKey'), or a proxy ('baseUrl') or 'quoteProvider' that adds one; or set 'confidential: false' to swap publicly. Nothing was sent."
         })
+        expectTokenRequestOnly()
+        expect(quoteProviderMock).toHaveBeenCalledTimes(1)
+        expect(quoteProviderMock).toHaveBeenCalledWith(quoteRequestBody())
+        expectEvmAccountReads()
       })
 
       test('should throw a confidential swap error if the quote provider relays an authentication message without a status', async () => {
-        const ERROR = new Error('Authentication is required for confidential quotes')
+        const DUMMY_ERROR = new Error('Authentication is required for confidential quotes')
         stubEvmAccount()
         routeFetch(fetchMock)
-        quoteProviderMock.mockRejectedValue(ERROR)
+        quoteProviderMock.mockRejectedValue(DUMMY_ERROR)
         const protocol = createProtocol(new WalletAccountEvm(), { quoteProvider: quoteProviderMock })
 
         const promise = protocol.quoteSwidge(EXACT_IN)
@@ -886,9 +993,13 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expect(promise).rejects.toMatchObject({
           reason: ConfidentialSwapErrorReason.AUTHENTICATION_REQUIRED,
           status: undefined,
-          cause: ERROR,
+          cause: DUMMY_ERROR,
           message: "1Click requires partner authentication for confidential swaps (Authentication is required for confidential quotes). Configure a partner API key ('apiKey'), or a proxy ('baseUrl') or 'quoteProvider' that adds one; or set 'confidential: false' to swap publicly. Nothing was sent."
         })
+        expectTokenRequestOnly()
+        expect(quoteProviderMock).toHaveBeenCalledTimes(1)
+        expect(quoteProviderMock).toHaveBeenCalledWith(quoteRequestBody())
+        expectEvmAccountReads()
       })
 
       test('should verify the signature of the quote provider response', async () => {
@@ -900,7 +1011,10 @@ describe('NearIntentsSwidgeProtocol', () => {
         const promise = protocol.quoteSwidge(EXACT_IN)
 
         await expectVerificationError(promise, QuoteVerificationErrorReason.INVALID_SIGNATURE, 'its 1Click signature did not verify')
+        expectTokenRequestOnly()
+        expect(quoteProviderMock).toHaveBeenCalledTimes(1)
         expect(quoteProviderMock).toHaveBeenCalledWith(quoteRequestBody())
+        expectEvmAccountReads()
       })
     })
 
@@ -913,7 +1027,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         const promise = protocol.quoteSwidge(EXACT_IN)
 
         await expectVerificationError(promise, QuoteVerificationErrorReason.INVALID_RESPONSE, 'the response has no quote or quoteRequest')
-        expectRequests(quoteRequestBody())
+        expectRejectedQuote(quoteRequestBody())
       })
 
       test('should throw a quote verification error if the response is not an object', async () => {
@@ -929,7 +1043,7 @@ describe('NearIntentsSwidgeProtocol', () => {
           correlationId: undefined,
           message: 'Unusable 1Click quote: the response has no quote or quoteRequest. Nothing was sent.'
         })
-        expectRequests(quoteRequestBody())
+        expectRejectedQuote(quoteRequestBody())
       })
 
       test('should throw a quote verification error if the response has no quote request', async () => {
@@ -946,6 +1060,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         const promise = protocol.quoteSwidge(EXACT_IN)
 
         await expectVerificationError(promise, QuoteVerificationErrorReason.INVALID_RESPONSE, 'the response has no quote or quoteRequest')
+        expectRejectedQuote(quoteRequestBody())
       })
 
       test.each(['amountIn', 'amountOut', 'minAmountOut'])('should throw a quote verification error if %s is not an integer amount', async (FIELD) => {
@@ -956,6 +1071,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         const promise = protocol.quoteSwidge(EXACT_IN)
 
         await expectVerificationError(promise, QuoteVerificationErrorReason.INVALID_RESPONSE, `quote.${FIELD} is not an integer amount`)
+        expectRejectedQuote(quoteRequestBody())
       })
 
       test('should throw a quote verification error if the referral is not the requested one', async () => {
@@ -966,6 +1082,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         const promise = protocol.quoteSwidge(EXACT_IN)
 
         await expectVerificationError(promise, QuoteVerificationErrorReason.QUOTE_MISMATCH, "the quote's referral 'dummy-referral' is not 'tether-wdk'")
+        expectRejectedQuote(quoteRequestBody())
       })
 
       test('should throw a quote verification error if the quote is not signed', async () => {
@@ -982,6 +1099,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         const promise = protocol.quoteSwidge(EXACT_IN)
 
         await expectVerificationError(promise, QuoteVerificationErrorReason.INVALID_SIGNATURE, 'it is not signed')
+        expectRejectedQuote(quoteRequestBody())
       })
 
       test('should throw a quote verification error if a field changed after signing', async () => {
@@ -998,6 +1116,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         const promise = protocol.quoteSwidge(EXACT_IN)
 
         await expectVerificationError(promise, QuoteVerificationErrorReason.INVALID_SIGNATURE, 'its 1Click signature did not verify')
+        expectRejectedQuote(quoteRequestBody())
       })
 
       test('should verify quotes against the built-in 1Click key by default', async () => {
@@ -1008,6 +1127,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         const promise = protocol.quoteSwidge(EXACT_IN)
 
         await expectVerificationError(promise, QuoteVerificationErrorReason.INVALID_SIGNATURE, 'its 1Click signature did not verify')
+        expectRejectedQuote(quoteRequestBody())
       })
 
       test('should explain the known 1Click issue when a Bitcoin quote does not verify', async () => {
@@ -1019,7 +1139,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         await expectVerificationError(promise, QuoteVerificationErrorReason.INVALID_SIGNATURE, 'its 1Click signature did not verify',
           ' This is likely the known 1Click issue: quotes with Bitcoin as the source or the destination currently fail signature verification, so Bitcoin is blocked until 1Click fixes it.')
-        expectRequests(quoteRequestBody({ destinationAsset: BTC_ASSET, recipient: BTC_ADDRESS }))
+        expectRejectedQuote(quoteRequestBody({ destinationAsset: BTC_ASSET, recipient: BTC_ADDRESS }))
       })
 
       test.each([
@@ -1037,7 +1157,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         await expectVerificationError(promise, QuoteVerificationErrorReason.INVALID_SIGNATURE, 'its 1Click signature did not verify',
           ` The asset '${DEPRECATED_ASSET}' is marked deprecated by 1Click, and quotes for deprecated assets fail signature verification.${SUGGESTION}`)
-        expectRequests(quoteRequestBody({ destinationAsset: DEPRECATED_ASSET }))
+        expectRejectedQuote(quoteRequestBody({ destinationAsset: DEPRECATED_ASSET }))
       })
 
       test.each([
@@ -1061,8 +1181,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         const promise = protocol.quoteSwidge(EXACT_IN)
 
         await expectVerificationError(promise, QuoteVerificationErrorReason.QUOTE_MISMATCH, PROBLEM)
-        expectRequests(quoteRequestBody())
-        expect(quoteTransferMock).not.toHaveBeenCalled()
+        expectRejectedQuote(quoteRequestBody())
       })
 
       test('should treat a missing echoed confidentiality as public', async () => {
@@ -1079,6 +1198,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         const promise = protocol.quoteSwidge(EXACT_IN)
 
         await expectVerificationError(promise, QuoteVerificationErrorReason.QUOTE_MISMATCH, "the quote's confidentiality 'public' is not the requested 'basic'")
+        expectRejectedQuote(quoteRequestBody())
       })
 
       test('should throw a quote verification error if a public request is answered confidentially', async () => {
@@ -1089,16 +1209,18 @@ describe('NearIntentsSwidgeProtocol', () => {
         const promise = protocol.quoteSwidge({ ...EXACT_IN, confidential: false })
 
         await expectVerificationError(promise, QuoteVerificationErrorReason.QUOTE_MISMATCH, "the quote's confidentiality 'basic' is not the requested 'public'")
+        expectRejectedQuote(quoteRequestBody({ confidentiality: 'public' }))
       })
 
       test('should accept an echoed 0x recipient in another letter case', async () => {
-        stubEvmAccount()
+        stubTokenDeposit()
         routeFetch(fetchMock, { quote: (request) => quoteResponse(request, { quoteRequest: { recipient: EVM_ADDRESS.toLowerCase(), refundTo: EVM_ADDRESS.toUpperCase().replace('0X', '0x') } }) })
         const protocol = createProtocol(new WalletAccountEvm())
 
         const quote = await protocol.quoteSwidge(EXACT_IN)
 
         expectRequests(quoteRequestBody())
+        expectTokenDeposit()
         expect(quote).toEqual(expectedQuote())
       })
 
@@ -1110,6 +1232,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         const promise = protocol.quoteSwidge(EXACT_IN)
 
         await expectVerificationError(promise, QuoteVerificationErrorReason.QUOTE_MISMATCH, 'the quoted input is zero')
+        expectRejectedQuote(quoteRequestBody())
       })
 
       test('should throw a quote verification error if the quoted input differs from an exact input', async () => {
@@ -1120,6 +1243,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         const promise = protocol.quoteSwidge(EXACT_IN)
 
         await expectVerificationError(promise, QuoteVerificationErrorReason.QUOTE_MISMATCH, 'the quoted input 5000001 differs from the requested 5000000')
+        expectRejectedQuote(quoteRequestBody())
       })
 
       test('should throw a quote verification error if the quoted input differs from a FLEX_INPUT amount', async () => {
@@ -1130,6 +1254,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         const promise = protocol.quoteSwidge({ ...EXACT_IN, swapType: 'FLEX_INPUT' })
 
         await expectVerificationError(promise, QuoteVerificationErrorReason.QUOTE_MISMATCH, 'the quoted input 4000000 differs from the requested 5000000')
+        expectRejectedQuote(quoteRequestBody({ swapType: 'FLEX_INPUT' }))
       })
 
       test('should throw a quote verification error if the FLEX_INPUT minimum input exceeds the input', async () => {
@@ -1140,6 +1265,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         const promise = protocol.quoteSwidge({ ...EXACT_IN, swapType: 'FLEX_INPUT' })
 
         await expectVerificationError(promise, QuoteVerificationErrorReason.QUOTE_MISMATCH, 'the quoted min. input 5000001 exceeds the input 5000000')
+        expectRejectedQuote(quoteRequestBody({ swapType: 'FLEX_INPUT' }))
       })
 
       test.each([
@@ -1153,6 +1279,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         const promise = protocol.quoteSwidge(EXACT_OUT)
 
         await expectVerificationError(promise, QuoteVerificationErrorReason.QUOTE_MISMATCH, PROBLEM)
+        expectRejectedQuote(quoteRequestBody({ swapType: 'EXACT_OUTPUT', amount: '4000000' }))
       })
 
       test('should throw a quote verification error if the minimum output exceeds the output', async () => {
@@ -1163,19 +1290,21 @@ describe('NearIntentsSwidgeProtocol', () => {
         const promise = protocol.quoteSwidge(EXACT_IN)
 
         await expectVerificationError(promise, QuoteVerificationErrorReason.QUOTE_MISMATCH, 'the quoted min. output 4994184 exceeds the output 4994183')
+        expectRejectedQuote(quoteRequestBody())
       })
     })
 
     describe('app fees and referral', () => {
       test('should send the app fees and itemise them as affiliate fees', async () => {
         const APP_FEES = [{ recipient: 'dummy-fees.near', fee: 50 }, { recipient: 'dummy-other.near', fee: 25 }]
-        stubEvmAccount()
+        stubTokenDeposit()
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountEvm(), { appFees: [{ recipient: ' dummy-fees.near ', fee: 50n }, { recipient: 'dummy-other.near', fee: 25 }] })
 
         const quote = await protocol.quoteSwidge(EXACT_IN)
 
         expectRequests(quoteRequestBody({ appFees: APP_FEES }))
+        expectTokenDeposit()
         expect(quote).toEqual(expectedQuote({
           fees: [
             networkFee(),
@@ -1188,29 +1317,40 @@ describe('NearIntentsSwidgeProtocol', () => {
       })
 
       test('should send no app fees for an empty app fee list', async () => {
-        stubEvmAccount()
+        stubTokenDeposit()
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountEvm(), { appFees: [] })
 
         const quote = await protocol.quoteSwidge(EXACT_IN)
 
         expectRequests(quoteRequestBody())
+        expectTokenDeposit()
         expect(quote).toEqual(expectedQuote())
       })
 
       test.each([
-        ['the keyless limit', { baseUrl: undefined }, 475, DEFAULT_BASE_URL, 'public'],
-        ['the authenticated limit', {}, 500, DUMMY_PROXY_URL, 'basic']
-      ])('should send app fees at %s', async (_, CONFIG, FEE, BASE_URL, CONFIDENTIALITY) => {
+        ['the keyless limit', { baseUrl: undefined }, 475, 237_500n, DEFAULT_BASE_URL, 'public'],
+        ['the authenticated limit', {}, 500, 250_000n, DUMMY_PROXY_URL, 'basic']
+      ])('should send app fees at %s', async (_, CONFIG, FEE, AFFILIATE_FEE, BASE_URL, CONFIDENTIALITY) => {
         const APP_FEES = [{ recipient: 'dummy-fees.near', fee: FEE }]
-        stubEvmAccount()
+        stubTokenDeposit()
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountEvm(), { ...CONFIG, appFees: APP_FEES })
 
         const quote = await protocol.quoteSwidge(EXACT_IN)
 
         expectRequests(quoteRequestBody({ confidentiality: CONFIDENTIALITY, appFees: APP_FEES }), { baseUrl: BASE_URL })
-        expect(quote.appFeesEchoed).toEqual(APP_FEES)
+        expectTokenDeposit()
+        expect(quote).toEqual(expectedQuote({
+          fees: [
+            networkFee(),
+            PROTOCOL_FEE,
+            { type: 'affiliate', amount: AFFILIATE_FEE, token: BASE_USDC_ASSET, chain: 'base', included: true, description: `App fee of ${FEE} bps for dummy-fees.near.` }
+          ],
+          confidential: CONFIDENTIALITY === 'basic',
+          confidentiality: CONFIDENTIALITY,
+          appFeesEchoed: APP_FEES
+        }))
       })
 
       test.each([
@@ -1218,13 +1358,14 @@ describe('NearIntentsSwidgeProtocol', () => {
         ['rounded up', 26]
       ])('should accept a keyless app fee echoed at half, %s', async (_, ECHOED_FEE) => {
         const APP_FEES = [{ recipient: 'dummy-fees.near', fee: 51 }]
-        stubEvmAccount()
+        stubTokenDeposit()
         routeFetch(fetchMock, { quote: (request) => quoteResponse(request, { quoteRequest: { appFees: [{ recipient: 'dummy-fees.near', fee: ECHOED_FEE }] } }) })
         const protocol = createProtocol(new WalletAccountEvm(), { baseUrl: undefined, appFees: APP_FEES })
 
         const quote = await protocol.quoteSwidge(EXACT_IN)
 
         expectRequests(quoteRequestBody({ confidentiality: 'public', appFees: APP_FEES }), { baseUrl: DEFAULT_BASE_URL })
+        expectTokenDeposit()
         expect(quote).toEqual(expectedQuote({
           fees: [
             networkFee(),
@@ -1238,16 +1379,16 @@ describe('NearIntentsSwidgeProtocol', () => {
       })
 
       test.each([
-        ['keyless, below half', { baseUrl: undefined }, [{ recipient: 'dummy-fees.near', fee: 50 }], [{ recipient: 'dummy-fees.near', fee: 24 }]],
-        ['authenticated, at half', {}, [{ recipient: 'dummy-fees.near', fee: 50 }], [{ recipient: 'dummy-fees.near', fee: 25 }]],
-        ['in another order', {}, [{ recipient: 'dummy-fees.near', fee: 50 }, { recipient: 'dummy-other.near', fee: 25 }], [{ recipient: 'dummy-other.near', fee: 25 }, { recipient: 'dummy-fees.near', fee: 50 }]],
-        ['missing', {}, [{ recipient: 'dummy-fees.near', fee: 50 }], []],
-        ['omitted', {}, [{ recipient: 'dummy-fees.near', fee: 50 }], undefined],
-        ['extra', {}, undefined, [{ recipient: 'dummy-fees.near', fee: 50 }]],
-        ['a null entry', {}, [{ recipient: 'dummy-fees.near', fee: 50 }], [null]],
-        ['a string fee', {}, [{ recipient: 'dummy-fees.near', fee: 50 }], [{ recipient: 'dummy-fees.near', fee: '50' }]],
-        ['another recipient', {}, [{ recipient: 'dummy-fees.near', fee: 50 }], [{ recipient: 'dummy-other.near', fee: 50 }]]
-      ])('should throw a quote verification error for echoed app fees %s', async (_, CONFIG, APP_FEES, ECHOED_FEES) => {
+        ['keyless, below half', { baseUrl: undefined }, [{ recipient: 'dummy-fees.near', fee: 50 }], [{ recipient: 'dummy-fees.near', fee: 24 }], DEFAULT_BASE_URL, 'public'],
+        ['authenticated, at half', {}, [{ recipient: 'dummy-fees.near', fee: 50 }], [{ recipient: 'dummy-fees.near', fee: 25 }], DUMMY_PROXY_URL, 'basic'],
+        ['in another order', {}, [{ recipient: 'dummy-fees.near', fee: 50 }, { recipient: 'dummy-other.near', fee: 25 }], [{ recipient: 'dummy-other.near', fee: 25 }, { recipient: 'dummy-fees.near', fee: 50 }], DUMMY_PROXY_URL, 'basic'],
+        ['missing', {}, [{ recipient: 'dummy-fees.near', fee: 50 }], [], DUMMY_PROXY_URL, 'basic'],
+        ['omitted', {}, [{ recipient: 'dummy-fees.near', fee: 50 }], undefined, DUMMY_PROXY_URL, 'basic'],
+        ['extra', {}, undefined, [{ recipient: 'dummy-fees.near', fee: 50 }], DUMMY_PROXY_URL, 'basic'],
+        ['a null entry', {}, [{ recipient: 'dummy-fees.near', fee: 50 }], [null], DUMMY_PROXY_URL, 'basic'],
+        ['a string fee', {}, [{ recipient: 'dummy-fees.near', fee: 50 }], [{ recipient: 'dummy-fees.near', fee: '50' }], DUMMY_PROXY_URL, 'basic'],
+        ['another recipient', {}, [{ recipient: 'dummy-fees.near', fee: 50 }], [{ recipient: 'dummy-other.near', fee: 50 }], DUMMY_PROXY_URL, 'basic']
+      ])('should throw a quote verification error for echoed app fees %s', async (_, CONFIG, APP_FEES, ECHOED_FEES, BASE_URL, CONFIDENTIALITY) => {
         stubEvmAccount()
         routeFetch(fetchMock, { quote: (request) => quoteResponse(request, { quoteRequest: { appFees: ECHOED_FEES } }) })
         const protocol = createProtocol(new WalletAccountEvm(), { ...CONFIG, appFees: APP_FEES })
@@ -1255,6 +1396,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         const promise = protocol.quoteSwidge(EXACT_IN)
 
         await expectVerificationError(promise, QuoteVerificationErrorReason.QUOTE_MISMATCH, "the quote's app fees are not the requested ones")
+        expectRejectedQuote(quoteRequestBody({ confidentiality: CONFIDENTIALITY, appFees: APP_FEES }), { baseUrl: BASE_URL })
       })
 
       test.each([
@@ -1263,13 +1405,14 @@ describe('NearIntentsSwidgeProtocol', () => {
         ['an app name cut to 46 characters', `${'a'.repeat(45)}-${'b'.repeat(4)}`, `${'a'.repeat(45)}-tether-wdk`],
         ['the placeholder app name', 'your-app-name', 'tether-wdk']
       ])('should send the referral of %s', async (_, APP_NAME, REFERRAL) => {
-        stubEvmAccount()
+        stubTokenDeposit()
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountEvm(), { appName: APP_NAME })
 
         const quote = await protocol.quoteSwidge(EXACT_IN)
 
         expectRequests(quoteRequestBody({ referral: REFERRAL }))
+        expectTokenDeposit()
         expect(quote).toEqual(expectedQuote())
       })
     })
@@ -1286,6 +1429,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         expectRequests(quoteRequestBody({ originAsset: BTC_ASSET, amount: '100000', refundTo: BTC_ADDRESS, deadline: '2026-12-16T14:00:00.000Z' }))
         expect(getAddressMock).toHaveBeenCalledTimes(1)
+        expect(getAddressMock).toHaveBeenCalledWith()
         expect(quoteSendTransactionMock).toHaveBeenCalledTimes(1)
         expect(quoteSendTransactionMock).toHaveBeenCalledWith({ to: BTC_ADDRESS, value: AMOUNT })
         expect(quote).toEqual(expectedQuote({
@@ -1297,13 +1441,14 @@ describe('NearIntentsSwidgeProtocol', () => {
       })
 
       test('should apply the configured deadline and quote waiting time', async () => {
-        stubEvmAccount()
+        stubTokenDeposit()
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountEvm(), { deadlineMs: 600_000, quoteWaitingTimeMs: 3_000 })
 
         const quote = await protocol.quoteSwidge(EXACT_IN)
 
         expectRequests(quoteRequestBody({ deadline: '2026-12-16T12:10:00.000Z', quoteWaitingTimeMs: 3_000 }))
+        expectTokenDeposit()
         expect(quote).toEqual(expectedQuote({ expiry: 1797423000 }))
       })
     })
@@ -1312,25 +1457,26 @@ describe('NearIntentsSwidgeProtocol', () => {
       test('should use the recipient and refund address options', async () => {
         const RECIPIENT = '0x71C7656EC7ab88b098defB751B7401B5f6d8976F'
         const REFUND_ADDRESS = '0xFABB0ac9d68B0B445fB7357272Ff202C5651694a'
-        stubEvmAccount()
+        stubTokenDeposit()
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountEvm())
 
         const quote = await protocol.quoteSwidge({ ...EXACT_IN, recipient: RECIPIENT, refundAddress: REFUND_ADDRESS })
 
         expectRequests(quoteRequestBody({ recipient: RECIPIENT, refundTo: REFUND_ADDRESS }))
-        expectTokenTransferEstimate()
+        expectTokenDeposit()
         expect(quote).toEqual(expectedQuote())
       })
 
       test('should accept a valid Bitcoin recipient', async () => {
-        stubEvmAccount()
+        stubTokenDeposit()
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountEvm())
 
         const quote = await protocol.quoteSwidge({ ...EXACT_IN, toToken: BTC_ASSET, toChain: 'btc', recipient: BTC_ADDRESS })
 
         expectRequests(quoteRequestBody({ destinationAsset: BTC_ASSET, recipient: BTC_ADDRESS }))
+        expectTokenDeposit()
         expect(quote).toEqual(expectedQuote({ fees: [networkFee(), { ...PROTOCOL_FEE, token: BTC_ASSET, chain: 'btc' }] }))
       })
 
@@ -1352,6 +1498,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expect(promise).rejects.toBeInstanceOf(ValueError)
         await expect(promise).rejects.toMatchObject({ message: MESSAGE })
         expectTokenRequestOnly()
+        expectEvmAccountReads()
         expect(getAddressMock).toHaveBeenCalledTimes(1)
       })
 
@@ -1380,7 +1527,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
     describe('source chain', () => {
       test('should read the chain of an EVM account once per protocol', async () => {
-        stubEvmAccount()
+        stubTokenDeposit()
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountEvm())
         await protocol.quoteSwidge(EXACT_IN)
@@ -1388,8 +1535,17 @@ describe('NearIntentsSwidgeProtocol', () => {
         const quote = await protocol.quoteSwidge(EXACT_IN)
 
         expect(getNetworkMock).toHaveBeenCalledTimes(1)
+        expect(getNetworkMock).toHaveBeenCalledWith()
+        expect(getAddressMock).toHaveBeenCalledTimes(2)
+        expect(getAddressMock).toHaveBeenCalledWith()
         expect(fetchMock).toHaveBeenCalledTimes(4)
+        expect(fetchMock).toHaveBeenNthCalledWith(1, `${DUMMY_PROXY_URL}/v0/tokens`, fetchInit('GET'))
+        expect(fetchMock).toHaveBeenNthCalledWith(2, `${DUMMY_PROXY_URL}/v0/quote`, fetchInit('POST', { body: quoteRequestBody() }))
+        expect(fetchMock).toHaveBeenNthCalledWith(3, `${DUMMY_PROXY_URL}/v0/tokens`, fetchInit('GET'))
         expect(fetchMock).toHaveBeenNthCalledWith(4, `${DUMMY_PROXY_URL}/v0/quote`, fetchInit('POST', { body: quoteRequestBody() }))
+        expect(quoteTransferMock).toHaveBeenCalledTimes(2)
+        expect(quoteTransferMock).toHaveBeenNthCalledWith(1, { token: BASE_USDC, recipient: EVM_ADDRESS, amount: 5_000_000n })
+        expect(quoteTransferMock).toHaveBeenNthCalledWith(2, { token: BASE_USDC, recipient: EVM_ADDRESS, amount: 5_000_000n })
         expect(quote).toEqual(expectedQuote())
       })
 
@@ -1400,7 +1556,8 @@ describe('NearIntentsSwidgeProtocol', () => {
         ['the fromChain configuration as an upper-case 1Click chain id', { fromChain: 'BASE' }, {}],
         ['the fromChain option over the configuration', { fromChain: 'arbitrum' }, { fromChain: 'base' }]
       ])('should use %s without reading the account chain', async (_, CONFIG, OPTIONS) => {
-        stubEvmAccount()
+        stubEvmAddress()
+        stubTokenEstimate()
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountEvm(), CONFIG)
 
@@ -1408,6 +1565,8 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         expectRequests(quoteRequestBody())
         expect(getNetworkMock).not.toHaveBeenCalled()
+        expect(getAddressMock).toHaveBeenCalledWith()
+        expectTokenTransferEstimate()
         expect(quote).toEqual(expectedQuote())
       })
 
@@ -1421,6 +1580,8 @@ describe('NearIntentsSwidgeProtocol', () => {
         const quote = await protocol.quoteSwidge({ fromToken: 'native', toToken: ARB_USDC, toChain: 'arb', fromTokenAmount: AMOUNT, recipient: EVM_ADDRESS })
 
         expectRequests(quoteRequestBody({ originAsset: TON_NATIVE_ASSET, amount: '5000000000', refundTo: TON_ADDRESS }))
+        expect(getAddressMock).toHaveBeenCalledTimes(1)
+        expect(getAddressMock).toHaveBeenCalledWith()
         expect(quoteSendTransactionMock).toHaveBeenCalledTimes(1)
         expect(quoteSendTransactionMock).toHaveBeenCalledWith({ to: TON_ADDRESS, value: AMOUNT })
         expect(quote).toEqual(expectedQuote({
@@ -1450,13 +1611,14 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expect(promise).rejects.toMatchObject({ message: MESSAGE })
         expectTokenRequestOnly()
         expect(getNetworkMock).not.toHaveBeenCalled()
+        expect(getAddressMock).not.toHaveBeenCalled()
       })
 
       test.each([
         ['an EVM chain id 1Click does not support', 31337n, "The account's EVM chain id 31337 is not supported by 1Click; set the 'fromChain' option."],
         ['an EVM chain 1Click does not list', 999n, "The source chain 'hlevm' is not currently listed by 1Click."]
-      ])('should throw a value error for %s', async (_, CHAIN_ID, MESSAGE) => {
-        getNetworkMock.mockResolvedValue({ chainId: CHAIN_ID })
+      ])('should throw a value error for %s', async (_, DUMMY_CHAIN_ID, MESSAGE) => {
+        getNetworkMock.mockResolvedValue({ chainId: DUMMY_CHAIN_ID })
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountEvm())
 
@@ -1466,11 +1628,12 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expect(promise).rejects.toMatchObject({ message: MESSAGE })
         expectTokenRequestOnly()
         expect(getNetworkMock).toHaveBeenCalledTimes(1)
+        expectEvmNetworkReadOnly()
       })
 
       test('should throw a provider error if the account provider fails to return its chain id', async () => {
-        const ERROR = new Error('dummy-rpc-down')
-        getNetworkMock.mockRejectedValue(ERROR)
+        const DUMMY_ERROR = new Error('dummy-rpc-down')
+        getNetworkMock.mockRejectedValue(DUMMY_ERROR)
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountEvm())
 
@@ -1479,11 +1642,12 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expect(promise).rejects.toBeInstanceOf(ProviderError)
         await expect(promise).rejects.toMatchObject({
           reason: 'CHAIN_ID_READ_FAILED',
-          cause: ERROR,
+          cause: DUMMY_ERROR,
           message: "The account's provider failed to return its chain id (dummy-rpc-down); set the 'fromChain' option or retry."
         })
         expectTokenRequestOnly()
         expect(getNetworkMock).toHaveBeenCalledTimes(1)
+        expectEvmNetworkReadOnly()
       })
     })
 
@@ -1492,18 +1656,18 @@ describe('NearIntentsSwidgeProtocol', () => {
         ['a balance error', new Error('insufficient funds for gas * price + value'), 'INSUFFICIENT_BALANCE'],
         ['a token balance error', new Error('execution reverted: ERC20: transfer amount exceeds balance'), 'INSUFFICIENT_BALANCE'],
         ['another error', new Error('execution reverted'), 'ESTIMATE_FAILED']
-      ])('should quote without a network fee if the estimate fails with %s', async (_, ERROR, REASON) => {
+      ])('should quote without a network fee if the estimate fails with %s', async (_, DUMMY_ERROR, REASON) => {
         stubEvmAccount()
-        quoteTransferMock.mockRejectedValue(ERROR)
+        quoteTransferMock.mockRejectedValue(DUMMY_ERROR)
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountEvm())
 
         const quote = await protocol.quoteSwidge(EXACT_IN)
 
         expectRequests(quoteRequestBody())
-        expectTokenTransferEstimate()
-        expect(quote).toEqual(expectedQuote({ fees: [PROTOCOL_FEE], networkFeeEstimate: { available: false, reason: REASON, cause: ERROR } }))
-        expect(quote.networkFeeEstimate.cause).toBe(ERROR)
+        expectTokenDeposit()
+        expect(quote).toEqual(expectedQuote({ fees: [PROTOCOL_FEE], networkFeeEstimate: { available: false, reason: REASON, cause: DUMMY_ERROR } }))
+        expect(quote.networkFeeEstimate.cause).toBe(DUMMY_ERROR)
       })
 
       test.each([
@@ -1517,25 +1681,27 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         const quote = await protocol.quoteSwidge(EXACT_IN)
 
-        expectTokenTransferEstimate()
+        expectRequests(quoteRequestBody())
+        expectTokenDeposit()
         expect(quote).toEqual(expectedQuote({ fees: [PROTOCOL_FEE], networkFeeEstimate: { available: false, reason: 'UNSUPPORTED' } }))
       })
 
       test('should accept a fee returned as a number', async () => {
-        stubEvmAccount({ fee: 1_500 })
+        stubTokenDeposit(1_500)
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountEvm())
 
         const quote = await protocol.quoteSwidge(EXACT_IN)
 
-        expectTokenTransferEstimate()
+        expectRequests(quoteRequestBody())
+        expectTokenDeposit()
         expect(quote).toEqual(expectedQuote({ fees: [networkFee({ amount: 1_500n }), PROTOCOL_FEE] }))
       })
 
       test('should throw a swidge error if a wallet policy denies the estimate', async () => {
-        const ERROR = new PolicyViolationError('dummy-denied')
+        const DUMMY_ERROR = new PolicyViolationError('dummy-denied')
         stubEvmAccount()
-        quoteTransferMock.mockRejectedValue(ERROR)
+        quoteTransferMock.mockRejectedValue(DUMMY_ERROR)
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountEvm())
 
@@ -1544,16 +1710,17 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expect(promise).rejects.toBeInstanceOf(SwidgeError)
         await expect(promise).rejects.toMatchObject({
           reason: 'POLICY_VIOLATION',
-          cause: ERROR,
+          cause: DUMMY_ERROR,
           message: 'A wallet policy denied the request to estimate the network fee of the USDC deposit (dummy-denied). Nothing was sent.'
         })
-        expectTokenTransferEstimate()
+        expectRequests(quoteRequestBody())
+        expectTokenDeposit()
       })
 
       test('should throw a swidge error if the account has been disposed', async () => {
-        const ERROR = new DisposalError('dummy-disposed')
+        const DUMMY_ERROR = new DisposalError('dummy-disposed')
         stubEvmAccount()
-        quoteTransferMock.mockRejectedValue(ERROR)
+        quoteTransferMock.mockRejectedValue(DUMMY_ERROR)
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountEvm())
 
@@ -1562,23 +1729,24 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expect(promise).rejects.toBeInstanceOf(SwidgeError)
         await expect(promise).rejects.toMatchObject({
           reason: 'ACCOUNT_DISPOSED',
-          cause: ERROR,
+          cause: DUMMY_ERROR,
           message: 'The account has been disposed: it cannot estimate the network fee of the USDC deposit. Nothing was sent.'
         })
-        expectTokenTransferEstimate()
+        expectRequests(quoteRequestBody())
+        expectTokenDeposit()
       })
     })
 
     describe('gasless and smart accounts', () => {
       test('should itemise a network fee paid in the source token', async () => {
-        stubEvmAccount({ fee: 30_000n })
+        stubTokenDeposit(30_000n)
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountEvmErc4337({ paymasterToken: { address: BASE_USDC } }))
 
         const quote = await protocol.quoteSwidge(EXACT_IN)
 
         expectRequests(quoteRequestBody())
-        expectTokenTransferEstimate()
+        expectTokenDeposit()
         expect(quote).toEqual(expectedQuote({
           fees: [networkFee({ amount: 30_000n, token: BASE_USDC_ASSET, description: 'Estimated network fee of the deposit, paid in USDC.' }), PROTOCOL_FEE],
           networkFeeMode: 'token'
@@ -1593,13 +1761,16 @@ describe('NearIntentsSwidgeProtocol', () => {
         ['native coins by a smart account', new WalletAccountEvmErc4337({ useNativeCoins: true }), BASE_ETH_ASSET, 'Estimated network fee of the deposit.', 'native']
       ])('should itemise the network fee of a native deposit paid in %s', async (_, ACCOUNT, TOKEN, DESCRIPTION, FEE_MODE) => {
         const AMOUNT = 10n ** 15n
-        stubEvmAccount({ fee: 30_000n })
+        stubEvmAccount()
+        stubNativeEstimate(30_000n)
         routeFetch(fetchMock)
         const protocol = createProtocol(ACCOUNT)
 
         const quote = await protocol.quoteSwidge({ fromToken: 'native', toToken: ARB_USDC, toChain: 'arbitrum', fromTokenAmount: AMOUNT })
 
         expectRequests(quoteRequestBody({ originAsset: BASE_ETH_ASSET, amount: '1000000000000000' }))
+        expectEvmAccountReads()
+        expect(quoteSendTransactionMock).toHaveBeenCalledTimes(1)
         expect(quoteSendTransactionMock).toHaveBeenCalledWith({ to: EVM_ADDRESS, value: AMOUNT })
         expect(getPaymasterTokenBalanceMock).not.toHaveBeenCalled()
         expect(quote).toEqual(expectedQuote({
@@ -1622,6 +1793,8 @@ describe('NearIntentsSwidgeProtocol', () => {
         const quote = await protocol.quoteSwidge({ fromToken: TRON_USDT, toToken: ARB_USDC, toChain: 'arb', fromTokenAmount: 5_000_000n, recipient: EVM_ADDRESS })
 
         expectRequests(quoteRequestBody({ originAsset: TRON_USDT_ASSET, refundTo: TRON_ADDRESS }))
+        expect(getAddressMock).toHaveBeenCalledTimes(1)
+        expect(getAddressMock).toHaveBeenCalledWith()
         expect(quoteTransferMock).toHaveBeenCalledTimes(1)
         expect(quoteTransferMock).toHaveBeenCalledWith({ token: TRON_USDT, recipient: TRON_ADDRESS, amount: 5_000_000n })
         expect(quote).toEqual(expectedQuote({
@@ -1648,10 +1821,11 @@ describe('NearIntentsSwidgeProtocol', () => {
 
     describe('useMaxAmount', () => {
       test('should quote the max. amount of the source token', async () => {
-        const BALANCE = 10n ** 18n
+        const DUMMY_BALANCE = 10n ** 18n
         const MAX = 999_997_000_000_000_000n
         stubEvmAccount()
-        getBalanceMock.mockResolvedValue(BALANCE)
+        stubNativeEstimate()
+        getBalanceMock.mockResolvedValue(DUMMY_BALANCE)
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountEvm())
 
@@ -1663,15 +1837,18 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(fetchMock).toHaveBeenNthCalledWith(3, `${DUMMY_PROXY_URL}/v0/quote`, fetchInit('POST', { body: quoteRequestBody({ originAsset: BASE_ETH_ASSET, amount: '999997000000000000' }) }))
         expect(getNetworkMock).toHaveBeenCalledTimes(1)
         expect(getBalanceMock).toHaveBeenCalledTimes(1)
+        expect(getBalanceMock).toHaveBeenCalledWith()
         expect(getAddressMock).toHaveBeenCalledTimes(2)
+        expectEvmAccountReads()
         expect(quoteSendTransactionMock).toHaveBeenCalledTimes(2)
-        expect(quoteSendTransactionMock).toHaveBeenNthCalledWith(1, { to: EVM_ADDRESS, value: BALANCE })
+        expect(quoteSendTransactionMock).toHaveBeenNthCalledWith(1, { to: EVM_ADDRESS, value: DUMMY_BALANCE })
         expect(quoteSendTransactionMock).toHaveBeenNthCalledWith(2, { to: EVM_ADDRESS, value: MAX })
         expect(quote).toEqual(expectedQuote({ fromTokenAmount: MAX, minAmountIn: MAX }))
       })
 
       test('should throw a swidge error if no balance is left after reserving gas', async () => {
         stubEvmAccount()
+        stubNativeEstimate()
         getBalanceMock.mockResolvedValue(DUMMY_FEE)
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountEvm())
@@ -1684,14 +1861,19 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: "The account has no spendable balance of 'native' after reserving gas. Nothing was sent."
         })
         expectTokenRequestOnly()
+        expectEvmAccountReads()
+        expect(getBalanceMock).toHaveBeenCalledTimes(1)
+        expect(getBalanceMock).toHaveBeenCalledWith()
+        expect(quoteSendTransactionMock).toHaveBeenCalledTimes(1)
         expect(quoteSendTransactionMock).toHaveBeenCalledWith({ to: EVM_ADDRESS, value: DUMMY_FEE })
       })
 
       test('should throw a provider error if the gas reserve cannot be estimated', async () => {
-        const ERROR = new Error('execution reverted')
+        const DUMMY_BALANCE = 10n ** 18n
+        const DUMMY_ERROR = new Error('execution reverted')
         stubEvmAccount()
-        getBalanceMock.mockResolvedValue(10n ** 18n)
-        quoteSendTransactionMock.mockRejectedValue(ERROR)
+        getBalanceMock.mockResolvedValue(DUMMY_BALANCE)
+        quoteSendTransactionMock.mockRejectedValue(DUMMY_ERROR)
         routeFetch(fetchMock)
         const protocol = createProtocol(new WalletAccountEvm())
 
@@ -1700,11 +1882,16 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expect(promise).rejects.toBeInstanceOf(ProviderError)
         await expect(promise).rejects.toMatchObject({
           reason: 'NETWORK_FEE_ESTIMATE_FAILED',
-          cause: ERROR,
+          cause: DUMMY_ERROR,
           message: 'The wallet failed to estimate the gas reserve of a ETH send (execution reverted). Nothing was sent.'
         })
         expectTokenRequestOnly()
+        expectEvmAccountReads()
+        expect(getBalanceMock).toHaveBeenCalledTimes(1)
+        expect(getBalanceMock).toHaveBeenCalledWith()
         expect(quoteSendTransactionMock).toHaveBeenCalledTimes(2)
+        expect(quoteSendTransactionMock).toHaveBeenNthCalledWith(1, { to: EVM_ADDRESS, value: DUMMY_BALANCE })
+        expect(quoteSendTransactionMock).toHaveBeenNthCalledWith(2, { to: EVM_ADDRESS, value: 500_000_000_000_000_000n })
       })
 
       test('should throw a read-only account required error without an account', async () => {
