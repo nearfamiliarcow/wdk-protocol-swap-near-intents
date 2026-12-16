@@ -147,11 +147,12 @@ export function jsonResponse (body, status = 200, headers = {}) {
 
 /**
  * Stubs a fetch mock with a 1Click router: GET /v0/tokens, POST /v0/quote, GET /v0/status,
- * POST /v0/deposit/submit, POST /v0/auth/authenticate and GET /v0/account/balances call the
- * matching handler with the parsed body (POST) or query (GET) and answer with what it returns: a
- * Response, or a JSON body (status 200). Default handlers: the recorded token list,
- * quoteResponse(request), the recorded status and deposit submit, and the NEAR Confidential
- * Balance fixtures.
+ * POST /v0/deposit/submit, POST /v0/auth/authenticate, GET /v0/account/balances, POST
+ * /v0/generate-intent and POST /v0/submit-intent call the matching handler with the parsed body
+ * (POST) or query (GET) and answer with what it returns: a Response, or a JSON body (status 200).
+ * Default handlers: the recorded token list, quoteResponse(request), the recorded status and
+ * deposit submit, the NEAR Confidential Balance fixtures, a 404 for generate-intent (tests of a
+ * spend build the intent from their quote) and the submit-intent fixture.
  */
 export function routeFetch (fetchMock, handlers = {}) {
   const routes = {
@@ -161,6 +162,8 @@ export function routeFetch (fetchMock, handlers = {}) {
     submit: () => loadFixture('deposit-submit.json'),
     auth: () => loadFixture('confidential/auth-response.json'),
     balances: () => loadFixture('confidential/balances.json'),
+    generateIntent: () => jsonResponse({ message: 'dummy-not-found' }, 404),
+    submitIntent: () => loadFixture('confidential/submit-intent.json'),
     ...handlers
   }
 
@@ -174,6 +177,8 @@ export function routeFetch (fetchMock, handlers = {}) {
     else if (method === 'POST' && pathname.endsWith('/v0/deposit/submit')) route = 'submit'
     else if (method === 'POST' && pathname.endsWith('/v0/auth/authenticate')) route = 'auth'
     else if (method === 'GET' && pathname.endsWith('/v0/account/balances')) route = 'balances'
+    else if (method === 'POST' && pathname.endsWith('/v0/generate-intent')) route = 'generateIntent'
+    else if (method === 'POST' && pathname.endsWith('/v0/submit-intent')) route = 'submitIntent'
     if (!route) return jsonResponse({ message: 'dummy-not-found' }, 404)
 
     const result = await routes[route](init.body ? JSON.parse(init.body) : Object.fromEntries(searchParams))
@@ -220,6 +225,60 @@ export function quoteRequestBody (overrides = {}) {
     referral: 'tether-wdk',
     confidentiality: 'basic',
     ...overrides
+  }
+}
+
+// --- NEAR Confidential Balance spends ----------------------------------------------------
+
+/** The NEAR Confidential Balance treasury on intents.near (docs.near-intents.org, confidential intents). */
+export const CONFIDENTIAL_TREASURY = '51e8f94d77b5e90dc9852ca6113771e11e8382ce69473a75e313e41665de7cbe'
+
+/** A 32-byte intents nonce (bytes 0 to 31), as base64. */
+export const DUMMY_INTENT_NONCE = Buffer.from(Array.from({ length: 32 }, (_, index) => index)).toString('base64')
+
+let spendAddressCounter = 0
+
+/**
+ * Returns a fresh deposit address of a spend from a NEAR Confidential Balance: a NEAR implicit
+ * account (64 hex characters), one per live quote.
+ */
+export function nextSpendDepositAddress () {
+  spendAddressCounter += 1
+  return spendAddressCounter.toString(16).padStart(64, 'd')
+}
+
+/**
+ * Builds the payload object 1Click generates for a spend, in the shape near.com checks before it
+ * signs (shielding-research2.md 1.4): one transfer of the quoted input, as the treasury's imt token
+ * of the origin asset, to the quote's deposit address. The intent deadline is the quote deadline.
+ *
+ * @param {object} quote - The verified live quote response.
+ * @param {string} signerId - The owner id.
+ * @param {object} [overrides] - Fields replacing those of the payload.
+ */
+export function spendPayload (quote, signerId, overrides = {}) {
+  return {
+    deadline: quote.quote.deadline,
+    intents: [{
+      intent: 'transfer',
+      receiver_id: quote.quote.depositAddress,
+      tokens: { [`imt:${CONFIDENTIAL_TREASURY}:${quote.quoteRequest.originAsset}`]: quote.quote.amountIn }
+    }],
+    nonce: DUMMY_INTENT_NONCE,
+    signer_id: signerId,
+    verifying_contract: 'intents.far',
+    ...overrides
+  }
+}
+
+/**
+ * A generate-intent response (POST /v0/generate-intent) for a payload: an object is serialised,
+ * a string is returned as is.
+ */
+export function generateIntentResponse (payload, standard = 'erc191') {
+  return {
+    intent: { standard, payload: typeof payload === 'string' ? payload : JSON.stringify(payload) },
+    correlationId: 'dummy-generate-correlation-id'
   }
 }
 

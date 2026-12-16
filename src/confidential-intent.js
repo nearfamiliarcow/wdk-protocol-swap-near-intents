@@ -1,0 +1,213 @@
+// Copyright 2026 Defuse Labs
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+'use strict'
+
+// The payload verifier of a spend from a NEAR Confidential Balance. 1Click generates the intent
+// the account signs (POST /v0/generate-intent). Before the account signs anything, the module
+// decodes the payload and accepts only the one intent the quote implies: a single 'transfer' of
+// exactly the quoted input, as the treasury's 'imt' token of the origin asset, to the quote's
+// deposit address, signed by this owner, for one of the two intents contracts, with a deadline
+// that is still ahead and not after the quote deadline. Anything else is refused and nothing is
+// signed. The payload string is returned unchanged: it is signed as is, never re-serialised.
+
+import { base64 } from '@scure/base'
+
+import { ConfidentialSwapError, ConfidentialSwapErrorReason } from './errors.js'
+import { asRecord, isRecord } from './utils.js'
+
+/** @typedef {import('./one-click-client.js').OneClickGeneratedIntent} OneClickGeneratedIntent */
+/** @typedef {import('./near-intents-swidge-protocol.js').ConfidentialSigningStandard} ConfidentialSigningStandard */
+
+/**
+ * What the intent of a spend must be, from the verified live quote and the owner.
+ *
+ * @internal
+ * @typedef {Object} ExpectedIntent
+ * @property {ConfidentialSigningStandard} standard - The owner's signing standard.
+ * @property {string} signerId - The owner id that signs.
+ * @property {string} depositAddress - The quote's deposit address: the only allowed receiver.
+ * @property {string} originAsset - The quote's origin asset, held in the NEAR Confidential Balance.
+ * @property {string} amountIn - The quote's input amount, as a decimal string: the only allowed amount.
+ * @property {number} quoteDeadlineMs - The quote deadline (ms since epoch): the latest allowed intent deadline.
+ * @property {number} nowMs - The current time (ms since epoch): the intent deadline must be after it.
+ */
+
+/**
+ * The account id of the NEAR Confidential Balance treasury on intents.near, which holds the
+ * balances as 'imt' tokens.
+ *
+ * @internal
+ */
+export const CONFIDENTIAL_TREASURY = '51e8f94d77b5e90dc9852ca6113771e11e8382ce69473a75e313e41665de7cbe'
+
+/** The contracts a spend intent may name as its verifying contract. */
+const VERIFYING_CONTRACTS = new Set(['intents.near', 'intents.far'])
+
+/** The fields of the signed payload, all required. */
+const PAYLOAD_FIELDS = ['deadline', 'intents', 'nonce', 'signer_id', 'verifying_contract']
+
+/** The fields a transfer intent may have. */
+const TRANSFER_FIELDS = new Set(['intent', 'receiver_id', 'tokens', 'memo'])
+
+/** The length of an intents nonce, in bytes. */
+const NONCE_LENGTH = 32
+
+/**
+ * Builds the refusal of a generated intent.
+ *
+ * @param {string} problem - What is wrong with the intent.
+ * @param {string} [correlationId] - The correlation id of the generation, if known.
+ * @returns {ConfidentialSwapError} A ConfidentialSwapError with reason CONFIDENTIAL_INTENT_REJECTED.
+ */
+function rejected (problem, correlationId) {
+  const correlation = correlationId !== undefined ? ` (correlationId: ${correlationId})` : ''
+  const error = new ConfidentialSwapError(`The intent 1Click generated for this spend is not the expected transfer: ${problem}${correlation}. Nothing was signed. The quote is marked used: request a new quote.`, {
+    reason: ConfidentialSwapErrorReason.INTENT_REJECTED
+  })
+  error.correlationId = correlationId
+  return error
+}
+
+/**
+ * Parses the payload string of a generated intent.
+ *
+ * @param {string} payload - The payload string.
+ * @param {string} [correlationId] - The correlation id of the generation, if known.
+ * @returns {Record<string, unknown>} The decoded payload object.
+ * @throws {ConfidentialSwapError} If the payload is not a JSON object (reason CONFIDENTIAL_INTENT_REJECTED).
+ */
+function decodePayload (payload, correlationId) {
+  let decoded
+  try {
+    decoded = JSON.parse(payload)
+  } catch {
+    throw rejected('the payload is not valid JSON', correlationId)
+  }
+  if (!isRecord(decoded) || Array.isArray(decoded)) throw rejected('the payload is not a JSON object', correlationId)
+  return /** @type {Record<string, unknown>} */ (decoded)
+}
+
+/**
+ * Tells whether a string is the base64 encoding of exactly 32 bytes.
+ *
+ * @param {unknown} value - The nonce field of the payload.
+ * @returns {boolean} True for a base64 string of 32 bytes.
+ */
+function isNonce (value) {
+  if (typeof value !== 'string') return false
+  try {
+    return base64.decode(value).length === NONCE_LENGTH
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Checks the one transfer of a generated intent: its fields, receiver and token amount.
+ *
+ * @param {unknown} transfer - The only element of the payload's 'intents'.
+ * @param {ExpectedIntent} expected - What the transfer must be.
+ * @param {string} [correlationId] - The correlation id of the generation, if known.
+ * @returns {void} Nothing; returns if the transfer is the expected one.
+ * @throws {ConfidentialSwapError} If the transfer deviates in any way (reason CONFIDENTIAL_INTENT_REJECTED).
+ */
+function checkTransfer (transfer, expected, correlationId) {
+  if (!isRecord(transfer) || Array.isArray(transfer)) throw rejected('the intent is not an object', correlationId)
+  const fields = asRecord(transfer)
+
+  if (fields.intent !== 'transfer') {
+    throw rejected(`the intent is '${String(fields.intent)}', not 'transfer'`, correlationId)
+  }
+
+  const unexpected = Object.keys(fields).filter(key => !TRANSFER_FIELDS.has(key))
+  if (unexpected.length > 0) throw rejected(`the transfer has unexpected fields (${unexpected.join(', ')})`, correlationId)
+
+  if (fields.memo !== undefined && typeof fields.memo !== 'string') throw rejected('the transfer memo is not a string', correlationId)
+
+  if (fields.receiver_id !== expected.depositAddress) {
+    throw rejected(`the receiver '${String(fields.receiver_id)}' is not the quote's deposit address '${expected.depositAddress}'`, correlationId)
+  }
+
+  const token = `imt:${CONFIDENTIAL_TREASURY}:${expected.originAsset}`
+  const tokens = fields.tokens
+  const entries = isRecord(tokens) && !Array.isArray(tokens) ? Object.entries(asRecord(tokens)) : []
+  if (entries.length !== 1 || entries[0][0] !== token) {
+    throw rejected(`the transfer must move exactly one token, '${token}'`, correlationId)
+  }
+
+  if (entries[0][1] !== expected.amountIn) {
+    throw rejected(`the transfer amount '${String(entries[0][1])}' is not the quoted input '${expected.amountIn}'`, correlationId)
+  }
+}
+
+/**
+ * Verifies the intent 1Click generated for a spend from a NEAR Confidential Balance, before the
+ * account signs it. The payload must decode to a JSON object with exactly the fields
+ * 'deadline', 'intents', 'nonce', 'signer_id' and 'verifying_contract', and:
+ * - the standard is the owner's, and 'signer_id' is the owner id;
+ * - 'verifying_contract' is 'intents.near' or 'intents.far';
+ * - 'deadline' is a date after now and not after the quote deadline;
+ * - 'nonce' is the base64 encoding of 32 bytes;
+ * - 'intents' holds exactly one intent: a 'transfer' with only the fields 'intent',
+ *   'receiver_id', 'tokens' and an optional string 'memo', whose receiver is the quote's deposit
+ *   address and whose tokens are exactly one entry, 'imt:<treasury>:<origin asset>', with the
+ *   quote's 'amountIn' as a decimal string.
+ *
+ * @internal
+ * @param {OneClickGeneratedIntent} intent - The intent 1Click generated: standard, payload string and correlation id.
+ * @param {ExpectedIntent} expected - What the intent must be, from the quote and the owner.
+ * @returns {string} The payload string, unchanged: the exact string to sign.
+ * @throws {ConfidentialSwapError} If the intent deviates in any way from the expected transfer (reason CONFIDENTIAL_INTENT_REJECTED).
+ */
+export function verifyConfidentialIntent (intent, expected) {
+  const { correlationId } = intent
+
+  if (intent.standard !== expected.standard) {
+    throw rejected(`the signing standard is '${intent.standard}', not '${expected.standard}'`, correlationId)
+  }
+
+  const payload = decodePayload(intent.payload, correlationId)
+
+  const keys = Object.keys(payload).sort()
+  if (keys.join() !== PAYLOAD_FIELDS.join()) {
+    throw rejected(`the payload fields are (${keys.join(', ')}), not (${PAYLOAD_FIELDS.join(', ')})`, correlationId)
+  }
+
+  if (payload.signer_id !== expected.signerId) {
+    throw rejected(`the signer '${String(payload.signer_id)}' is not this account's owner id '${expected.signerId}'`, correlationId)
+  }
+
+  if (typeof payload.verifying_contract !== 'string' || !VERIFYING_CONTRACTS.has(payload.verifying_contract)) {
+    throw rejected(`the verifying contract '${String(payload.verifying_contract)}' is not 'intents.near' or 'intents.far'`, correlationId)
+  }
+
+  const deadlineMs = typeof payload.deadline === 'string' ? Date.parse(payload.deadline) : NaN
+  if (!Number.isFinite(deadlineMs)) throw rejected('the deadline is not a valid date', correlationId)
+  if (deadlineMs <= expected.nowMs) throw rejected(`the deadline ${String(payload.deadline)} has passed`, correlationId)
+  if (deadlineMs > expected.quoteDeadlineMs) {
+    throw rejected(`the deadline ${String(payload.deadline)} is after the quote deadline ${new Date(expected.quoteDeadlineMs).toISOString()}`, correlationId)
+  }
+
+  if (!isNonce(payload.nonce)) throw rejected('the nonce is not 32 bytes as base64', correlationId)
+
+  const intents = payload.intents
+  if (!Array.isArray(intents) || intents.length !== 1) {
+    throw rejected(`the payload must hold exactly one intent, not ${Array.isArray(intents) ? intents.length : 'none'}`, correlationId)
+  }
+
+  checkTransfer(intents[0], expected, correlationId)
+
+  return intent.payload
+}

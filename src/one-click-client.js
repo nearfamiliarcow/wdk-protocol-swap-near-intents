@@ -25,6 +25,7 @@ import { asRecord, sleep, toIntegerOption } from './utils.js'
 /** @typedef {import('./near-intents-swidge-protocol.js').OneClickQuoteResponse} OneClickQuoteResponse */
 /** @typedef {import('./errors.js').OneClickApiPath} OneClickApiPath */
 /** @typedef {import('./confidential-signers.js').SignedPayload} SignedPayload */
+/** @typedef {import('./near-intents-swidge-protocol.js').ConfidentialSigningStandard} ConfidentialSigningStandard */
 
 /**
  * A fetch implementation with the signature of the global `fetch`.
@@ -115,6 +116,45 @@ import { asRecord, sleep, toIntegerOption } from './utils.js'
  */
 
 /**
+ * The body of an intent generation for a quote (POST /v0/generate-intent).
+ *
+ * @internal
+ * @typedef {Object} OneClickGenerateIntentRequest
+ * @property {'swap_transfer'} type - The intent type: a transfer to the quote's deposit address.
+ * @property {ConfidentialSigningStandard} standard - The signing standard of the signer.
+ * @property {string} signerId - The owner id of the signer.
+ * @property {string} depositAddress - The deposit address of the live quote.
+ */
+
+/**
+ * The unsigned intent 1Click generated (POST /v0/generate-intent), checked for shape only.
+ *
+ * @internal
+ * @typedef {Object} OneClickGeneratedIntent
+ * @property {string} standard - The signing standard 1Click formatted the payload for.
+ * @property {string} payload - The payload to sign, as the exact JSON string 1Click returned.
+ * @property {string} [correlationId] - The 1Click correlation id of the generation, if it had one.
+ */
+
+/**
+ * The body of a signed intent submission (POST /v0/submit-intent).
+ *
+ * @internal
+ * @typedef {Object} OneClickSubmitIntentRequest
+ * @property {'swap_transfer'} type - The intent type: a transfer to the quote's deposit address.
+ * @property {SignedPayload} signedData - The generated payload, signed by the account.
+ */
+
+/**
+ * The outcome of a signed intent submission (POST /v0/submit-intent), checked for shape.
+ *
+ * @internal
+ * @typedef {Object} OneClickSubmittedIntent
+ * @property {string} intentHash - The hash of the submitted intent.
+ * @property {string} [correlationId] - The 1Click correlation id of the submission, if it had one.
+ */
+
+/**
  * The User-Session access token 1Click issued, as far as the module keeps it. The refresh token
  * of the response is dropped.
  *
@@ -148,7 +188,7 @@ import { asRecord, sleep, toIntegerOption } from './utils.js'
  *
  * @internal
  * @typedef {Object} OneClickRequestOptions
- * @property {OneClickQuoteRequest | OneClickDepositSubmitRequest | OneClickAuthenticateRequest} [body] - The request body, sent as JSON.
+ * @property {OneClickQuoteRequest | OneClickDepositSubmitRequest | OneClickAuthenticateRequest | OneClickGenerateIntentRequest | OneClickSubmitIntentRequest} [body] - The request body, sent as JSON.
  * @property {string} [query] - The url-encoded query string, without the leading '?'.
  * @property {number} [timeoutMs] - The timeout of the request, in milliseconds (default: the client's timeout).
  * @property {string} [bearer] - A User-Session access token, sent as 'Authorization: Bearer <token>' (default: none).
@@ -453,6 +493,54 @@ export default class OneClickClient {
     }
 
     return /** @type {OneClickBalanceEntry[]} */ (balances)
+  }
+
+  /**
+   * Asks 1Click for the unsigned intent of a live quote (POST /v0/generate-intent): for a NEAR
+   * Confidential Balance spend, a transfer to the quote's deposit address. Never retried. The
+   * payload is returned as the exact string 1Click sent; it is not verified here.
+   *
+   * @param {OneClickGenerateIntentRequest} request - The signer, its standard and the deposit address of the quote.
+   * @returns {Promise<OneClickGeneratedIntent>} The standard and payload string of the intent, and the correlation id.
+   * @throws {OneClickRequestError} If 1Click rejects the request as invalid (HTTP 400 or 422).
+   * @throws {OneClickApiError} If the request fails with an error.
+   * @throws {OneClickApiError} If the response has no intent with a string standard and payload.
+   */
+  async generateIntent (request) {
+    const path = '/v0/generate-intent'
+    const response = asRecord(await this._request('POST', path, { body: request }))
+    const { standard, payload } = asRecord(response.intent)
+
+    if (typeof standard !== 'string' || typeof payload !== 'string') {
+      throw this._invalidResponse('POST', path, 'expected an intent with a string standard and payload')
+    }
+
+    return { standard, payload, correlationId: typeof response.correlationId === 'string' ? response.correlationId : undefined }
+  }
+
+  /**
+   * Submits a signed intent (POST /v0/submit-intent). Never retried. The signature never appears
+   * in errors.
+   *
+   * @param {SignedPayload} signedData - The generated payload, signed by the account.
+   * @returns {Promise<OneClickSubmittedIntent>} The intent hash and the correlation id.
+   * @throws {OneClickRequestError} If 1Click rejects the request as invalid (HTTP 400 or 422).
+   * @throws {OneClickApiError} If the request fails with an error.
+   * @throws {OneClickApiError} If the response has no intent hash.
+   */
+  async submitIntent (signedData) {
+    const path = '/v0/submit-intent'
+    const response = asRecord(await this._request('POST', path, {
+      body: { type: 'swap_transfer', signedData },
+      secrets: [signedData.signature]
+    }))
+
+    const { intentHash, correlationId } = response
+    if (typeof intentHash !== 'string' || intentHash === '') {
+      throw this._invalidResponse('POST', path, 'expected an intent hash')
+    }
+
+    return { intentHash, correlationId: typeof correlationId === 'string' ? correlationId : undefined }
   }
 
   /**

@@ -74,13 +74,15 @@ export const NearIntentsErrorReason = {
   /** 1Click returned a malformed response or an unexpected HTTP status (OneClickApiError). */
   INVALID_RESPONSE: 'INVALID_RESPONSE',
   /** The wallet failed to sign a NEAR Confidential Balance payload, or returned a signature in an unexpected format (ProviderError or SwidgeError). */
-  INTENT_SIGN_FAILED: 'INTENT_SIGN_FAILED'
+  INTENT_SIGN_FAILED: 'INTENT_SIGN_FAILED',
+  /** The submission of a signed NEAR Confidential Balance intent failed without telling whether 1Click executed it (ProviderError). */
+  INTENT_OUTCOME_UNKNOWN: 'INTENT_OUTCOME_UNKNOWN'
 }
 
 /**
  * The path of a 1Click API endpoint the module calls.
  *
- * @typedef {'/v0/tokens' | '/v0/quote' | '/v0/status' | '/v0/deposit/submit' | '/v0/auth/authenticate' | '/v0/account/balances'} OneClickApiPath
+ * @typedef {'/v0/tokens' | '/v0/quote' | '/v0/status' | '/v0/deposit/submit' | '/v0/auth/authenticate' | '/v0/account/balances' | '/v0/generate-intent' | '/v0/submit-intent'} OneClickApiPath
  */
 
 /**
@@ -90,6 +92,16 @@ export const NearIntentsErrorReason = {
  * @typedef {Object} DepositErrorDetails
  * @property {string} id - The swidge id of the deposit, to pass to getSwidgeStatus.
  * @property {string} depositAddress - The 1Click deposit address the deposit was sent to.
+ */
+
+/**
+ * The spend a submitted NEAR Confidential Balance intent belongs to, set on the error swidge
+ * throws once the signed intent was submitted.
+ *
+ * @typedef {Object} IntentErrorDetails
+ * @property {string} id - The swidge id of the spend (its deposit address), to pass to getSwidgeStatus.
+ * @property {string} depositAddress - The 1Click deposit address the signed intent transfers to.
+ * @property {string} [correlationId] - The 1Click correlation id of the failed submission, else of the generated intent, if known.
  */
 
 /**
@@ -465,13 +477,19 @@ export const ConfidentialSwapErrorReason = {
   /** The account's wallet family has no signing standard for a NEAR Confidential Balance. */
   OWNER_UNSUPPORTED: 'CONFIDENTIAL_OWNER_UNSUPPORTED',
   /** A NEAR Confidential Balance flow was requested with a 'quoteProvider', which cannot carry the session token. */
-  QUOTE_PROVIDER_UNSUPPORTED: 'CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED'
+  QUOTE_PROVIDER_UNSUPPORTED: 'CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED',
+  /** The intent 1Click generated for a spend from a NEAR Confidential Balance is not exactly the expected transfer: the module refused to sign it. */
+  INTENT_REJECTED: 'CONFIDENTIAL_INTENT_REJECTED',
+  /** 1Click refused the signed intent of a spend: a failed signature verification, an invalid nonce or a failed timestamp validation. */
+  SIGNATURE_REJECTED: 'CONFIDENTIAL_SIGNATURE_REJECTED'
 }
 
 /**
  * An error that represents a confidential operation 1Click refused or the module could not
  * start: a confidential quote that needs a partner key or a swap type 1Click does not support
- * confidentially, or a NEAR Confidential Balance request without a valid session.
+ * confidentially, a NEAR Confidential Balance request without a valid session, or a spend from a
+ * NEAR Confidential Balance whose generated intent the module refused or whose signed intent
+ * 1Click refused.
  */
 export class ConfidentialSwapError extends ProviderError {
   /**

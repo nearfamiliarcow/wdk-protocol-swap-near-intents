@@ -44,6 +44,15 @@ import { findOptional } from './utils.js'
  * @property {string} method - The calling public method, named in the errors.
  */
 
+/**
+ * A fresh read of a NEAR Confidential Balance and the access token it used.
+ *
+ * @internal
+ * @typedef {Object} BalanceRead
+ * @property {ConfidentialBalanceEntry[]} entries - The tokens of the balance with their available amounts.
+ * @property {string} accessToken - The access token of the read; never returned to callers of the module.
+ */
+
 /** The default validity of the signed authentication payload: 5 minutes. */
 const DEFAULT_SESSION_DEADLINE_MS = 300_000
 
@@ -191,7 +200,20 @@ export function activeSessionToken (account) {
  * @param {ConfidentialRequest} request - The account, client, settings and calling method.
  * @returns {Promise<ConfidentialBalanceEntry[]>} The tokens of the balance with their available amounts.
  */
-export async function readConfidentialBalances ({ account, client, settings, method }) {
+export async function readConfidentialBalances (request) {
+  return (await readBalancesWithSession(request)).entries
+}
+
+/**
+ * Reads the NEAR Confidential Balance like {@link readConfidentialBalances}, and also returns the
+ * access token the read used, for the quote of a spend that follows. The token stays inside the
+ * module.
+ *
+ * @internal
+ * @param {ConfidentialRequest} request - The account, client, settings and calling method.
+ * @returns {Promise<BalanceRead>} The private balance entries and the access token.
+ */
+export async function readBalancesWithSession ({ account, client, settings, method }) {
   if (account !== undefined && !hasSigningStandard(account)) {
     throw new ConfidentialSwapError('This account has no NEAR Confidential Balance: only EVM, Solana and Tron accounts can own one. Nothing was sent.', {
       reason: ConfidentialSwapErrorReason.OWNER_UNSUPPORTED
@@ -218,7 +240,10 @@ export async function readConfidentialBalances ({ account, client, settings, met
     }), error)
   }
 
-  return entries
-    .filter(entry => entry.source === 'private')
-    .map(entry => ({ token: entry.tokenId, amount: BigInt(entry.available) }))
+  return {
+    entries: entries
+      .filter(entry => entry.source === 'private')
+      .map(entry => ({ token: entry.tokenId, amount: BigInt(entry.available) })),
+    accessToken
+  }
 }

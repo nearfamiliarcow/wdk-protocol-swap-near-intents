@@ -28,13 +28,17 @@ import { asRecord, correlationIdOf } from './utils.js'
 /** @typedef {import('@tetherto/wdk-wallet').IWalletAccountReadOnly} IWalletAccountReadOnly */
 
 /** @typedef {import('./near-intents-swidge-protocol.js').QuoteProvider} QuoteProvider */
+/** @typedef {import('./confidential-signers.js').ConfidentialOwner} ConfidentialOwner */
 
 /**
- * The 1Click recipient type of a quote that delivers into a NEAR Confidential Balance.
+ * The 1Click deposit, refund and recipient type of a NEAR Confidential Balance: the recipient
+ * type of a quote that delivers into one, the deposit and refund type of a quote that spends
+ * from one.
  *
  * @internal
+ * @type {'CONFIDENTIAL_INTENTS'}
  */
-export const CONFIDENTIAL_RECIPIENT_TYPE = 'CONFIDENTIAL_INTENTS'
+export const CONFIDENTIAL_INTENTS_TYPE = 'CONFIDENTIAL_INTENTS'
 
 /**
  * The setup a shield quote needs: how quotes reach 1Click.
@@ -56,25 +60,26 @@ export const CONFIDENTIAL_RECIPIENT_TYPE = 'CONFIDENTIAL_INTENTS'
  */
 
 /**
- * Refuses a shield the configured setup cannot quote: a 'quoteProvider' cannot carry the
- * session token, and keyless 1Click quotes are public only.
+ * Refuses a shield or a spend the configured setup cannot quote: a 'quoteProvider' cannot carry
+ * the session token, and keyless 1Click quotes are public only.
  *
  * @internal
  * @param {ShieldSetup} setup - The authentication state and the quote provider of the protocol.
  * @param {string} method - The calling public method, named in the errors.
- * @returns {void} Nothing; returns if the setup can quote a shield.
+ * @param {'shield into' | 'spend from'} action - What the method does with the balance, named in the errors.
+ * @returns {void} Nothing; returns if the setup can quote a shield or a spend.
  * @throws {ConfidentialSwapError} If a 'quoteProvider' is configured (reason CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED).
  * @throws {ConfidentialSwapError} If neither 'apiKey' nor 'baseUrl' is configured (reason CONFIDENTIAL_AUTHENTICATION_REQUIRED).
  */
-export function checkShieldSetup ({ authenticated, quoteProvider }, method) {
+export function checkShieldSetup ({ authenticated, quoteProvider }, method, action) {
   if (quoteProvider !== undefined) {
-    throw new ConfidentialSwapError(`${method}() cannot shield into a NEAR Confidential Balance with a 'quoteProvider': the session token is never handed to it. Configure 'apiKey' or a 'baseUrl' proxy instead. Nothing was sent.`, {
+    throw new ConfidentialSwapError(`${method}() cannot ${action} a NEAR Confidential Balance with a 'quoteProvider': the session token is never handed to it. Configure 'apiKey' or a 'baseUrl' proxy instead. Nothing was sent.`, {
       reason: ConfidentialSwapErrorReason.QUOTE_PROVIDER_UNSUPPORTED
     })
   }
 
   if (!authenticated) {
-    throw new ConfidentialSwapError(`${method}() needs a 1Click partner key to shield into a NEAR Confidential Balance: configure 'apiKey', or a 'baseUrl' proxy that adds one. Nothing was sent.`, {
+    throw new ConfidentialSwapError(`${method}() needs a 1Click partner key to ${action} a NEAR Confidential Balance: configure 'apiKey', or a 'baseUrl' proxy that adds one. Nothing was sent.`, {
       reason: ConfidentialSwapErrorReason.AUTHENTICATION_REQUIRED
     })
   }
@@ -106,6 +111,32 @@ export function checkShieldOptions (options) {
 }
 
 /**
+ * Returns the NEAR Confidential Balance owner of the bound account, for a quote or swidge that
+ * shields into or spends from its balance.
+ *
+ * @internal
+ * @param {IWalletAccountReadOnly | undefined} account - The bound account, if any.
+ * @param {string} method - The calling public method, named in the errors.
+ * @param {'shield into' | 'spend from'} action - What the method does with the balance, named in the errors.
+ * @returns {Promise<ConfidentialOwner>} The owner: signing standard, address and owner id.
+ * @throws {ReadOnlyAccountRequiredError} If no account is bound.
+ * @throws {ConfidentialSwapError} If the account has no NEAR Confidential Balance signing standard (reason CONFIDENTIAL_OWNER_UNSUPPORTED).
+ */
+export async function getBalanceOwner (account, method, action) {
+  if (account === undefined) {
+    throw new ReadOnlyAccountRequiredError(`${method}() requires a wallet account to ${action} its NEAR Confidential Balance.`)
+  }
+
+  if (!hasSigningStandard(account)) {
+    throw new ConfidentialSwapError('This account has no NEAR Confidential Balance: only EVM, Solana and Tron accounts can own one. Nothing was sent.', {
+      reason: ConfidentialSwapErrorReason.OWNER_UNSUPPORTED
+    })
+  }
+
+  return getOwner(account, getSigningStandard(account, method))
+}
+
+/**
  * Returns the owner id a shield delivers to: the NEAR Confidential Balance of the bound account.
  *
  * @internal
@@ -118,17 +149,7 @@ export function checkShieldOptions (options) {
  * @throws {ValueError} If 'recipient' is set to another id than the owner id.
  */
 export async function getShieldRecipient (account, recipient, method) {
-  if (account === undefined) {
-    throw new ReadOnlyAccountRequiredError(`${method}() requires a wallet account to shield into its NEAR Confidential Balance.`)
-  }
-
-  if (!hasSigningStandard(account)) {
-    throw new ConfidentialSwapError('This account has no NEAR Confidential Balance: only EVM, Solana and Tron accounts can own one. Nothing was sent.', {
-      reason: ConfidentialSwapErrorReason.OWNER_UNSUPPORTED
-    })
-  }
-
-  const { accountId } = await getOwner(account, getSigningStandard(account, method))
+  const { accountId } = await getBalanceOwner(account, method, 'shield into')
 
   if (recipient !== undefined && recipient.toLowerCase() !== accountId) {
     throw new ValueError(`A shield delivers into the account's own NEAR Confidential Balance ('${accountId}'): remove the 'recipient' option '${recipient}'.`)
