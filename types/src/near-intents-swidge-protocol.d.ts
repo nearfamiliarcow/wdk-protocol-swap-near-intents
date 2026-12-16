@@ -647,9 +647,13 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'toConfidentialBalance' or 'fromConfidentialBalance' is set with 'toTokenAmount' or a swap type other than EXACT_INPUT.
    * @throws {ValueError} If 'toConfidentialBalance' or 'fromConfidentialBalance' is set with 'confidential: false'.
    * @throws {ValueError} If 'toConfidentialBalance' is set with a 'recipient' other than the owner id.
-   * @throws {ValueError} If 'fromConfidentialBalance' is set with 'useMaxAmount', 'fromChain' or 'refundAddress'.
-   * @throws {ValueError} If 'fromConfidentialBalance' is set without 'toConfidentialBalance', and 'toChain' or 'recipient' is missing.
-   * @throws {ValueError} If 'fromConfidentialBalance' is set and 'fromToken' is not a 1Click asset id, or 'toToken' is not one and 'toChain' is missing.
+   * @throws {ValueError} If 'fromConfidentialBalance' is set with 'useMaxAmount'.
+   * @throws {ValueError} If 'fromConfidentialBalance' is set with 'fromChain'.
+   * @throws {ValueError} If 'fromConfidentialBalance' is set with 'refundAddress'.
+   * @throws {ValueError} If 'fromConfidentialBalance' is set without 'toConfidentialBalance', and 'toChain' is missing.
+   * @throws {ValueError} If 'fromConfidentialBalance' is set without 'toConfidentialBalance', and 'recipient' is missing.
+   * @throws {ValueError} If 'fromConfidentialBalance' is set and 'fromToken' is not a 1Click asset id.
+   * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set without 'toChain', and 'toToken' is not a 1Click asset id.
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set with the same 'fromToken' and 'toToken'.
    * @throws {OneClickRequestError} If 1Click rejects the request (unsupported pair, amount too low, invalid recipient).
    * @throws {InvalidTokenError} If the from or to token is not supported by 1Click on its chain.
@@ -713,9 +717,13 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'toConfidentialBalance' or 'fromConfidentialBalance' is set with 'toTokenAmount' or a swap type other than EXACT_INPUT.
    * @throws {ValueError} If 'toConfidentialBalance' or 'fromConfidentialBalance' is set with 'confidential: false'.
    * @throws {ValueError} If 'toConfidentialBalance' is set with a 'recipient' other than the owner id.
-   * @throws {ValueError} If 'fromConfidentialBalance' is set with 'useMaxAmount', 'fromChain' or 'refundAddress'.
-   * @throws {ValueError} If 'fromConfidentialBalance' is set without 'toConfidentialBalance', and 'toChain' or 'recipient' is missing.
-   * @throws {ValueError} If 'fromConfidentialBalance' is set and 'fromToken' is not a 1Click asset id, or 'toToken' is not one and 'toChain' is missing.
+   * @throws {ValueError} If 'fromConfidentialBalance' is set with 'useMaxAmount'.
+   * @throws {ValueError} If 'fromConfidentialBalance' is set with 'fromChain'.
+   * @throws {ValueError} If 'fromConfidentialBalance' is set with 'refundAddress'.
+   * @throws {ValueError} If 'fromConfidentialBalance' is set without 'toConfidentialBalance', and 'toChain' is missing.
+   * @throws {ValueError} If 'fromConfidentialBalance' is set without 'toConfidentialBalance', and 'recipient' is missing.
+   * @throws {ValueError} If 'fromConfidentialBalance' is set and 'fromToken' is not a 1Click asset id.
+   * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set without 'toChain', and 'toToken' is not a 1Click asset id.
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set with the same 'fromToken' and 'toToken'.
    * @throws {ValueError} If the deposit needs a memo the account cannot attach.
    * @throws {OneClickRequestError} If 1Click rejects the request (unsupported pair, amount too low, invalid recipient), or, for a spend, the intent generation.

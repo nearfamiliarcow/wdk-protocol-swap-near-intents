@@ -999,9 +999,13 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'toConfidentialBalance' or 'fromConfidentialBalance' is set with 'toTokenAmount' or a swap type other than EXACT_INPUT.
    * @throws {ValueError} If 'toConfidentialBalance' or 'fromConfidentialBalance' is set with 'confidential: false'.
    * @throws {ValueError} If 'toConfidentialBalance' is set with a 'recipient' other than the owner id.
-   * @throws {ValueError} If 'fromConfidentialBalance' is set with 'useMaxAmount', 'fromChain' or 'refundAddress'.
-   * @throws {ValueError} If 'fromConfidentialBalance' is set without 'toConfidentialBalance', and 'toChain' or 'recipient' is missing.
-   * @throws {ValueError} If 'fromConfidentialBalance' is set and 'fromToken' is not a 1Click asset id, or 'toToken' is not one and 'toChain' is missing.
+   * @throws {ValueError} If 'fromConfidentialBalance' is set with 'useMaxAmount'.
+   * @throws {ValueError} If 'fromConfidentialBalance' is set with 'fromChain'.
+   * @throws {ValueError} If 'fromConfidentialBalance' is set with 'refundAddress'.
+   * @throws {ValueError} If 'fromConfidentialBalance' is set without 'toConfidentialBalance', and 'toChain' is missing.
+   * @throws {ValueError} If 'fromConfidentialBalance' is set without 'toConfidentialBalance', and 'recipient' is missing.
+   * @throws {ValueError} If 'fromConfidentialBalance' is set and 'fromToken' is not a 1Click asset id.
+   * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set without 'toChain', and 'toToken' is not a 1Click asset id.
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set with the same 'fromToken' and 'toToken'.
    * @throws {OneClickRequestError} If 1Click rejects the request (unsupported pair, amount too low, invalid recipient).
    * @throws {InvalidTokenError} If the from or to token is not supported by 1Click on its chain.
@@ -1121,9 +1125,13 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'toConfidentialBalance' or 'fromConfidentialBalance' is set with 'toTokenAmount' or a swap type other than EXACT_INPUT.
    * @throws {ValueError} If 'toConfidentialBalance' or 'fromConfidentialBalance' is set with 'confidential: false'.
    * @throws {ValueError} If 'toConfidentialBalance' is set with a 'recipient' other than the owner id.
-   * @throws {ValueError} If 'fromConfidentialBalance' is set with 'useMaxAmount', 'fromChain' or 'refundAddress'.
-   * @throws {ValueError} If 'fromConfidentialBalance' is set without 'toConfidentialBalance', and 'toChain' or 'recipient' is missing.
-   * @throws {ValueError} If 'fromConfidentialBalance' is set and 'fromToken' is not a 1Click asset id, or 'toToken' is not one and 'toChain' is missing.
+   * @throws {ValueError} If 'fromConfidentialBalance' is set with 'useMaxAmount'.
+   * @throws {ValueError} If 'fromConfidentialBalance' is set with 'fromChain'.
+   * @throws {ValueError} If 'fromConfidentialBalance' is set with 'refundAddress'.
+   * @throws {ValueError} If 'fromConfidentialBalance' is set without 'toConfidentialBalance', and 'toChain' is missing.
+   * @throws {ValueError} If 'fromConfidentialBalance' is set without 'toConfidentialBalance', and 'recipient' is missing.
+   * @throws {ValueError} If 'fromConfidentialBalance' is set and 'fromToken' is not a 1Click asset id.
+   * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set without 'toChain', and 'toToken' is not a 1Click asset id.
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set with the same 'fromToken' and 'toToken'.
    * @throws {ValueError} If the deposit needs a memo the account cannot attach.
    * @throws {OneClickRequestError} If 1Click rejects the request (unsupported pair, amount too low, invalid recipient), or, for a spend, the intent generation.
@@ -1746,6 +1754,11 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @param {NearIntentsSwidgeOptions} options - The swidge options as the caller passed them.
    * @param {string} method - The calling public method, named in the errors.
    * @returns {Promise<ConfidentialOwner>} The owner: signing standard, address and owner id.
+   * @throws {ValueError} If the options do not fit a spend (see checkSpendOptions).
+   * @throws {ConfidentialSwapError} If a 'quoteProvider' is configured (reason CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED).
+   * @throws {ConfidentialSwapError} If neither 'apiKey' nor 'baseUrl' is configured (reason CONFIDENTIAL_AUTHENTICATION_REQUIRED).
+   * @throws {ReadOnlyAccountRequiredError} If no account is bound.
+   * @throws {ConfidentialSwapError} If the account cannot own a NEAR Confidential Balance (reason CONFIDENTIAL_OWNER_UNSUPPORTED).
    */
   async _spendOwner (options, method) {
     checkSpendOptions(options)
@@ -1786,6 +1799,17 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @param {boolean} dry - True for a dry quote, which creates no deposit address.
    * @param {ConfidentialOwner} owner - The owner of the balance.
    * @returns {Promise<QuoteRequestPlan>} The request body and its resolved chains, tokens and settings.
+   * @throws {ValueError} If 'fromTokenAmount' or 'minAmountOut' is not a positive integer amount.
+   * @throws {ValueError} If the slippage is not a decimal from 0 to below 1.
+   * @throws {ValueError} If 'recipient' is blank.
+   * @throws {ValueError} If 'fromToken' is not a 1Click asset id.
+   * @throws {ValueError} If 'toChain' is not set and 'toToken' is not a 1Click asset id.
+   * @throws {ValueError} If 'toChain' is not listed by 1Click.
+   * @throws {ValueError} If a private swap names another recipient than the owner id.
+   * @throws {ValueError} If a private swap has the same asset on both sides.
+   * @throws {ValueError} If a withdraw's recipient is not a valid address on the destination chain.
+   * @throws {InvalidTokenError} If a token is not listed by 1Click (on 'toChain', if set).
+   * @throws {OneClickApiError} If the 1Click API fails to return the token list.
    */
   async _buildSpendRequest (options, dry, owner) {
     const amount = toPositiveBigInt(/** @type {number | bigint} */ (options.fromTokenAmount), 'fromTokenAmount')

@@ -178,17 +178,10 @@ const TRON = {
 }
 
 const DUMMY_ACCESS_TOKEN = loadFixture('confidential/auth-response.json').accessToken
-const SUBMITTED = loadFixture('confidential/submit-intent.json')
 
 /** The assets of the NEAR Confidential Balance fixture: 5 USDT on NEAR and 1.25 USDC on Arbitrum. */
 const NEAR_USDT_ASSET = 'nep141:usdt.tether-token.near'
 const NEAR_USDC_ASSET = 'nep141:17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6ad2011e36133a1'
-
-/** The recorded Base USDC to Arbitrum USDC quotes the router echoes (amounts and withdrawal fee). */
-const LIVE_QUOTE = loadFixture('quote-live-base-usdc-arb-usdc.json')
-const DRY_QUOTE = loadFixture('quote-dry-base-usdc-arb-usdc.json')
-
-const GENERATE_CORRELATION_ID = 'dummy-generate-correlation-id'
 
 /** A withdraw of 2 USDT from the balance to USDC at another EVM wallet on Arbitrum. */
 const WITHDRAW = { fromConfidentialBalance: true, fromToken: NEAR_USDT_ASSET, toToken: ARB_USDC, toChain: 'arbitrum', fromTokenAmount: 2_000_000n, recipient: EVM_ADDRESS }
@@ -225,10 +218,6 @@ const URL_OF = {
 }
 
 const PROTOCOL_FEE = { type: 'protocol', amount: 5_300n, token: ARB_USDC_ASSET, chain: 'arb', included: true, description: '1Click withdrawal fee.' }
-
-/** DUMMY_QUOTE_DEADLINE and REQUEST_DEADLINE in unix seconds. */
-const QUOTE_EXPIRY = 1_797_426_000
-const REQUEST_EXPIRY = 1_797_424_200
 
 /** The live quote the router answered last, and the owner the generated intents are for. */
 let liveQuote
@@ -330,11 +319,6 @@ async function expectRefused (promise, ErrorClass, fields) {
   expectNoChainActivity()
 }
 
-/** Serialises a value with bigints as strings, to search it for secrets. */
-function serialised (value) {
-  return JSON.stringify(value, (_, item) => typeof item === 'bigint' ? item.toString() : item)
-}
-
 beforeEach(() => {
   useFixedClock()
   fetchMock.mockReset()
@@ -350,6 +334,12 @@ afterEach(() => {
 
 describe('NearIntentsSwidgeProtocol', () => {
   describe('quoteSwidge with fromConfidentialBalance', () => {
+    /** The recorded Base USDC to Arbitrum USDC dry quote the router echoes (amounts and withdrawal fee). */
+    const DRY_QUOTE = loadFixture('quote-dry-base-usdc-arb-usdc.json')
+
+    /** REQUEST_DEADLINE in unix seconds. */
+    const REQUEST_EXPIRY = 1_797_424_200
+
     const DRY_WITHDRAW_QUOTE = {
       fromTokenAmount: 2_000_000n,
       toTokenAmount: BigInt(DRY_QUOTE.quote.amountOut),
@@ -548,6 +538,15 @@ describe('NearIntentsSwidgeProtocol', () => {
   })
 
   describe('swidge with fromConfidentialBalance', () => {
+    /** The recorded Base USDC to Arbitrum USDC live quote the router echoes (amounts and withdrawal fee). */
+    const LIVE_QUOTE = loadFixture('quote-live-base-usdc-arb-usdc.json')
+
+    const DUMMY_SUBMITTED_INTENT = loadFixture('confidential/submit-intent.json')
+    const DUMMY_GENERATE_CORRELATION_ID = 'dummy-generate-correlation-id'
+
+    /** DUMMY_QUOTE_DEADLINE in unix seconds. */
+    const QUOTE_EXPIRY = 1_797_426_000
+
     /** The result of a spend of 2 USDT whose live quote is `quote`. */
     function spendResult (quote, overrides = {}) {
       return {
@@ -569,14 +568,14 @@ describe('NearIntentsSwidgeProtocol', () => {
         appFeesEchoed: [],
         depositSubmitted: true,
         depositSubmitError: undefined,
-        correlationId: SUBMITTED.correlationId,
+        correlationId: DUMMY_SUBMITTED_INTENT.correlationId,
         quoteSignature: quote.signature,
         quoteResponse: quote,
         expiry: QUOTE_EXPIRY,
         estimatedDuration: 34,
         requoted: false,
         initialFromTokenAmount: undefined,
-        intentHash: SUBMITTED.intentHash,
+        intentHash: DUMMY_SUBMITTED_INTENT.intentHash,
         ...overrides
       }
     }
@@ -690,7 +689,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       const payload = JSON.stringify(intentOf(liveQuote))
       expect(signMock).toHaveBeenCalledWith(payload)
       expect(postedBodies(fetchMock, '/v0/submit-intent')[0].signedData.payload).toBe(payload)
-      expect(result.intentHash).toBe(SUBMITTED.intentHash)
+      expect(result.intentHash).toBe(DUMMY_SUBMITTED_INTENT.intentHash)
     })
 
     test('should sign the exact payload string, with its spacing and key order unchanged', async () => {
@@ -710,7 +709,7 @@ describe('NearIntentsSwidgeProtocol', () => {
     test('should fall back to the correlation ids of the generation and the quote if 1Click returns none', async () => {
       routeSpend({
         generateIntent: () => ({ intent: { standard: 'erc191', payload: generatedPayload() } }),
-        submitIntent: () => ({ intentHash: SUBMITTED.intentHash })
+        submitIntent: () => ({ intentHash: DUMMY_SUBMITTED_INTENT.intentHash })
       })
       const protocol = createProtocol(await signedInOwner())
 
@@ -720,12 +719,12 @@ describe('NearIntentsSwidgeProtocol', () => {
     })
 
     test('should use the correlation id of the generation if the submission returns none', async () => {
-      routeSpend({ submitIntent: () => ({ intentHash: SUBMITTED.intentHash }) })
+      routeSpend({ submitIntent: () => ({ intentHash: DUMMY_SUBMITTED_INTENT.intentHash }) })
       const protocol = createProtocol(await signedInOwner())
 
       const result = await protocol.swidge(WITHDRAW)
 
-      expect(result.correlationId).toBe(GENERATE_CORRELATION_ID)
+      expect(result.correlationId).toBe(DUMMY_GENERATE_CORRELATION_ID)
     })
 
     test("should spend with a 'maxNetworkFeeBps' of 0: a spend has no network fee", async () => {
@@ -736,28 +735,28 @@ describe('NearIntentsSwidgeProtocol', () => {
       expect(result).toEqual(spendResult(liveQuote))
     })
 
-    test('should report the status of a spend by its id', async () => {
+    test('should report the status of a spend by its id, the NEAR deposit address', async () => {
+      const ID = 'd'.repeat(64)
       routeSpend({ status: () => statusResponse('PROCESSING') })
-      const protocol = createProtocol(await signedInOwner())
-      const result = await protocol.swidge(WITHDRAW)
-      fetchMock.mockClear()
+      const protocol = createProtocol(ownerAccount())
 
-      const status = await protocol.getSwidgeStatus(result.id)
+      const status = await protocol.getSwidgeStatus(ID)
 
-      expect(fetchMock).toHaveBeenNthCalledWith(1, `${DUMMY_PROXY_URL}/v0/status?depositAddress=${result.id}`, fetchInit('GET'))
+      expect(fetchMock).toHaveBeenNthCalledWith(1, `${DUMMY_PROXY_URL}/v0/status?depositAddress=${ID}`, fetchInit('GET'))
       expect(status.status).toBe('pending')
+      expect(status.rawStatus).toBe('PROCESSING')
     })
 
-    test('should keep the access token and the signature out of the result and the serialised protocol', async () => {
+    test('should keep the access token and the signature out of the serialised protocol after a spend', async () => {
       const protocol = createProtocol(await signedInOwner())
 
-      const result = await protocol.swidge(WITHDRAW)
+      await protocol.swidge(WITHDRAW)
 
-      const { signature } = postedBodies(fetchMock, '/v0/submit-intent')[0].signedData
-      for (const text of [serialised(result), JSON.stringify(protocol)]) {
-        expect(text.includes(DUMMY_ACCESS_TOKEN)).toBe(false)
-        expect(text.includes(signature)).toBe(false)
-      }
+      expect(JSON.stringify(protocol)).toBe('{"_account":{"disposed":false},' +
+        `"_config":{"baseUrl":"${DUMMY_PROXY_URL}","quoteSigningPublicKey":"${TEST_SIGNING_PUBLIC_KEY}","retryDelayMs":0,"tokenCacheTtlMs":0},` +
+        `"_client":{"baseUrl":"${DUMMY_PROXY_URL}","timeoutMs":15000,"retries":2,"retryDelayMs":0},` +
+        '"_referral":"tether-wdk","_authenticated":true,"_feeCaps":{},' +
+        `"_quoteSigningPublicKey":"${TEST_SIGNING_PUBLIC_KEY}","_sourceChainCache":{}}`)
     })
 
     describe('the payload verifier', () => {
@@ -808,8 +807,8 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         await expectSettledRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, () => ({
           reason: 'CONFIDENTIAL_INTENT_REJECTED',
-          correlationId: GENERATE_CORRELATION_ID,
-          message: `The intent 1Click generated for this spend is not the expected transfer: ${problem(liveQuote)} (correlationId: ${GENERATE_CORRELATION_ID}). Nothing was signed. The quote is marked used: request a new quote.`
+          correlationId: DUMMY_GENERATE_CORRELATION_ID,
+          message: `The intent 1Click generated for this spend is not the expected transfer: ${problem(liveQuote)} (correlationId: ${DUMMY_GENERATE_CORRELATION_ID}). Nothing was signed. The quote is marked used: request a new quote.`
         }))
         expect(signMock).not.toHaveBeenCalled()
         expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate])
@@ -821,7 +820,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         await expectRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, {
           reason: 'CONFIDENTIAL_INTENT_REJECTED',
-          message: `The intent 1Click generated for this spend is not the expected transfer: the signing standard is 'nep413', not 'erc191' (correlationId: ${GENERATE_CORRELATION_ID}). Nothing was signed. The quote is marked used: request a new quote.`
+          message: `The intent 1Click generated for this spend is not the expected transfer: the signing standard is 'nep413', not 'erc191' (correlationId: ${DUMMY_GENERATE_CORRELATION_ID}). Nothing was signed. The quote is marked used: request a new quote.`
         })
         expect(signMock).not.toHaveBeenCalled()
       })
@@ -929,7 +928,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(fetchMock).toHaveBeenNthCalledWith(4, URL_OF.quote, fetchInit('POST', { body: withdrawRequest({ dry: false }), bearer: DUMMY_ACCESS_TOKEN }))
         expect(signMock).toHaveBeenCalledTimes(2)
         expect(signMock).toHaveBeenNthCalledWith(2, generatedPayload())
-        expect(result.intentHash).toBe(SUBMITTED.intentHash)
+        expect(result.intentHash).toBe(DUMMY_SUBMITTED_INTENT.intentHash)
       })
     })
 
@@ -1028,7 +1027,10 @@ describe('NearIntentsSwidgeProtocol', () => {
           reason: 'CONFIDENTIAL_SESSION_REQUIRED',
           message: '1Click did not accept the session of this account: call authenticateConfidentialBalance() again, then quote again (User authentication is required for confidential intent quotes). Nothing was sent.'
         })
-        await expectRejection(protocol.getConfidentialBalances(), ConfidentialSwapError, { reason: 'CONFIDENTIAL_SESSION_REQUIRED' })
+        await expectRejection(protocol.getConfidentialBalances(), ConfidentialSwapError, {
+          reason: 'CONFIDENTIAL_SESSION_REQUIRED',
+          message: 'This account has no NEAR Confidential Balance session: call authenticateConfidentialBalance() first. Nothing was sent.'
+        })
       })
 
       test('should not retry the live quote on a server error', async () => {
@@ -1068,7 +1070,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       })
 
       test.each([
-        ['no intent', { correlationId: GENERATE_CORRELATION_ID }],
+        ['no intent', { correlationId: DUMMY_GENERATE_CORRELATION_ID }],
         ['a payload that is not a string', { intent: { standard: 'erc191', payload: { intents: [] } } }]
       ])("should throw a OneClickApiError 'INVALID_RESPONSE' for a generation with %s", async (_, body) => {
         routeSpend({ generateIntent: () => body })
@@ -1177,9 +1179,9 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         const error = await expectSettledRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, () => ({ reason: 'CONFIDENTIAL_SIGNATURE_REJECTED' }))
 
-        const { signature } = postedBodies(fetchMock, '/v0/submit-intent')[0].signedData
         expect(error.body).toBe('{"message":"signature verification failed","signature":"[redacted]"}')
-        expect(serialised({ message: error.message, body: error.body, cause: error.cause.message, causeBody: error.cause.body }).includes(signature)).toBe(false)
+        expect(error.cause.body).toBe('{"message":"signature verification failed","signature":"[redacted]"}')
+        expect(error.message).toBe('1Click refused the signed intent (signature verification failed): it was not executed. The quote is marked used: request a new quote and sign again.')
       })
 
       test("should throw a ProviderError 'INTENT_OUTCOME_UNKNOWN' with the id and the original as cause on a timeout, without a retry", async () => {
@@ -1189,7 +1191,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         const error = await expectSettledRejection(protocol.swidge(WITHDRAW), ProviderError, () => ({
           reason: 'INTENT_OUTCOME_UNKNOWN',
           ...details(),
-          correlationId: GENERATE_CORRELATION_ID,
+          correlationId: DUMMY_GENERATE_CORRELATION_ID,
           message: unknownMessage('1Click API POST /v0/submit-intent timed out after 20 ms.')
         }))
 
@@ -1218,10 +1220,11 @@ describe('NearIntentsSwidgeProtocol', () => {
         routeSpend({ submitIntent: () => jsonResponse({ message: 'dummy-internal-error', correlationId: 'dummy-failed-correlation-id' }, 503) })
         const protocol = createProtocol(await signedInOwner())
 
-        await expectRejection(protocol.swidge(WITHDRAW), ProviderError, {
+        await expectSettledRejection(protocol.swidge(WITHDRAW), ProviderError, () => ({
           reason: 'INTENT_OUTCOME_UNKNOWN',
-          correlationId: 'dummy-failed-correlation-id'
-        })
+          correlationId: 'dummy-failed-correlation-id',
+          message: unknownMessage('1Click API POST /v0/submit-intent failed with HTTP 503: dummy-internal-error (correlationId: dummy-failed-correlation-id).')
+        }))
       })
 
       test("should throw a ProviderError 'INTENT_OUTCOME_UNKNOWN' on a network error, with the signature scrubbed from the cause", async () => {
@@ -1244,7 +1247,10 @@ describe('NearIntentsSwidgeProtocol', () => {
         const protocol = createProtocol(await signedInOwner())
         await expect(protocol.swidge(WITHDRAW)).rejects.toBeInstanceOf(ProviderError)
 
-        await expectRejection(protocol.swidge(WITHDRAW), QuoteAlreadyUsedError, { reason: 'QUOTE_ALREADY_USED' })
+        await expectRejection(protocol.swidge(WITHDRAW), QuoteAlreadyUsedError, {
+          reason: 'QUOTE_ALREADY_USED',
+          message: `A deposit was already sent to the 1Click deposit address '${DUMMY_DEPOSIT_ADDRESS}': one quote, one send. Nothing was sent; request a new quote.`
+        })
         expect(postedBodies(fetchMock, '/v0/submit-intent')).toHaveLength(1)
         expect(signMock).toHaveBeenCalledTimes(1)
       })

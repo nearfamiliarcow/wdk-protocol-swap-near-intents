@@ -96,11 +96,14 @@ const SIGNATURE_REJECTION = /signature verification failed|invalid nonce|timesta
  * @internal
  * @param {SpendOptionFields} options - The swidge options of the spend.
  * @returns {void} Nothing; returns if the options fit a spend.
- * @throws {ValueError} If 'toTokenAmount' or 'useMaxAmount' is set.
+ * @throws {ValueError} If 'toTokenAmount' is set.
+ * @throws {ValueError} If 'useMaxAmount' is set.
  * @throws {ValueError} If 'swapType' is set to a value other than 'EXACT_INPUT'.
  * @throws {ValueError} If 'confidential' is false.
- * @throws {ValueError} If 'fromChain' or 'refundAddress' is set.
- * @throws {ValueError} If a withdraw ('toConfidentialBalance' not set) has no 'toChain' or no 'recipient'.
+ * @throws {ValueError} If 'fromChain' is set.
+ * @throws {ValueError} If 'refundAddress' is set.
+ * @throws {ValueError} If a withdraw ('toConfidentialBalance' not set) has no 'toChain'.
+ * @throws {ValueError} If a withdraw ('toConfidentialBalance' not set) has no 'recipient'.
  */
 export function checkSpendOptions (options) {
   if (options.toTokenAmount !== undefined || options.useMaxAmount !== undefined) {
@@ -175,31 +178,30 @@ export async function generateSpendIntent (client, owner, response, depositAddre
 }
 
 /**
- * Maps a failed submission of a signed intent. A refused signature, nonce or timestamp means
- * 1Click did not execute the intent: ConfidentialSwapError 'CONFIDENTIAL_SIGNATURE_REJECTED'.
- * Any other failure (a timeout, a network error, any other HTTP status, a malformed answer) may
- * follow an execution: ProviderError 'INTENT_OUTCOME_UNKNOWN'. Both carry the spend's 'id' and
- * 'depositAddress', and the original as 'cause'.
+ * Maps a failed submission of a signed intent, as the 1Click client reports it. A refused
+ * signature, nonce or timestamp means 1Click did not execute the intent: ConfidentialSwapError
+ * 'CONFIDENTIAL_SIGNATURE_REJECTED'. Any other failure (a timeout, a network error, any other HTTP
+ * status, a malformed answer) may follow an execution: ProviderError 'INTENT_OUTCOME_UNKNOWN'.
+ * Both carry the spend's 'id' and 'depositAddress', and the original as 'cause'.
  *
  * @internal
- * @param {unknown} error - The error of POST /v0/submit-intent.
+ * @param {OneClickApiError | OneClickRequestError} error - The error of POST /v0/submit-intent.
  * @param {IntentErrorDetails} details - The spend's id, deposit address and correlation id.
  * @returns {Error & IntentErrorDetails} The error to throw.
  */
 export function mapSubmitError (error, details) {
-  const api = error instanceof OneClickApiError || error instanceof OneClickRequestError ? error : undefined
-  const status = api?.status
-  const apiMessage = api?.apiMessage ?? ''
+  const status = error.status
+  const apiMessage = error.apiMessage ?? ''
 
   if (status !== undefined && status >= 400 && status < 500 && SIGNATURE_REJECTION.test(apiMessage)) {
-    const correlation = api?.correlationId !== undefined ? ` (correlationId: ${api.correlationId})` : ''
+    const correlation = error.correlationId !== undefined ? ` (correlationId: ${error.correlationId})` : ''
     const mapped = new ConfidentialSwapError(`1Click refused the signed intent (${apiMessage})${correlation}: it was not executed. The quote is marked used: request a new quote and sign again.`, {
       reason: ConfidentialSwapErrorReason.SIGNATURE_REJECTED, cause: error
     })
     return Object.assign(copyApiDetails(mapped, error), { id: details.id, depositAddress: details.depositAddress })
   }
 
-  const correlationId = api?.correlationId ?? details.correlationId
+  const correlationId = error.correlationId ?? details.correlationId
   const unknown = new ProviderError(`The submission of the signed intent failed (${errorMessage(error)}): 1Click may have executed it. Check getSwidgeStatus('${details.id}') before a new quote. The quote is marked used.`, {
     reason: NearIntentsErrorReason.INTENT_OUTCOME_UNKNOWN, cause: error
   })
@@ -234,6 +236,8 @@ export async function submitSpendIntent (client, account, owner, intent, deposit
   try {
     submitted = await client.submitIntent(signedData)
   } catch (error) {
+    // The client throws only its own errors (transport failures included); anything else is a bug.
+    if (!(error instanceof OneClickApiError || error instanceof OneClickRequestError)) throw error
     throw mapSubmitError(error, { id: depositAddress, depositAddress, correlationId: intent.correlationId })
   }
 
