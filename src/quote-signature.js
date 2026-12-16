@@ -38,6 +38,7 @@ import { base58 } from '@scure/base'
  * @property {() => unknown} toJSON - Returns the value to serialise in place of the object.
  */
 
+/** The prefix of ed25519 keys and signatures in 1Click responses. */
 const ED25519_PREFIX = 'ed25519:'
 
 /** The length of an ed25519 public key, in bytes. */

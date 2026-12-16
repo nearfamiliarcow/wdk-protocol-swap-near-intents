@@ -494,6 +494,7 @@ import {
  * @property {TokenSnapshot} snapshot - The 1Click token list snapshot the tokens were resolved from.
  */
 
+/** The default slippage tolerance: 1%. */
 const DEFAULT_SLIPPAGE = 0.01
 
 /**
@@ -1367,7 +1368,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    *
    * @private
    * @param {TokenSnapshot} snapshot - The token list snapshot to look the chain up in.
-   * @param {string | number | undefined} fromChainOption - The per-call 'fromChain' option, if set.
+   * @param {string | number} [fromChainOption] - The per-call 'fromChain' option, if set (default: none).
    * @returns {Promise<string>} The 1Click source chain id.
    * @throws {ValueError} If the source chain cannot be determined.
    * @throws {ValueError} If the source chain is not listed by 1Click.
@@ -1388,7 +1389,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * Returns the multiple of the network fee estimate a max. send keeps for gas.
    *
    * @private
-   * @param {number | undefined} multiplier - The validated per-call 'feeMultiplier' option, if set.
+   * @param {number} [multiplier] - The validated per-call 'feeMultiplier' option, if set (default: none).
    * @returns {number} The option, else the 'maxAmountFeeMultiplier' configuration, else 1.5.
    */
   _maxAmountFeeMultiplier (multiplier) {

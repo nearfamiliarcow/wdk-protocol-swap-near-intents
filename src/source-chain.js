@@ -89,7 +89,7 @@ export function resolveListedChain (snapshot, chain, name) {
 /**
  * Reads the source chain from the chain id of an EVM account's provider.
  *
- * @param {IWalletAccountReadOnly | undefined} account - The bound wallet account, if any.
+ * @param {IWalletAccountReadOnly} [account] - The bound wallet account, if any (default: none).
  * @returns {Promise<string>} The 1Click chain id of the provider's network.
  * @throws {ValueError} If the account has no provider to read the chain id from.
  * @throws {ValueError} If the chain id is not supported by 1Click.
