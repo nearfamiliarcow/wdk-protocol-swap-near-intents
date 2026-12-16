@@ -75,6 +75,7 @@ import { track } from '../examples/status.js'
 import { explain } from '../examples/errors.js'
 import { reportOnChainHash } from '../examples/gasless.js'
 import { readConfidentialBalance, showOwner } from '../examples/confidential-balance.js'
+import { shieldFromTron, shieldUsdt } from '../examples/shield.js'
 
 const fetchMock = jest.fn()
 const logMock = jest.fn()
@@ -872,6 +873,81 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
           message: '1Click API GET /v0/account/balances failed with HTTP 404: dummy-unavailable.'
         })
         expect(signMock).toHaveBeenCalledTimes(1)
+      })
+    })
+
+    describe('shield', () => {
+      const DUMMY_SIGNATURE = `0x${'11'.repeat(64)}1b`
+      const DUMMY_ACCESS_TOKEN = loadFixture('confidential/auth-response.json').accessToken
+      const TRON_USDT = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t'
+      const TRON_USDT_ASSET = 'nep141:tron-d28a265909efecdcee7c5028585214ea0b96f015.omft.near'
+      const TRON_PAYER = 'TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf'
+
+      const tronTransferMock = jest.fn()
+
+      /** A Tron account of the host app that pays the shield deposit. */
+      class DummyTronAccount {
+        async getAddress () { return TRON_PAYER }
+        transfer (options) { return tronTransferMock(options) }
+      }
+
+      test("should sign in, shield USDT from the account's chain and read the balance", async () => {
+        mockNetwork({ status: () => swapStatus('SUCCESS') })
+        getNetworkMock.mockResolvedValue({ chainId: 1n })
+        getAddressMock.mockResolvedValue(EVM_ADDRESS)
+        signMock.mockResolvedValue(DUMMY_SIGNATURE)
+        getTokenBalanceMock.mockResolvedValue(DUMMY_TOKEN_BALANCE)
+        getBalanceMock.mockResolvedValue(DUMMY_BALANCE)
+        quoteTransferMock.mockResolvedValue({ fee: DUMMY_FEE })
+        transferMock.mockResolvedValue({ hash: DUMMY_TX_HASH, fee: DUMMY_FEE })
+        process.env.NEAR_INTENTS_API_KEY = DUMMY_API_KEY
+        const nearIntents = await createNearIntents(SEED)
+
+        const shielded = await shieldUsdt(nearIntents, 5_000_000n)
+
+        expect(shielded).toEqual({
+          status: 'completed',
+          balances: [
+            { token: 'nep141:usdt.tether-token.near', amount: 5_000_000n },
+            { token: 'nep141:arb-0xaf88d065e77c8cc2239327c5edb3a432268e5831.omft.near', amount: 1_250_000n }
+          ]
+        })
+        const request = quoteBody({
+          dry: false,
+          destinationAsset: ETH_USDT_ASSET,
+          recipient: EVM_ADDRESS.toLowerCase(),
+          recipientType: 'CONFIDENTIAL_INTENTS'
+        })
+        expect(fetchMock).toHaveBeenCalledWith(QUOTE_URL, fetchInit('POST', { body: request, apiKey: DUMMY_API_KEY, bearer: DUMMY_ACCESS_TOKEN }))
+        expect(transferMock).toHaveBeenCalledTimes(1)
+        expect(transferMock).toHaveBeenCalledWith({ token: ETH_USDT, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
+      })
+
+      test('should let a Tron account of the app pay the shield deposit', async () => {
+        const DUMMY_TRON_DEPOSIT_ADDRESS = 'TKHuVq1oKVruCGLvqVexFs6dawKv6fQgFs'
+        mockNetwork({ quote: (request) => quoteResponse(request, { depositAddress: DUMMY_TRON_DEPOSIT_ADDRESS }) })
+        getAddressMock.mockResolvedValue(EVM_ADDRESS)
+        tronTransferMock.mockReset()
+        tronTransferMock.mockResolvedValue({ hash: 'dummy-tron-tx-hash', fee: 1_000_000n })
+        process.env.NEAR_INTENTS_API_KEY = DUMMY_API_KEY
+        const nearIntents = await createNearIntents(SEED)
+
+        const id = await shieldFromTron(nearIntents, new DummyTronAccount(), 5_000_000n)
+
+        expect(id).toBe(DUMMY_TRON_DEPOSIT_ADDRESS)
+        expect(postedBodies(fetchMock, '/v0/quote')).toEqual([quoteBody({
+          dry: false,
+          originAsset: TRON_USDT_ASSET,
+          destinationAsset: TRON_USDT_ASSET,
+          refundTo: TRON_PAYER,
+          recipient: EVM_ADDRESS.toLowerCase(),
+          recipientType: 'CONFIDENTIAL_INTENTS'
+        })])
+        expect(tronTransferMock).toHaveBeenCalledTimes(1)
+        expect(tronTransferMock).toHaveBeenCalledWith({ token: TRON_USDT, recipient: DUMMY_TRON_DEPOSIT_ADDRESS, amount: 5_000_000n })
+        // The owner account only gives its address: it signs and sends nothing.
+        expectAccountCalls({ getAddress: [[], []] })
+        expect(signMock).not.toHaveBeenCalled()
       })
     })
   })

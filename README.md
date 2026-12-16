@@ -202,13 +202,13 @@ The module talks only to the 1Click API: `https://1click.chaindefuser.com`, or y
 | Request | Sent by |
 |---|---|
 | `GET /v0/tokens` | Discovery, quotes, max amounts and status labels. Cached for `tokenCacheTtlMs` (10 min). |
-| `POST /v0/quote` | `quoteSwidge` (dry quote) and `swidge` (live quote). Not sent when a `quoteProvider` is set. |
+| `POST /v0/quote` | `quoteSwidge` (dry quote), `swidge` and `createShieldDeposit` (live quote). Not sent when a `quoteProvider` is set (shields are then refused). A shield quote carries the session token as `Authorization: Bearer` when the account has a valid session. |
 | `POST /v0/deposit/submit` | `swidge` after the deposit, and `reportDepositTransaction`. |
 | `GET /v0/status` | `getSwidgeStatus` and `waitForCompletion`. |
 | `POST /v0/auth/authenticate` | `authenticateConfidentialBalance`, and `getConfidentialBalances` with `cacheSession: false`. Never retried. |
 | `GET /v0/account/balances` | `getConfidentialBalances`, with the session token as `Authorization: Bearer`. |
 
-What 1Click receives: the assets, amounts, recipient, refund address, deposit address, deposit transaction hash, the referral (`tether-wdk` or `<appname>-tether-wdk`), your app fees, and the partner key as `X-API-Key` when `apiKey` is set. For a NEAR Confidential Balance: the owner id (the account's own address) and its signed sign-in message.
+What 1Click receives: the assets, amounts, recipient, refund address, deposit address, deposit transaction hash, the referral (`tether-wdk` or `<appname>-tether-wdk`), your app fees, and the partner key as `X-API-Key` when `apiKey` is set. For a NEAR Confidential Balance: the owner id (the account's own address, also the recipient of a shield) and its signed sign-in message.
 
 There is no telemetry: no analytics, no other host, no console output. The wallet account makes its own RPC calls (balances, fee estimates, the deposit) through the provider you configured in the wallet.
 
@@ -318,7 +318,10 @@ App fees must be whole bps with a non-empty recipient. The limits are in [Fees a
 | `getConfidentialAccountId()` | Owner id of the account's NEAR Confidential Balance. No request. See [NEAR Confidential Balance](#near-confidential-balance-experimental). |
 | `authenticateConfidentialBalance()` | Signs a sign-in message with the account and opens a session. |
 | `getConfidentialBalances()` | Reads the NEAR Confidential Balance, fresh on every call. |
+| `createShieldDeposit(options)` | Live shield quote into the account's NEAR Confidential Balance for another account or wallet to pay. Sends nothing. See [Shield](#shield). |
 | `clearConfidentialSession()` | Drops the account's session. |
+
+`quoteSwidge` and `swidge` take `toConfidentialBalance: true` to shield from the account's own chain (see [Shield](#shield)).
 
 The swap id (`result.id`) is the deposit address. If 1Click ever returns a deposit memo, the id is `<address>#<memo>`.
 
@@ -492,7 +495,7 @@ Nothing is sent if a check fails.
 
 ## NEAR Confidential Balance (experimental)
 
-A NEAR Confidential Balance is a balance held inside NEAR Intents for one owner. This release reads it: owner id, sign-in session and balance. Moving funds in and out (shield, private swap, withdraw, private send) comes in a later release. Background: [Confidential swaps](https://docs.near-intents.org/integration/distribution-channels/1click-api/quickstart/confidential-swaps) and [Authentication](https://docs.near-intents.org/integration/distribution-channels/1click-api/authentication) in the NEAR Intents docs.
+A NEAR Confidential Balance is a balance held inside NEAR Intents for one owner. This release reads it (owner id, sign-in session, balance) and funds it (shield, see below). Spending from it (private swap, withdraw, private send) comes in a later release. Background: [Confidential swaps](https://docs.near-intents.org/integration/distribution-channels/1click-api/quickstart/confidential-swaps) and [Authentication](https://docs.near-intents.org/integration/distribution-channels/1click-api/authentication) in the NEAR Intents docs.
 
 - One owner per protocol instance: the account you bound. The module signs only with that account's message signature, `account.sign(message)`, the same call as a "sign message" in your app. It never reads keys and takes no second signer.
 - Supported owners: EVM accounts (`erc191`), Solana accounts (`raw_ed25519`) and Tron accounts (`tip191`). ERC-4337 smart accounts, Bitcoin, TON and Aptos accounts are refused before any request: `UnsupportedOperationError` (or `ConfidentialSwapError` `CONFIDENTIAL_OWNER_UNSUPPORTED` from `getConfidentialBalances`).
@@ -500,7 +503,7 @@ A NEAR Confidential Balance is a balance held inside NEAR Intents for one owner.
 - Sign-in (`authenticateConfidentialBalance()`): the wallet signs a JSON sign-in message with no actions, valid for `sessionDeadlineMs` (5 min). 1Click answers with an access token (1 hour). The token stays in memory, keyed by the account, never on the protocol instance, never in results, errors, logs or `JSON.stringify` output. Every protocol instance of the same account shares it, so a new `getSwidgeProtocol(...)` call does not sign again. No refresh token is kept: after expiry, sign in again.
 - Balance (`getConfidentialBalances()`): read fresh on every call, as `{ token, amount }` with the 1Click asset id and a `bigint` in base units.
 - The session ends when it expires (30 s early), when 1Click answers 401, on `clearConfidentialSession()`, and when the account is disposed (`account.dispose()` or `wdk.dispose()`). With `confidentialBalance: { cacheSession: false }` no token is kept: every balance read signs a new session.
-- Funding comes in through a deposit address from another chain or account (in a later release). The owner is still this one account.
+- Funding comes in through a deposit address, from the account's own chain or from another account of your app (see Shield). The owner is still this one account.
 - Privacy: confidential, not anonymous. The owner id is your public address, and the legs into and out of the balance are public transactions on their chains.
 
 Configuration (`confidentialBalance` in the protocol config): `sessionDeadlineMs` (1 to 3600000 ms, default 300000), `nonceSalt` (8 hex characters, default `e110f317`, the production salt of `intents.near`), `cacheSession` (default `true`).
@@ -540,6 +543,56 @@ export async function readConfidentialBalance (nearIntents) {
 }
 ```
 
+### Shield
+
+A shield moves funds from a chain into the NEAR Confidential Balance. It is one hop: one 1Click quote and one deposit. Two ways:
+
+- From the account's own chain: `swidge({ fromToken, toToken, fromTokenAmount, toConfidentialBalance: true })` (and `quoteSwidge` with the same options for a dry quote). The deposit is a normal send from the bound account, with every check of a swidge: balance before the live quote, balance and gas after it, one quote one send. `toToken` is the asset the balance holds (often the same as `fromToken`), on `toChain` (default: the source chain).
+- From another account of your app, or any wallet: `createShieldDeposit({ fromChain, fromToken, toToken, fromTokenAmount, refundAddress })` returns a live deposit address, the exact `amountIn`, the token (`fromToken`, `fromTokenAddress`) and an `id`. The other account pays it with its own send, for example `tronAccount.transfer(...)`. The bound account is still the owner: it signs nothing and sends nothing, and a read-only account works. Pay each deposit address once.
+
+Rules:
+
+- The quote is `EXACT_INPUT` into `CONFIDENTIAL_INTENTS`, with the owner id as recipient. `toTokenAmount`, `FLEX_INPUT`, `confidential: false` or a `recipient` other than the owner id throw `ValueError`.
+- It needs a partner key path: `apiKey` or `baseUrl`. Keyless setups throw `ConfidentialSwapError` `CONFIDENTIAL_AUTHENTICATION_REQUIRED`, and a `quoteProvider` throws `CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED` (the session token never leaves the module). Both before any request.
+- When the account has a valid session, the quote carries it as `Authorization: Bearer`. If 1Click answers that user authentication is required, you get `ConfidentialSwapError` `CONFIDENTIAL_SESSION_REQUIRED`: call `authenticateConfidentialBalance()` and quote again.
+- Follow it like any swap with `getSwidgeStatus(id)` or `waitForCompletion(id)`. Once `completed`, `getConfidentialBalances()` shows the credit.
+- Bitcoin is refused like any Bitcoin quote today (the quote signature does not verify), before anything is sent.
+- Public: the deposit, its amount and its time are public on the source chain, and so is the transfer into the balance on `intents.near`, which names the owner id. A shield hides what you do later inside the balance, not the shield itself. Fees come from the quote's `fees`.
+
+<!-- example: examples/shield.js -->
+```js
+const USDT = '0xdAC17F958D2ee523a2206206994597C13D831ec7' // USDT on Ethereum
+const TRON_USDT = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t' // USDT on Tron
+
+// Experimental. Shields USDT from the account's own chain into its NEAR Confidential Balance.
+// The deposit is a normal token transfer with the usual balance checks. Needs a partner key.
+export async function shieldUsdt (nearIntents, amount) {
+  // Sign in first: the quote carries the session, and the balance read needs it.
+  await nearIntents.authenticateConfidentialBalance()
+
+  const result = await nearIntents.swidge({ fromToken: USDT, toToken: USDT, fromTokenAmount: amount, toConfidentialBalance: true })
+  const { status } = await nearIntents.waitForCompletion(result.id) // 'completed' once credited
+
+  return { status, balances: await nearIntents.getConfidentialBalances() }
+}
+
+// Experimental. Another account of your app pays the shield: here its Tron account sends USDT to
+// the deposit address. The NEAR Confidential Balance belongs to the account behind nearIntents,
+// which signs and sends nothing. Pay the deposit address once.
+export async function shieldFromTron (nearIntents, tronAccount, amount) {
+  const deposit = await nearIntents.createShieldDeposit({
+    fromChain: 'tron',
+    fromToken: TRON_USDT,
+    toToken: TRON_USDT,
+    fromTokenAmount: amount,
+    refundAddress: await tronAccount.getAddress()
+  })
+
+  await tronAccount.transfer({ token: deposit.fromTokenAddress, recipient: deposit.depositAddress, amount: deposit.amountIn })
+  return deposit.id // follow it with nearIntents.getSwidgeStatus(deposit.id)
+}
+```
+
 ## Fees and caps
 
 Every quote and result lists its fees in `fees`: `network` (the deposit's network fee, estimated by the wallet), `protocol` (the 1Click withdrawal fee) and `affiliate` (each of your app fees). See [Fees](https://docs.near-intents.org/resources/fees) for NEAR Intents fees.
@@ -570,7 +623,8 @@ Fee caps: `maxNetworkFeeBps` and `maxProtocolFeeBps` (config or per `swidge` cal
 | `QuoteExpiredError` | `QUOTE_EXPIRED` or `QUOTE_STALE` | Get a new quote |
 | `QuoteAlreadyUsedError` | Second send to one deposit address | Get a new quote |
 | `ConfidentialSwapError` | 1Click refused a confidential quote | Add a 1Click partner key, or ask the user and use `confidential: false` |
-| `ConfidentialSwapError` `CONFIDENTIAL_SESSION_REQUIRED`, `CONFIDENTIAL_SESSION_EXPIRED` | `getConfidentialBalances` without a valid NEAR Confidential Balance session (or 1Click answered 401) | Call `authenticateConfidentialBalance()`, then retry |
+| `ConfidentialSwapError` `CONFIDENTIAL_SESSION_REQUIRED`, `CONFIDENTIAL_SESSION_EXPIRED` | `getConfidentialBalances` without a valid NEAR Confidential Balance session (or 1Click answered 401); a shield quote for which 1Click requires user authentication. Nothing was sent. | Call `authenticateConfidentialBalance()`, then retry |
+| `ConfidentialSwapError` `CONFIDENTIAL_AUTHENTICATION_REQUIRED`, `CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED` | A shield (`toConfidentialBalance`, `createShieldDeposit`) without `apiKey` or `baseUrl`, or with a `quoteProvider`. No request was sent. | Configure `apiKey` or a `baseUrl` proxy for shields |
 | `ConfidentialSwapError` `CONFIDENTIAL_AUTH_REJECTED` | 1Click refused the signed sign-in (`signature verification failed`, `invalid nonce`, `timestamp validation failed`); the 1Click error is the `cause` | Check the device clock and `nonceSalt`; report the `correlationId` |
 | `ConfidentialSwapError` `CONFIDENTIAL_OWNER_UNSUPPORTED`, `UnsupportedOperationError` | The account cannot own a NEAR Confidential Balance (not EVM, Solana or Tron, or an ERC-4337 account) | Use an EVM, Solana or Tron account |
 | `ProviderError` `INTENT_SIGN_FAILED` | The wallet failed to sign the sign-in message, or returned a signature in an unexpected format (`cause`) | Retry, or check the wallet |
@@ -588,7 +642,7 @@ Error `reason` values (every reason the module sets itself is also in the export
 | Error | `reason` |
 |---|---|
 | `QuoteVerificationError` | `INVALID_SIGNATURE` (the quote is unsigned or its signature did not verify; nothing was sent), `QUOTE_MISMATCH`, `INVALID_RESPONSE`, `INVALID_DEPOSIT_ADDRESS` (enum `QuoteVerificationErrorReason`) |
-| `ConfidentialSwapError` | `CONFIDENTIAL_AUTHENTICATION_REQUIRED`, `CONFIDENTIAL_FLEX_INPUT_UNSUPPORTED`, `CONFIDENTIAL_SESSION_REQUIRED`, `CONFIDENTIAL_SESSION_EXPIRED`, `CONFIDENTIAL_AUTH_REJECTED`, `CONFIDENTIAL_OWNER_UNSUPPORTED` (enum `ConfidentialSwapErrorReason`) |
+| `ConfidentialSwapError` | `CONFIDENTIAL_AUTHENTICATION_REQUIRED`, `CONFIDENTIAL_FLEX_INPUT_UNSUPPORTED`, `CONFIDENTIAL_SESSION_REQUIRED`, `CONFIDENTIAL_SESSION_EXPIRED`, `CONFIDENTIAL_AUTH_REJECTED`, `CONFIDENTIAL_OWNER_UNSUPPORTED`, `CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED` (enum `ConfidentialSwapErrorReason`) |
 | `QuoteExpiredError` | `QUOTE_EXPIRED`, `QUOTE_STALE` |
 | `QuoteAlreadyUsedError` | `QUOTE_ALREADY_USED` |
 | `OneClickApiError` | `NETWORK_ERROR`, `REQUEST_TIMEOUT`, `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `RATE_LIMITED`, `INTERNAL_SERVER_ERROR`, `INVALID_RESPONSE` |
@@ -648,8 +702,9 @@ export function explain (error) {
 - A token max send keeps no gas: the native balance must cover the gas.
 - The TON gasless wallet throws a plain `Error` when its own `transferMaxFee` is exceeded. The module cannot tell it from a failure after the broadcast, so it arrives as `ProviderError` `DEPOSIT_OUTCOME_UNKNOWN` with the wallet's error as `cause`.
 - Address checks: EVM addresses are not checked for the EIP-55 checksum. Bitcoin is mainnet only. Aptos needs the long form (`0x` and 64 hex characters). Other destination chains get a basic format check, and 1Click checks the rest.
-- Not supported: limit orders, [reusable deposit addresses](https://docs.near-intents.org/integration/distribution-channels/1click-api/reusable-deposit-addresses) (authorized partners only), moving funds into or out of a NEAR Confidential Balance (this release reads it only), `ANY_INPUT`, NEAR Intents accounts as recipient or refund address.
+- Not supported: limit orders, [reusable deposit addresses](https://docs.near-intents.org/integration/distribution-channels/1click-api/reusable-deposit-addresses) (authorized partners only), spending from a NEAR Confidential Balance (this release reads and shields only), shielding to another owner's balance, `ANY_INPUT`, NEAR Intents accounts as recipient or refund address.
 - NEAR Confidential Balance (experimental): not yet tested against live 1Click. The account family is detected from the wallet class name, so a wrapper class must keep the `WalletAccountEvm`, `WalletAccountSolana` or `WalletAccountTron` name prefix. Gasless and gas-free variants of these wallets are not tested as owners.
+- Shield (experimental): whether 1Click needs the session token on a shield quote is not confirmed; the module sends it when the account has a valid session. Which assets 1Click shields is not published; a refused asset throws `OneClickRequestError`. Shield amounts and timing are public (see [Shield](#shield)).
 
 ## Disposal and state
 

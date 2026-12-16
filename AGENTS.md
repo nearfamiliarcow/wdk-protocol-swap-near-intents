@@ -14,6 +14,7 @@ WDK swidge module for NEAR Intents (1Click API). Package `@defuse-protocol/wdk-p
 - `src/near-intents-swidge-protocol.js`: the protocol (quoteSwidge, swidge, getSwidgeStatus, getSupportedChains, getSupportedTokens, and the NEAR Confidential Balance methods).
 - `src/confidential-balance.js`: the NEAR Confidential Balance flows behind the protocol methods (config check, owner, sign-in, session token, balance read).
 - `src/confidential-signers.js`, `src/intents-nonce.js`, `src/confidential-session.js`: NEAR Confidential Balance owner id and `account.sign` payload signing per family, the versioned intents nonce and sign-in payload, and the per-account session store (a `WeakMap` keyed by the account; the token lives in a closure, never on the instance).
+- `src/confidential-shield.js`: shield checks before any request (setup, options, owner id as recipient) and the mapping of a 1Click demand for user authentication to `CONFIDENTIAL_SESSION_REQUIRED`. The shield itself runs through the normal quote and deposit path of the protocol (`recipientType` `CONFIDENTIAL_INTENTS`).
 - `src/wallet-errors.js`: maps wallet errors to the declared errors of each public method (`walletError`, `wrapSendError`, the contract lists).
 - `src/balances.js`: balance reads, the balance check before and after the live quote, the network fee estimate and the max. amount.
 - `src/source-chain.js`: source chain resolution (option, config, wallet family, EVM provider chain id).
@@ -43,7 +44,7 @@ WDK swidge module for NEAR Intents (1Click API). Package `@defuse-protocol/wdk-p
 - The Bitcoin quote signature failure is a known upstream 1Click issue: no Bitcoin exception, no change to the fail-closed signature check.
 - `API-SPEC.md` is the public API spec for Tether (WDK P002). It is not published (`.npmignore`, and not in `files`).
 - The API key lives only in `OneClickClient`'s private field. Never put it in `_config`, logs, errors or serialised output.
-- NEAR Confidential Balance: sign only with `account.sign(payload)` over the exact payload string; never read `keyPair`. Access tokens and signatures never go into errors, results, logs or serialised output (the client scrubs them as request `secrets`). Never retry `POST /v0/auth/authenticate`.
+- NEAR Confidential Balance: sign only with `account.sign(payload)` over the exact payload string; never read `keyPair`. Access tokens and signatures never go into errors, results, logs or serialised output (the client scrubs them as request `secrets`). Never retry `POST /v0/auth/authenticate`. The session token goes only to the 1Click client (balance read, shield quote), never to a `quoteProvider`. `createShieldDeposit` never sends or signs.
 - Unit tests never touch the network: inject `fetch` (see `tests/support.js`).
 - Never retry `POST /v0/quote`: each live quote creates a deposit address.
 - Never send a live quote or a transaction from tests or scripts without explicit approval.
