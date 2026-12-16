@@ -235,6 +235,12 @@ export const DEFAULT_RETRIES = 2
  */
 export const DEFAULT_RETRY_DELAY_MS = 300
 
+/** The shortest access token lifetime a sign-in accepts: 1 minute, in seconds. */
+const MIN_SESSION_LIFETIME_S = 60
+
+/** The longest access token lifetime a sign-in accepts: 24 hours, in seconds. */
+const MAX_SESSION_LIFETIME_S = 86_400
+
 /** The longest delay between two attempts of a GET request, in ms. */
 const MAX_RETRY_DELAY_MS = 5_000
 
@@ -491,7 +497,7 @@ export default class OneClickClient {
    * @returns {Promise<OneClickAccessToken>} The access token and its lifetime.
    * @throws {OneClickRequestError} If 1Click rejects the request as invalid (HTTP 400 or 422).
    * @throws {OneClickApiError} If the request fails with an error.
-   * @throws {OneClickApiError} If the response has no access token or no positive lifetime.
+   * @throws {OneClickApiError} If the response has no access token, or a lifetime ('expiresIn') outside 60 to 86400 seconds.
    */
   async authenticate (signedData) {
     const path = '/v0/auth/authenticate'
@@ -501,9 +507,12 @@ export default class OneClickClient {
       privateResponse: true
     }))
 
+    // A lifetime outside 1 minute to 24 hours (including Infinity, which JSON writes as 1e400) is
+    // a failed sign-in: the token would otherwise stay in memory for as long as the server says.
     const { accessToken, expiresIn } = response
-    if (typeof accessToken !== 'string' || accessToken === '' || typeof expiresIn !== 'number' || !(expiresIn > 0)) {
-      throw this._invalidResponse('POST', path, 'expected an access token and a positive expiresIn')
+    if (typeof accessToken !== 'string' || accessToken === '' || typeof expiresIn !== 'number' ||
+      !(expiresIn >= MIN_SESSION_LIFETIME_S && expiresIn <= MAX_SESSION_LIFETIME_S)) {
+      throw this._invalidResponse('POST', path, `expected an access token and an expiresIn from ${MIN_SESSION_LIFETIME_S} to ${MAX_SESSION_LIFETIME_S} seconds`)
     }
 
     return { accessToken, expiresIn }

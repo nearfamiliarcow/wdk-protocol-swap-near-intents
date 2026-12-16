@@ -938,7 +938,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {SwidgeError} If a wallet policy denies the signature (reason POLICY_VIOLATION); the wallet's error is the 'cause'.
    * @throws {ProviderError} If the wallet fails to sign, or returns a signature in an unexpected format (reason INTENT_SIGN_FAILED).
    * @throws {ConfidentialSwapError} If 1Click refuses the signed payload (reason CONFIDENTIAL_AUTH_REJECTED): a failed signature verification, an invalid nonce or a start time more than 5 minutes off; the 1Click error is the 'cause'.
-   * @throws {OneClickApiError} If the 1Click API fails, or returns no access token.
+   * @throws {OneClickApiError} If the 1Click API fails, or returns no access token or a token lifetime outside 1 minute to 24 hours (reason INVALID_RESPONSE; no session is kept).
    * @see https://docs.near-intents.org/integration/distribution-channels/1click-api/authentication
    */
   authenticateConfidentialBalance (): Promise<ConfidentialSession>

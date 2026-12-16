@@ -517,22 +517,42 @@ describe('NearIntentsSwidgeProtocol', () => {
       expect(fetchMock).toHaveBeenCalledTimes(1)
     })
 
+    // Red-team F11: the lifetime must be 1 minute to 24 hours (the message named only a positive
+    // lifetime before s5).
     test.each([
       ['no access token', { refreshToken: 'dummy-refresh-token', expiresIn: 3600 }],
-      ['no positive lifetime', { accessToken: DUMMY_ACCESS_TOKEN, refreshToken: 'dummy-refresh-token', expiresIn: 0 }]
-    ])('should throw a OneClickApiError INVALID_RESPONSE for a response with %s, without its body', async (_, DUMMY_BODY) => {
-      routeFetch(fetchMock, { auth: () => DUMMY_BODY })
-      const protocol = createProtocol(evmAccount())
+      ['no positive lifetime', { accessToken: DUMMY_ACCESS_TOKEN, refreshToken: 'dummy-refresh-token', expiresIn: 0 }],
+      ['a lifetime under 1 minute', { accessToken: DUMMY_ACCESS_TOKEN, expiresIn: 59 }],
+      ['a lifetime over 24 hours', { accessToken: DUMMY_ACCESS_TOKEN, expiresIn: 86_401 }],
+      ['an infinite lifetime (1e400)', `{"accessToken":"${DUMMY_ACCESS_TOKEN}","expiresIn":1e400}`],
+      ['a lifetime as a string', { accessToken: DUMMY_ACCESS_TOKEN, expiresIn: '3600' }]
+    ])('should throw a OneClickApiError INVALID_RESPONSE for a response with %s, without its body, and keep no session', async (_, DUMMY_BODY) => {
+      routeFetch(fetchMock, { auth: () => typeof DUMMY_BODY === 'string' ? new Response(DUMMY_BODY, { status: 200 }) : DUMMY_BODY })
+      const account = evmAccount()
+      const protocol = createProtocol(account)
 
       const promise = protocol.authenticateConfidentialBalance()
 
       await expect(promise).rejects.toBeInstanceOf(OneClickApiError)
       await expect(promise).rejects.toMatchObject({
         reason: 'INVALID_RESPONSE',
-        message: '1Click API POST /v0/auth/authenticate returned a malformed response: expected an access token and a positive expiresIn.',
+        message: '1Click API POST /v0/auth/authenticate returned a malformed response: expected an access token and an expiresIn from 60 to 86400 seconds.',
         body: undefined,
         cause: undefined
       })
+      await expectSessionRequired(createProtocol(account).getConfidentialBalances())
+    })
+
+    test.each([
+      ['1 minute', 60, 1_797_422_460],
+      ['24 hours', 86_400, 1_797_508_800]
+    ])('should accept a token lifetime of %s', async (_, expiresIn, expiresAt) => {
+      routeFetch(fetchMock, { auth: () => ({ ...AUTH_RESPONSE, expiresIn }) })
+      const protocol = createProtocol(evmAccount())
+
+      const session = await protocol.authenticateConfidentialBalance()
+
+      expect(session.expiresAt).toBe(expiresAt)
     })
 
     test('should throw a OneClickApiError INVALID_RESPONSE for a body that is not JSON, without the body or the parse error', async () => {
