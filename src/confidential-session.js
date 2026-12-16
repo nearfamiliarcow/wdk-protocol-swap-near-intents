@@ -58,13 +58,7 @@ import { NoSuchElementError } from '@tetherto/wdk-wallet'
  * @property {() => string} accessToken - Returns the access token, kept in a closure.
  */
 
-/**
- * The session scope of a 1Click client: an opaque object per base url and API key (see
- * OneClickClient#sessionScope).
- *
- * @internal
- * @typedef {Readonly<{}>} SessionScope
- */
+/** @typedef {import('./one-click-client.js').SessionScope} SessionScope */
 
 /**
  * The sessions of the process, by wallet account, then by session scope.
@@ -90,16 +84,16 @@ export function saveSession (account, scope, { accountId, standard, expiresAtMs,
 }
 
 /**
- * Drops the session of an account that has been disposed. Called before every use of a session
+ * Drops the sessions of an account that has been disposed. Called before every use of a session
  * and before every signature.
  *
  * @internal
  * @param {IWalletAccountReadOnly} account - The wallet account.
- * @returns {boolean} True if the account reports 'disposed' (its session, if any, is gone), false otherwise.
+ * @returns {boolean} True if the account reports 'disposed' (its sessions, if any, are gone), false otherwise.
  */
 export function dropIfDisposed (account) {
   if (/** @type {SessionAccount} */ (account).disposed !== true) return false
-  SESSIONS.delete(account)
+  dropAllSessions(account)
   return true
 }
 
@@ -119,15 +113,24 @@ export function readSession (account, scope) {
 }
 
 /**
- * Drops the session of an account for a session scope, or with no scope every session of the
- * account.
+ * Drops the session of an account for a session scope, if it has one.
  *
  * @internal
  * @param {IWalletAccountReadOnly} account - The wallet account.
- * @param {SessionScope} [scope] - The session scope to drop (default: every scope).
- * @returns {void} Nothing; the account has no session (for the scope) afterwards.
+ * @param {SessionScope} scope - The session scope to drop.
+ * @returns {void} Nothing; the account has no session for the scope afterwards.
  */
 export function dropSession (account, scope) {
-  if (scope === undefined) SESSIONS.delete(account)
-  else SESSIONS.get(account)?.delete(scope)
+  SESSIONS.get(account)?.delete(scope)
+}
+
+/**
+ * Drops every session of an account, whatever its scope.
+ *
+ * @internal
+ * @param {IWalletAccountReadOnly} account - The wallet account.
+ * @returns {void} Nothing; the account has no session afterwards.
+ */
+export function dropAllSessions (account) {
+  SESSIONS.delete(account)
 }

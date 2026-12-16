@@ -33,7 +33,7 @@ import {
   copyApiDetails
 } from './errors.js'
 import { verifyConfidentialIntent } from './confidential-intent.js'
-import { hasOwnerIdChecksum, isBurnOwnerId, parseOwnerId, signPayload } from './confidential-signers.js'
+import { hasOwnerIdChecksum, isBurnOwnerId, isHexOwnerId, parseOwnerId, signPayload } from './confidential-signers.js'
 import { dropIfDisposed } from './confidential-session.js'
 import { CONFIDENTIAL_INTENTS_TYPE } from './confidential-shield.js'
 import { isValidAddress, isValidAssetId, looksLikeAssetId } from './addresses.js'
@@ -48,6 +48,7 @@ import { errorMessage, findOptional, impliedSwapType } from './utils.js'
 /** @typedef {import('./near-intents-swidge-protocol.js').ExactSwapType} ExactSwapType */
 /** @typedef {import('./near-intents-swidge-protocol.js').NearIntentsSwidgeExtraOptions} NearIntentsSwidgeExtraOptions */
 /** @typedef {import('./near-intents-swidge-protocol.js').ConfidentialBalanceEntry} ConfidentialBalanceEntry */
+/** @typedef {import('./near-intents-swidge-protocol.js').ConfidentialVerifyingContract} ConfidentialVerifyingContract */
 /** @typedef {import('./near-intents-swidge-protocol.js').OneClickQuoteRequest} OneClickQuoteRequest */
 /** @typedef {import('./near-intents-swidge-protocol.js').OneClickQuoteResponse} OneClickQuoteResponse */
 /** @typedef {import('./near-intents-swidge-protocol.js').QuoteRequestPlan} QuoteRequestPlan */
@@ -129,7 +130,7 @@ import { errorMessage, findOptional, impliedSwapType } from './utils.js'
  * @internal
  * @typedef {Object} IntentLimits
  * @property {number} maxLifetimeMs - The longest allowed time from now to the intent deadline, in ms ('maxIntentLifetimeMs').
- * @property {ReadonlyArray<string>} verifyingContracts - The allowed verifying contracts ('verifyingContracts').
+ * @property {readonly ConfidentialVerifyingContract[]} verifyingContracts - The allowed verifying contracts ('verifyingContracts').
  */
 
 /**
@@ -168,16 +169,17 @@ const SIGNATURE_REJECTION_STATUSES = new Set([400, 401])
  */
 const SPENDS_IN_PROGRESS = new Set()
 
+// Two concurrent spends of one owner would both pass the balance check, and the second would fail
+// at the intents contract after its deposit address was used: the second one fails fast instead.
+
 /**
  * Runs a spend while it holds the in-memory spend lock of its owner, and releases the lock when
  * the spend settles, whatever the outcome. A second spend of the same owner id in this process
- * (another protocol instance or account object included) fails fast before any request: two
- * concurrent spends would both pass the balance check, and the second would fail at the intents
- * contract after its deposit address was used. The lock is per process; it does not cover other
- * processes or devices.
+ * (another protocol instance or account object included) fails before any request. The lock is
+ * per process; it does not cover other processes or devices.
  *
  * @internal
- * @template T
+ * @template {unknown} T
  * @param {ConfidentialOwner} owner - The owner of the balance the spend comes from.
  * @param {() => Promise<T>} spend - The spend, from the token list to the submission.
  * @returns {Promise<T>} What the spend returns.
@@ -264,20 +266,21 @@ export function checkSpendOptions (options) {
   }
 }
 
+// Funds sent to an owner id nobody can sign for are lost, and a 0x id without an EIP-55 checksum
+// hides a typo; the module cannot tell whether anyone controls an id, or whether it is a contract.
+
 /**
  * Checks the recipient of a private send to another owner's NEAR Confidential Balance, once the
- * owner is known and before any request. Funds sent to an owner id nobody can sign for are lost:
- * the module refuses the ids that are obviously unspendable, and a 0x id without an EIP-55
- * checksum (one letter case), in which a typo cannot be detected, unless the caller confirms it
- * with 'allowUnchecksummedRecipient'. The module cannot tell whether anyone controls an owner
- * id, or whether it is a contract. The owner's own id is not checked (a private swap).
+ * owner is known and before any request: the obvious burn ids are refused, and so is a 0x id
+ * without an EIP-55 checksum unless 'allowUnchecksummedRecipient' is true. The owner's own id
+ * (a private swap) is not checked.
  *
  * @internal
  * @param {SpendOptionFields} options - The swidge options of the spend, checked by checkSpendOptions.
  * @param {ConfidentialOwner} owner - The owner of the balance the spend comes from.
  * @returns {void} Nothing; returns if the recipient may receive the private send.
  * @throws {ValueError} If the recipient is an owner id nobody can sign for by an obvious pattern (see isBurnOwnerId).
- * @throws {ValueError} If the recipient is another owner's 0x id in one letter case, and 'allowUnchecksummedRecipient' is not true.
+ * @throws {ValueError} If the recipient is another owner's 0x id without an EIP-55 checksum (in one letter case, or with no letters), and 'allowUnchecksummedRecipient' is not true.
  */
 export function checkSendRecipient (options, owner) {
   const recipient = options.recipient
@@ -290,8 +293,8 @@ export function checkSendRecipient (options, owner) {
     throw new ValueError(`The recipient '${recipient}' is an owner id nobody can sign for (the zero address or key, a burn address such as 0x...dEaD, a precompile, or one digit repeated): funds sent there are lost for good. Nothing was sent.`)
   }
 
-  if (accountId.startsWith('0x') && !hasOwnerIdChecksum(recipient) && options.allowUnchecksummedRecipient !== true) {
-    throw new ValueError(`The recipient '${recipient}' is a 0x owner id in one letter case: it carries no EIP-55 checksum, so a typo in it cannot be detected, and funds sent to a wrong owner id are lost for good. Pass the id with its EIP-55 checksum (mixed case), or set 'allowUnchecksummedRecipient: true' once the recipient has confirmed the id. The module cannot tell whether anyone controls an owner id, or whether it is a contract. Nothing was sent.`)
+  if (isHexOwnerId(accountId) && !hasOwnerIdChecksum(recipient) && options.allowUnchecksummedRecipient !== true) {
+    throw new ValueError(`The recipient '${recipient}' is a 0x owner id without an EIP-55 checksum (in one letter case, or with no letters): a typo in it cannot be detected, and funds sent to a wrong owner id are lost for good. Pass the id with its EIP-55 checksum (mixed case), or set 'allowUnchecksummedRecipient: true' once the recipient has confirmed the id. The module cannot tell whether anyone controls an owner id, or whether it is a contract. Nothing was sent.`)
   }
 }
 

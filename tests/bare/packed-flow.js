@@ -65,6 +65,9 @@ const TREASURY = '51e8f94d77b5e90dc9852ca6113771e11e8382ce69473a75e313e41665de7c
 
 const DUMMY_INTENT_HASH = 'dummy-intent-hash'
 
+/** The first 9 bytes of a versioned intents nonce, as hex: magic 5628f6c6, version 0, production salt e110f317. */
+const VERSIONED_NONCE_HEADER = '5628f6c600e110f317'
+
 /** Fakes Date at NOW (Bare has no jest clock). */
 class FixedDate extends Date {
   constructor (...args) {
@@ -158,7 +161,7 @@ function spendPayload () {
   return JSON.stringify({
     deadline: new Date(Date.now() + 300_000).toISOString(), // 5 minutes: within the 10-minute intent cap
     intents: [{ intent: 'transfer', receiver_id: spendQuote.quote.depositAddress, tokens: { [`imt:${TREASURY}:${spendQuote.quoteRequest.originAsset}`]: spendQuote.quote.amountIn } }],
-    nonce: base64.encode(Uint8Array.of(0x56, 0x28, 0xf6, 0xc6, 0x00, 0xe1, 0x10, 0xf3, 0x17, ...new Uint8Array(23).fill(9))), // magic, version 0, salt
+    nonce: base64.encode(Uint8Array.of(...hex.decode(VERSIONED_NONCE_HEADER), ...new Uint8Array(23).fill(9))),
     signer_id: OWNER_ID,
     verifying_contract: 'intents.far'
   })
@@ -256,7 +259,7 @@ async function confidentialBalance () {
   const fields = JSON.parse(payload)
   const nonce = base64.decode(fields.nonce)
   checkEqual([fields.signer_id, fields.verifying_contract, fields.deadline, nonce.length, hex.encode(nonce.subarray(0, 9))],
-    [OWNER_ID, 'intents.near', '2026-12-16T12:05:00.000Z', 32, '5628f6c600e110f317'], 'payload')
+    [OWNER_ID, 'intents.near', '2026-12-16T12:05:00.000Z', 32, VERSIONED_NONCE_HEADER], 'payload')
   const bytes = base58.decode(signature.slice('secp256k1:'.length))
   const publicKey = secp256k1.recoverPublicKey(new Uint8Array([bytes[64], ...bytes.subarray(0, 64)]), personalMessageHash(payload), { prehash: false })
   check(hex.encode(publicKey) === hex.encode(secp256k1.getPublicKey(OWNER_KEY)), 'signature does not recover to the owner')

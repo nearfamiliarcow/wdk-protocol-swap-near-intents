@@ -482,7 +482,7 @@ export const ConfidentialSwapErrorReason = {
   QUOTE_PROVIDER_UNSUPPORTED: 'CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED',
   /** The intent 1Click generated for a spend from a NEAR Confidential Balance is not exactly the expected transfer: the module refused to sign it. */
   INTENT_REJECTED: 'CONFIDENTIAL_INTENT_REJECTED',
-  /** 1Click refused the signed intent of a spend with HTTP 400 or 401 and exactly one of its documented messages (a failed signature verification, an invalid nonce or a failed timestamp validation), and reports it as not executed. Check getSwidgeStatus first; never sign a second intent for the same quote. */
+  /** 1Click refused the signed intent of a spend with HTTP 400 or 401 and exactly one of its documented messages (a failed signature verification, an invalid nonce or a failed timestamp validation), and reports it as not executed. */
   SIGNATURE_REJECTED: 'CONFIDENTIAL_SIGNATURE_REJECTED'
 }
 

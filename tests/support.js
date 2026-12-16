@@ -239,7 +239,7 @@ export const CONFIDENTIAL_TREASURY = '51e8f94d77b5e90dc9852ca6113771e11e8382ce69
  * e110f317) with dummy bytes after the salt. Before s5 it was the bytes 0 to 31, which the
  * nonce check now refuses (red-team F8).
  */
-export const DUMMY_INTENT_NONCE = Buffer.from([0x56, 0x28, 0xf6, 0xc6, 0x00, 0xe1, 0x10, 0xf3, 0x17, ...Array.from({ length: 23 }, (_, index) => index)]).toString('base64')
+export const DUMMY_INTENT_NONCE = Buffer.concat([Buffer.from('5628f6c600e110f317', 'hex'), Buffer.from(Array.from({ length: 23 }, (_, index) => index))]).toString('base64')
 
 /** The deadline of the intents generate-intent answers with: 5 minutes after NOW. */
 export const DUMMY_INTENT_DEADLINE = '2026-12-16T12:05:00.000Z'

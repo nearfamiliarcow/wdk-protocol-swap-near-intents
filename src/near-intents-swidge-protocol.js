@@ -41,7 +41,7 @@ import {
   balanceErrorReason,
   copyApiDetails
 } from './errors.js'
-import { dropIfDisposed, dropSession, saveSession } from './confidential-session.js'
+import { dropAllSessions, dropIfDisposed, dropSession, saveSession } from './confidential-session.js'
 import {
   activeSessionToken,
   getConfidentialOwner,
@@ -258,8 +258,8 @@ import {
  * @property {number} [sessionDeadlineMs] - How long the signed authentication payload is valid, in ms, an integer from 1 to 3600000 (default: 300000).
  * @property {string} [nonceSalt] - The intents.near salt written into the payload nonce, as 8 hex characters (default: 'e110f317', the production salt).
  * @property {boolean} [cacheSession] - True to keep the access token in memory per account until it expires; false to sign a new session for every balance read and keep no token (default: true).
- * @property {number} [maxIntentLifetimeMs] - The longest time from now to the deadline of a spend intent the account signs, in ms, an integer from 1 to 3600000; a later deadline is refused. A signed intent stays valid until its deadline, also after a refusal or a timeout (default: 600000).
- * @property {ConfidentialVerifyingContract[]} [verifyingContracts] - The verifying contracts a spend intent may name, a non-empty list; any other is refused. Set one to pin it (default: ['intents.near', 'intents.far'] until 1Click confirms which one it uses).
+ * @property {number} [maxIntentLifetimeMs] - The longest time from now to the deadline of a spend intent the account signs, in ms, an integer from 1 to 3600000; a later deadline is refused (default: 600000).
+ * @property {ConfidentialVerifyingContract[]} [verifyingContracts] - The verifying contracts a spend intent may name, a non-empty list; any other is refused (default: ['intents.near', 'intents.far']).
  */
 
 /**
@@ -331,7 +331,7 @@ import {
  * @property {boolean} [toConfidentialBalance] - True to deliver the output into a NEAR Confidential Balance instead of an address on 'toChain': a shield into the bound account's balance (the deposit is sent from the account's chain as usual; exact-in, 'recipient' unset or the owner id), or with 'fromConfidentialBalance' a private swap inside the balance ('recipient' unset or the owner id, another token) or a private send to the balance of the owner id in 'recipient' (the same token). Needs 'apiKey' or 'baseUrl' (default: false).
  * @property {boolean} [fromConfidentialBalance] - True to spend from the bound account's NEAR Confidential Balance instead of sending from its chain: the account signs a 1Click intent with `account.sign`, and no chain transaction is sent. 'fromToken' is the 1Click asset id the balance holds (as getConfidentialBalances returns it). Without 'toConfidentialBalance' it is a withdraw to 'recipient' on 'toChain' (both required). Exact-in, exact-out ('toTokenAmount') or, on swidge only, the whole balance of 'fromToken' ('useMaxAmount'); not FLEX_INPUT. Needs 'apiKey' or 'baseUrl'; 'fromChain' and 'refundAddress' do not apply (refunds go back into the balance) (default: false).
  * @property {boolean} [toIntentsBalance] - True to move the output into a public NEAR Intents balance (1Click recipient type INTENTS); not supported (default: false).
- * @property {boolean} [allowUnchecksummedRecipient] - True to allow a private send to another owner's 0x id (EVM or Tron owner) in one letter case. Such an id carries no EIP-55 checksum, so a typo in it cannot be detected; funds sent to a wrong owner id are lost. Set it only once the recipient has confirmed the id (default: false, the id must be in its EIP-55 mixed-case form).
+ * @property {boolean} [allowUnchecksummedRecipient] - True to allow a private send to another owner's 0x id (EVM or Tron owner) without an EIP-55 checksum (default: false).
  */
 
 /**
@@ -844,7 +844,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'confidentialBalance.sessionDeadlineMs' is not an integer from 1 to 3600000.
    * @throws {ValueError} If 'confidentialBalance.nonceSalt' is not 8 hex characters.
    * @throws {ValueError} If 'confidentialBalance.maxIntentLifetimeMs' is not an integer from 1 to 3600000.
-   * @throws {ValueError} If 'confidentialBalance.verifyingContracts' is empty or names a contract other than 'intents.near' and 'intents.far'.
+   * @throws {ValueError} If 'confidentialBalance.verifyingContracts' is empty.
+   * @throws {ValueError} If 'confidentialBalance.verifyingContracts' names a contract other than 'intents.near' and 'intents.far'.
    */
 
   /**
@@ -872,7 +873,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'confidentialBalance.sessionDeadlineMs' is not an integer from 1 to 3600000.
    * @throws {ValueError} If 'confidentialBalance.nonceSalt' is not 8 hex characters.
    * @throws {ValueError} If 'confidentialBalance.maxIntentLifetimeMs' is not an integer from 1 to 3600000.
-   * @throws {ValueError} If 'confidentialBalance.verifyingContracts' is empty or names a contract other than 'intents.near' and 'intents.far'.
+   * @throws {ValueError} If 'confidentialBalance.verifyingContracts' is empty.
+   * @throws {ValueError} If 'confidentialBalance.verifyingContracts' names a contract other than 'intents.near' and 'intents.far'.
    */
 
   /**
@@ -900,7 +902,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'confidentialBalance.sessionDeadlineMs' is not an integer from 1 to 3600000.
    * @throws {ValueError} If 'confidentialBalance.nonceSalt' is not 8 hex characters.
    * @throws {ValueError} If 'confidentialBalance.maxIntentLifetimeMs' is not an integer from 1 to 3600000.
-   * @throws {ValueError} If 'confidentialBalance.verifyingContracts' is empty or names a contract other than 'intents.near' and 'intents.far'.
+   * @throws {ValueError} If 'confidentialBalance.verifyingContracts' is empty.
+   * @throws {ValueError} If 'confidentialBalance.verifyingContracts' names a contract other than 'intents.near' and 'intents.far'.
    */
   constructor (account, config = {}) {
     // The API key never reaches this._config: it lives only in the client's private field.
@@ -1062,7 +1065,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set without 'toChain', and 'toToken' is not a 1Click asset id.
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set with a 'recipient' that is not a NEAR Confidential Balance owner id ('0x' and 40 hex characters, with a valid EIP-55 checksum when in mixed case, or 64 lowercase hex characters).
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set with another owner id as 'recipient' that nobody can sign for by an obvious pattern: the zero address or key, a burn address such as 0x...dEaD, a precompile, or one digit repeated.
-   * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set with another owner's 0x id as 'recipient' in one letter case (no EIP-55 checksum), and 'allowUnchecksummedRecipient' is not true.
+   * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set with another owner's 0x id as 'recipient' without an EIP-55 checksum (in one letter case, or with no letters), and 'allowUnchecksummedRecipient' is not true; a typo in such an id cannot be detected, and a wrong owner id loses the funds.
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set, the recipient is the owner id (or unset), and 'fromToken' and 'toToken' are the same asset (a no-op).
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set, the recipient is another owner id, and 'toToken' is another asset than 'fromToken'.
    * @throws {OneClickRequestError} If 1Click rejects the request (unsupported pair, amount too low, invalid recipient).
@@ -1199,7 +1202,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set without 'toChain', and 'toToken' is not a 1Click asset id.
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set with a 'recipient' that is not a NEAR Confidential Balance owner id ('0x' and 40 hex characters, with a valid EIP-55 checksum when in mixed case, or 64 lowercase hex characters).
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set with another owner id as 'recipient' that nobody can sign for by an obvious pattern: the zero address or key, a burn address such as 0x...dEaD, a precompile, or one digit repeated.
-   * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set with another owner's 0x id as 'recipient' in one letter case (no EIP-55 checksum), and 'allowUnchecksummedRecipient' is not true.
+   * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set with another owner's 0x id as 'recipient' without an EIP-55 checksum (in one letter case, or with no letters), and 'allowUnchecksummedRecipient' is not true; a typo in such an id cannot be detected, and a wrong owner id loses the funds.
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set, the recipient is the owner id (or unset), and 'fromToken' and 'toToken' are the same asset (a no-op).
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set, the recipient is another owner id, and 'toToken' is another asset than 'fromToken'.
    * @throws {ValueError} If the deposit needs a memo the account cannot attach.
@@ -1658,7 +1661,9 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {SwidgeError} If a wallet policy denies the signature (reason POLICY_VIOLATION); the wallet's error is the 'cause'.
    * @throws {ProviderError} If the wallet fails to sign, or returns a signature in an unexpected format (reason INTENT_SIGN_FAILED).
    * @throws {ConfidentialSwapError} If 1Click refuses the signed payload (reason CONFIDENTIAL_AUTH_REJECTED): a failed signature verification, an invalid nonce or a start time more than 5 minutes off; the 1Click error is the 'cause'.
-   * @throws {OneClickApiError} If the 1Click API fails, or returns no access token or a token lifetime outside 1 minute to 24 hours (reason INVALID_RESPONSE; no session is kept).
+   * @throws {OneClickApiError} If the 1Click API fails.
+   * @throws {OneClickApiError} If the response has no access token (reason INVALID_RESPONSE).
+   * @throws {OneClickApiError} If the token lifetime is outside 1 minute to 24 hours (reason INVALID_RESPONSE); no session is kept.
    * @see https://docs.near-intents.org/integration/distribution-channels/1click-api/authentication
    */
   async authenticateConfidentialBalance () {
@@ -1790,7 +1795,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @returns {void} Nothing; the account has no session afterwards.
    */
   clearConfidentialSession () {
-    if (this._account !== undefined) dropSession(this._account)
+    if (this._account !== undefined) dropAllSessions(this._account)
   }
 
   /**
@@ -1835,7 +1840,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ConfidentialSwapError} If neither 'apiKey' nor 'baseUrl' is configured (reason CONFIDENTIAL_AUTHENTICATION_REQUIRED).
    * @throws {ReadOnlyAccountRequiredError} If no account is bound.
    * @throws {ConfidentialSwapError} If the account cannot own a NEAR Confidential Balance (reason CONFIDENTIAL_OWNER_UNSUPPORTED).
-   * @throws {ValueError} If a private send goes to an owner id nobody can sign for, or to a 0x owner id without an EIP-55 checksum (see checkSendRecipient).
+   * @throws {ValueError} If a private send goes to an owner id nobody can sign for by an obvious pattern (see isBurnOwnerId).
+   * @throws {ValueError} If a private send goes to another owner's 0x id without an EIP-55 checksum, and 'allowUnchecksummedRecipient' is not true.
    */
   async _spendOwner (options, method) {
     checkSpendOptions(options)

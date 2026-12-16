@@ -89,6 +89,21 @@ const HEX_PREFIX = '0x'
 /** A hex digit of the EIP-55 hash from which the address letter at its position is upper case. */
 const EIP55_UPPER_NIBBLE = 8
 
+/** The number of hex digits of a 0x owner id (20 address bytes). */
+const HEX_OWNER_ID_DIGITS = 40
+
+/** The largest number of significant hex digits of an address below 0x10000. */
+const SMALL_ADDRESS_DIGITS = 4
+
+/** Hex digits that are one digit repeated (the zero address or key, 0xffff..., ...). */
+const ONE_DIGIT_REPEATED = /^(.)\1*$/
+
+/** The digits of a 0x id below 0x10000: the zero address, the precompiles and 0x...dEaD. */
+const BELOW_0X10000 = new RegExp(`^0{${HEX_OWNER_ID_DIGITS - SMALL_ADDRESS_DIGITS}}`)
+
+/** The digits of the burn address '0xdead' followed by zeros. */
+const DEAD_THEN_ZEROS = /^dead0+$/
+
 /** The errors a wallet signature may pass through unchanged: the disposal of the account. */
 const SIGN_CONTRACT = ['DisposalError']
 
@@ -175,41 +190,60 @@ export function parseOwnerId (value) {
   if (isNearImplicitAccount(value)) return value
   if (!isEvmAddress(value)) return undefined
 
-  const digits = value.slice(HEX_PREFIX.length)
-  const singleCase = digits === digits.toLowerCase() || digits === digits.toUpperCase()
-  return singleCase || hasEip55Checksum(value) ? value.toLowerCase() : undefined
+  return !hasOwnerIdChecksum(value) || hasEip55Checksum(value) ? value.toLowerCase() : undefined
 }
 
 /**
- * Tells whether a 0x owner id given as a recipient carries an EIP-55 checksum: its letters are in
- * mixed case (parseOwnerId has checked the checksum). An id in one letter case, or with no
- * letters, carries none, so a typo in it cannot be detected.
+ * Tells whether an owner id is a 0x id (an EVM or Tron owner), not a 64-character id (a Solana
+ * owner).
  *
  * @internal
- * @param {string} value - A recipient that parseOwnerId reads as a 0x owner id.
+ * @param {string} accountId - An owner id, as parseOwnerId returns it.
+ * @returns {boolean} True for a 0x owner id.
+ */
+export function isHexOwnerId (accountId) {
+  return accountId.startsWith(HEX_PREFIX)
+}
+
+/**
+ * Returns the hex digits of an owner id: without the '0x' prefix of an EVM or Tron owner id.
+ *
+ * @param {string} accountId - An owner id.
+ * @returns {string} The hex digits.
+ */
+function ownerIdDigits (accountId) {
+  return isHexOwnerId(accountId) ? accountId.slice(HEX_PREFIX.length) : accountId
+}
+
+/**
+ * Tells whether a 0x id carries an EIP-55 checksum, that is whether its letters are in mixed
+ * case. An id in one letter case, or with no letters, carries none. Whether the checksum is valid
+ * is checked by parseOwnerId.
+ *
+ * @internal
+ * @param {string} value - A '0x' id of 40 hex characters.
  * @returns {boolean} True if the id is in mixed letter case.
  */
 export function hasOwnerIdChecksum (value) {
-  const digits = value.slice(HEX_PREFIX.length)
+  const digits = ownerIdDigits(value)
   return digits !== digits.toLowerCase() && digits !== digits.toUpperCase()
 }
 
 /**
- * Tells whether an owner id is one nobody can sign for, by an obvious pattern: for a 0x id (EVM
- * or Tron owner), an address below 0x10000 (the zero address, the precompiles and the burn
- * address 0x...dEaD), '0xdead' followed by zeros, or one hex digit repeated; for a 64-character
- * id (Solana owner), the all-zero key or one hex digit repeated. Other ids nobody controls
- * (contracts, smart accounts, lost keys) cannot be told apart from an owner's id.
+ * Tells whether an owner id is one nobody can sign for, by an obvious pattern: one hex digit
+ * repeated (the zero address or key included); for a 0x id (EVM or Tron owner) also an address
+ * below 0x10000 (the precompiles and the burn address 0x...dEaD) and '0xdead' followed by zeros.
+ * Other ids nobody controls (contracts, smart accounts, lost keys) cannot be told apart from an
+ * owner's id.
  *
  * @internal
  * @param {string} accountId - An owner id in lowercase, as parseOwnerId returns it.
  * @returns {boolean} True if the id matches a burn pattern.
  */
 export function isBurnOwnerId (accountId) {
-  if (/^(.)\1*$/.test(accountId)) return true
-  if (!accountId.startsWith(HEX_PREFIX)) return false
-  const digits = accountId.slice(HEX_PREFIX.length)
-  return /^(.)\1*$/.test(digits) || /^0{36}/.test(digits) || /^dead0+$/.test(digits)
+  const digits = ownerIdDigits(accountId)
+  if (ONE_DIGIT_REPEATED.test(digits)) return true
+  return isHexOwnerId(accountId) && (BELOW_0X10000.test(digits) || DEAD_THEN_ZEROS.test(digits))
 }
 
 /**

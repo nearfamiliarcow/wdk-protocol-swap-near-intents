@@ -251,10 +251,18 @@ const RETRYABLE = new WeakSet()
 const FINGERPRINT_DOMAIN = 'wdk-protocol-swidge-near-intents session scope\n'
 
 /**
- * The NEAR Confidential Balance session scopes of the process: one opaque object per base url and
- * API key fingerprint. The map keys, which hold the fingerprints, never leave this module.
+ * The NEAR Confidential Balance session scope of a 1Click client: an opaque object, one per base
+ * url and API key, that holds nothing.
  *
- * @type {Map<string, Readonly<{}>>}
+ * @internal
+ * @typedef {Readonly<Record<string, never>>} SessionScope
+ */
+
+/**
+ * The NEAR Confidential Balance session scopes of the process: one per base url and API key
+ * fingerprint. The map keys, which hold the fingerprints, never leave this module.
+ *
+ * @type {Map<string, SessionScope>}
  */
 const SESSION_SCOPES = new Map()
 
@@ -379,12 +387,11 @@ export default class OneClickClient {
   }
 
   /**
-   * Returns the NEAR Confidential Balance session scope of this client: an opaque object, the
-   * same for every client with the same base url and API key, and different otherwise. A session
-   * opened through one client is used only by clients of the same scope, so an access token never
-   * goes to another base url or with another partner key. The object holds nothing.
+   * Returns the NEAR Confidential Balance session scope of this client: the same for every client
+   * with the same base url and API key, and different otherwise. A session opened through one
+   * client is used only by clients of the same scope.
    *
-   * @returns {Readonly<{}>} The session scope.
+   * @returns {SessionScope} The session scope.
    */
   sessionScope () {
     const key = `${this.baseUrl}\n${this.#keyFingerprint}`

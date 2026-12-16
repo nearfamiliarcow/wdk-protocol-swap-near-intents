@@ -46,13 +46,14 @@ import { asRecord, isRecord } from './utils.js'
  * @property {number} quoteDeadlineMs - The quote deadline (ms since epoch): the intent deadline must not be after it.
  * @property {number} nowMs - The current time (ms since epoch): the intent deadline must be after it.
  * @property {number} maxLifetimeMs - The longest allowed time from now to the intent deadline, in ms.
- * @property {ReadonlyArray<string>} verifyingContracts - The allowed verifying contracts.
+ * @property {readonly ConfidentialVerifyingContract[]} verifyingContracts - The allowed verifying contracts.
  */
 
+// A signed intent stays valid until its deadline, also after a refusal or a timeout, so the
+// window is kept short. 1Click's real intent deadline is not confirmed yet: the default may change.
+
 /**
- * The default longest time from now to the deadline of a spend intent: 10 minutes. A signed
- * intent stays valid until its deadline, also after a refusal or a timeout, so the window is
- * kept short. 1Click's real intent deadline is not confirmed yet (live test L4).
+ * The default longest time from now to the deadline of a spend intent: 10 minutes.
  *
  * @internal
  */
@@ -73,13 +74,15 @@ export const MAX_INTENT_LIFETIME_MS = 3_600_000
  */
 export const CONFIDENTIAL_TREASURY = '51e8f94d77b5e90dc9852ca6113771e11e8382ce69473a75e313e41665de7cbe'
 
+// Both contracts stay allowed until 1Click confirms which one it uses for confidential spends;
+// pinning it is then a change of the list below.
+
 /**
  * The contracts a spend intent may name as its verifying contract, unless
- * 'confidentialBalance.verifyingContracts' narrows them. Both stay allowed until live test L3
- * shows which one 1Click uses for confidential spends; the pin is then a change of this line.
+ * 'confidentialBalance.verifyingContracts' narrows them.
  *
  * @internal
- * @type {ReadonlyArray<ConfidentialVerifyingContract>}
+ * @type {readonly ConfidentialVerifyingContract[]}
  */
 export const DEFAULT_VERIFYING_CONTRACTS = Object.freeze(['intents.near', 'intents.far'])
 
@@ -105,18 +108,18 @@ function rejected (problem, correlationId) {
   return error
 }
 
+// The scan reads the raw text, not a parsed object: JSON.parse keeps the last copy of a repeated
+// key, other parsers keep the first one or refuse, and the signature covers every copy.
+
 /**
- * Scans the raw text of a JSON payload with a small strict scanner, so the result does not depend
- * on how a parser reads it. Refuses a key that appears twice in one object, at any depth
- * (JSON.parse keeps the last copy; other parsers keep the first one or refuse), and any '\u'
- * escape (a receiver written as escapes does not read as the deposit address where the raw
- * message is shown). The text must be valid JSON, checked before with JSON.parse.
+ * Scans the raw text of a valid JSON payload, and refuses a key repeated in one object, at any
+ * depth, and any '\u' escape.
  *
- * @param {string} text - A valid JSON text.
+ * @param {string} text - A valid JSON text, checked before with JSON.parse.
  * @returns {string | undefined} What is wrong with the text, or undefined if nothing is.
  */
 function scanPayload (text) {
-  /** @type {Array<Set<string> | null>} The open objects (their keys so far) and arrays (null), innermost last. */
+  /** @type {(Set<string> | null)[]} The open objects (their keys so far) and arrays (null), innermost last. */
   const open = []
   let keyNext = false
 
@@ -152,15 +155,17 @@ function scanPayload (text) {
 }
 
 /**
- * Parses the payload string of a generated intent. The account signs the whole string, so every
- * byte of it must be one the check has seen: the string is exactly one JSON object, with no byte
- * before its opening or after its closing brace, no key repeated in any object and no '\u'
- * escape (see scanPayload).
+ * Parses the payload string of a generated intent: exactly one JSON object, with no byte before
+ * its opening or after its closing brace, no key repeated in any object and no '\u' escape.
  *
  * @param {string} payload - The payload string.
  * @param {string} [correlationId] - The correlation id of the generation, if known.
  * @returns {Record<string, unknown>} The decoded payload object.
- * @throws {ConfidentialSwapError} If the payload is not exactly one JSON object, repeats a key in one object, or has a '\u' escape (reason CONFIDENTIAL_INTENT_REJECTED).
+ * @throws {ConfidentialSwapError} If the payload is not valid JSON (reason CONFIDENTIAL_INTENT_REJECTED).
+ * @throws {ConfidentialSwapError} If the payload is not a JSON object (reason CONFIDENTIAL_INTENT_REJECTED).
+ * @throws {ConfidentialSwapError} If the payload has bytes before its opening or after its closing brace (reason CONFIDENTIAL_INTENT_REJECTED).
+ * @throws {ConfidentialSwapError} If an object of the payload repeats a key (reason CONFIDENTIAL_INTENT_REJECTED).
+ * @throws {ConfidentialSwapError} If the payload has a '\u' escape (reason CONFIDENTIAL_INTENT_REJECTED).
  */
 function decodePayload (payload, correlationId) {
   let decoded
@@ -182,33 +187,39 @@ function decodePayload (payload, correlationId) {
   return /** @type {Record<string, unknown>} */ (decoded)
 }
 
+/** The number of fraction digits of a millisecond. */
+const MS_DIGITS = 3
+
+/** The largest number of fraction digits of a deadline: nanoseconds. */
+const NS_DIGITS = 9
+
 /**
  * The strict RFC 3339 form of an intent deadline, in UTC: date, 'T', time, an optional fraction
  * of 1 to 9 digits, and 'Z'.
+ *
+ * @see https://www.rfc-editor.org/rfc/rfc3339#section-5.6
  */
-const RFC3339_UTC = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,9}))?Z$/
-
-/** The number of fraction digits of a millisecond. */
-const MS_DIGITS = 3
+const RFC3339_UTC = new RegExp(`^(?<year>\\d{4})-(?<month>\\d{2})-(?<day>\\d{2})T(?<hour>\\d{2}):(?<minute>\\d{2}):(?<second>\\d{2})(?:\\.(?<fraction>\\d{1,${NS_DIGITS}}))?Z$`)
 
 /**
  * Reads an intent deadline in the strict RFC 3339 UTC form, and refuses every other form
  * Date.parse would accept (RFC 1123, a local time, an offset, hour 24). A fraction finer than a
- * millisecond rounds up, so the deadline is never read as earlier than it is.
+ * millisecond rounds up to the next millisecond.
  *
  * @param {unknown} value - The deadline field of the payload.
  * @returns {number} The deadline in ms since epoch, or NaN if the value is not a strict RFC 3339 UTC date.
  */
 function parseDeadline (value) {
-  const match = typeof value === 'string' ? RFC3339_UTC.exec(value) : null
-  if (match === null) return NaN
+  const groups = typeof value === 'string' ? RFC3339_UTC.exec(value)?.groups : undefined
+  if (groups === undefined) return NaN
 
-  const [year, month, day, hour, minute, second] = match.slice(1, 7).map(Number)
-  const fraction = (match[7] ?? '').padEnd(MS_DIGITS * 3, '0')
+  const fields = [groups.year, groups.month, groups.day, groups.hour, groups.minute, groups.second].map(Number)
+  const [year, month, day, hour, minute, second] = fields
+  const fraction = (groups.fraction ?? '').padEnd(NS_DIGITS, '0')
   const date = new Date(Date.UTC(year, month - 1, day, hour, minute, second, Number(fraction.slice(0, MS_DIGITS))))
 
-  const fields = [date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate(), date.getUTCHours(), date.getUTCMinutes(), date.getUTCSeconds()]
-  if (fields.join() !== [year, month, day, hour, minute, second].join()) return NaN
+  const read = [date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate(), date.getUTCHours(), date.getUTCMinutes(), date.getUTCSeconds()]
+  if (read.join() !== fields.join()) return NaN
 
   return date.getTime() + (Number(fraction.slice(MS_DIGITS)) > 0 ? 1 : 0)
 }
@@ -292,8 +303,7 @@ function checkTransfer (transfer, expected, correlationId) {
  * - 'verifying_contract' is one of the allowed contracts ('intents.near' or 'intents.far' by
  *   default, 'confidentialBalance.verifyingContracts' if set);
  * - 'deadline' is a strict RFC 3339 UTC date ('YYYY-MM-DDTHH:MM:SS[.fraction]Z') after now, not
- *   after the quote deadline, and at most 'maxLifetimeMs'
- *   from now (a signed intent stays valid until its deadline, so the window is short);
+ *   after the quote deadline, and at most 'maxLifetimeMs' from now;
  * - 'nonce' is the base64 encoding of 32 bytes that start with the magic 5628f6c6 and version 0;
  * - 'intents' holds exactly one intent: a 'transfer' with only the fields 'intent',
  *   'receiver_id', 'tokens' and an optional empty 'memo', whose receiver is the quote's deposit
@@ -324,7 +334,7 @@ export function verifyConfidentialIntent (intent, expected) {
     throw rejected(`the signer '${String(payload.signer_id)}' is not this account's owner id '${expected.signerId}'`, correlationId)
   }
 
-  if (typeof payload.verifying_contract !== 'string' || !expected.verifyingContracts.includes(payload.verifying_contract)) {
+  if (typeof payload.verifying_contract !== 'string' || !expected.verifyingContracts.includes(/** @type {ConfidentialVerifyingContract} */ (payload.verifying_contract))) {
     const allowed = expected.verifyingContracts.map(contract => `'${contract}'`).join(' or ')
     throw rejected(`the verifying contract '${String(payload.verifying_contract)}' is not ${allowed}`, correlationId)
   }

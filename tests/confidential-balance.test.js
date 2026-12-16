@@ -23,7 +23,6 @@ import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globa
 import * as nobleUtils from '@noble/hashes/utils.js'
 import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { ed25519 } from '@noble/curves/ed25519.js'
-import { sha256 } from '@noble/hashes/sha2.js'
 import { keccak_256 as keccak256 } from '@noble/hashes/sha3.js'
 import { base58, base64, hex } from '@scure/base'
 
@@ -552,7 +551,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       const session = await protocol.authenticateConfidentialBalance()
 
-      expect(session.expiresAt).toBe(expiresAt)
+      expect(session).toEqual({ accountId: EVM.accountId, standard: 'erc191', expiresAt })
     })
 
     test('should throw a OneClickApiError INVALID_RESPONSE for a body that is not JSON, without the body or the parse error', async () => {
@@ -640,18 +639,18 @@ describe('NearIntentsSwidgeProtocol', () => {
       expect(fetchMock).toHaveBeenLastCalledWith('https://dummy-proxy.example.com/v0/account/balances', fetchInit('GET', { apiKey: CONFIG.apiKey, bearer: DUMMY_ACCESS_TOKEN }))
     })
 
-    test('should keep the API key and its fingerprint out of the serialised protocol and of errors', async () => {
+    test('should keep the API key and any fingerprint of it out of the serialised protocol and of errors', async () => {
       const API_KEY = 'dummy-api-key-0123456789'
-      const FINGERPRINT = hex.encode(sha256(utf8(`wdk-protocol-swidge-near-intents session scope\n${API_KEY}`)))
       const account = evmAccount()
       await createProtocol(account, { apiKey: API_KEY }).authenticateConfidentialBalance()
       const protocol = createProtocol(account, { baseUrl: 'https://dummy-other-proxy.example.com', apiKey: API_KEY })
 
       const error = await protocol.getConfidentialBalances().catch(caught => caught)
 
+      expect(error).toBeInstanceOf(ConfidentialSwapError)
+      expect(error).toMatchObject({ reason: 'CONFIDENTIAL_SESSION_REQUIRED', message: SESSION_REQUIRED_MESSAGE })
       for (const text of [JSON.stringify(protocol), error.message, JSON.stringify(error)]) {
         expect(text).not.toContain(API_KEY)
-        expect(text).not.toContain(FINGERPRINT)
         expect(text).not.toMatch(/[0-9a-f]{64}/)
       }
     })
@@ -930,6 +929,20 @@ describe('NearIntentsSwidgeProtocol', () => {
       expect(fetchMock).not.toHaveBeenCalled()
     })
 
+    test('should drop the sessions of every base url and API key, from a protocol with yet another one', async () => {
+      const OTHER = { baseUrl: 'https://dummy-other-proxy.example.com' }
+      const account = evmAccount()
+      await createProtocol(account).authenticateConfidentialBalance()
+      await createProtocol(account, OTHER).authenticateConfidentialBalance()
+      fetchMock.mockClear()
+
+      createProtocol(account, { apiKey: 'dummy-api-key-0123456789' }).clearConfidentialSession()
+
+      await expectSessionRequired(createProtocol(account).getConfidentialBalances())
+      await expectSessionRequired(createProtocol(account, OTHER).getConfidentialBalances())
+      expect(fetchMock).not.toHaveBeenCalled()
+    })
+
     test('should do nothing without a session or an account', () => {
       const account = evmAccount()
 
@@ -951,8 +964,8 @@ describe('NearIntentsSwidgeProtocol', () => {
       ['maxIntentLifetimeMs is zero', { maxIntentLifetimeMs: 0 }, "The 'confidentialBalance.maxIntentLifetimeMs' option must be an integer from 1 to 3600000 (ms)."],
       ['maxIntentLifetimeMs is above 1 hour', { maxIntentLifetimeMs: 3_600_001 }, "The 'confidentialBalance.maxIntentLifetimeMs' option must be an integer from 1 to 3600000 (ms)."],
       ['maxIntentLifetimeMs is not an integer', { maxIntentLifetimeMs: 1.5 }, "The 'confidentialBalance.maxIntentLifetimeMs' option must be an integer from 1 to 3600000 (ms)."],
-      ['verifyingContracts is empty', { verifyingContracts: [] }, "The 'confidentialBalance.verifyingContracts' option must list one or both of 'intents.near' and 'intents.far'."],
-      ['verifyingContracts names another contract', { verifyingContracts: ['intents.near', 'dummy-evil.near'] }, "The 'confidentialBalance.verifyingContracts' option must list one or both of 'intents.near' and 'intents.far'."]
+      ['verifyingContracts is empty', { verifyingContracts: [] }, "The 'confidentialBalance.verifyingContracts' option must list at least one of 'intents.near' and 'intents.far'."],
+      ['verifyingContracts names another contract', { verifyingContracts: ['intents.near', 'dummy-evil.near'] }, "The 'confidentialBalance.verifyingContracts' option may only list 'intents.near' and 'intents.far'."]
     ])('should throw a ValueError if %s', (_, CONFIDENTIAL_BALANCE, MESSAGE) => {
       let error
       try {

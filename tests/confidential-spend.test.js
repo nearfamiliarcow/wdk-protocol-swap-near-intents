@@ -138,13 +138,6 @@ function toMultiPayloadSignature (walletSignature) {
   return `secp256k1:${base58.encode(bytes)}`
 }
 
-/** The EIP-55 checksummed form of a lowercase 0x id. */
-function eip55 (id) {
-  const digits = id.slice(2)
-  const hash = hex.encode(keccak256(utf8(digits)))
-  return `0x${[...digits].map((char, index) => Number.parseInt(hash[index], 16) >= 8 ? char.toUpperCase() : char).join('')}`
-}
-
 // The throwaway keys of the three owner families, made here.
 
 const EVM_KEY = sha256(utf8('dummy-evm-key'))
@@ -888,6 +881,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         await protocol.swidge(WITHDRAW)
 
         expect(signMock).toHaveBeenCalledTimes(1)
+        expect(signMock).toHaveBeenCalledWith(JSON.stringify(spendPayload(liveQuote, EVM.accountId, { verifying_contract: pinned })))
       })
 
       test("should refuse a deadline beyond a configured 'maxIntentLifetimeMs' (red-team F4), and sign nothing", async () => {
@@ -1378,23 +1372,24 @@ describe('NearIntentsSwidgeProtocol', () => {
       })
 
       test.each([
-        ['a documented message with HTTP 422', 'timestamp validation failed', 422],
-        ['a documented message with HTTP 403', 'invalid nonce', 403],
-        ['a documented message with HTTP 404', 'signature verification failed', 404],
-        ['a gateway message that contains a documented one', 'upstream error: signature verification failed after partial execution', 400],
-        ['a documented message in another letter case', 'Invalid Nonce', 400],
-        ['a documented message with a trailing space', 'invalid nonce ', 400],
-        ['a message that names the nonce', 'nonce already used', 400],
-        ['a message that names the timestamp', 'timestamp too old', 401]
-      ])("should throw a ProviderError 'INTENT_OUTCOME_UNKNOWN' for %s (red-team F6)", async (_, apiMessage, status) => {
+        ['a documented message with HTTP 422', 'timestamp validation failed', 422, OneClickRequestError, '1Click API rejected POST /v0/submit-intent (HTTP 422): timestamp validation failed'],
+        ['a documented message with HTTP 403', 'invalid nonce', 403, OneClickApiError, '1Click API POST /v0/submit-intent failed with HTTP 403: invalid nonce.'],
+        ['a documented message with HTTP 404', 'signature verification failed', 404, OneClickApiError, '1Click API POST /v0/submit-intent failed with HTTP 404: signature verification failed.'],
+        ['a gateway message that contains a documented one', 'upstream error: signature verification failed after partial execution', 400, OneClickRequestError, '1Click API rejected POST /v0/submit-intent (HTTP 400): upstream error: signature verification failed after partial execution'],
+        ['a documented message in another letter case', 'Invalid Nonce', 400, OneClickRequestError, '1Click API rejected POST /v0/submit-intent (HTTP 400): Invalid Nonce'],
+        ['a documented message with a trailing space', 'invalid nonce ', 400, OneClickRequestError, '1Click API rejected POST /v0/submit-intent (HTTP 400): invalid nonce '],
+        ['a message that names the nonce', 'nonce already used', 400, OneClickRequestError, '1Click API rejected POST /v0/submit-intent (HTTP 400): nonce already used'],
+        ['a message that names the timestamp', 'timestamp too old', 401, OneClickApiError, '1Click API POST /v0/submit-intent failed with HTTP 401: timestamp too old. Check the API key.']
+      ])("should throw a ProviderError 'INTENT_OUTCOME_UNKNOWN' for %s (red-team F6)", async (_, apiMessage, status, CauseClass, cause) => {
         routeSpend({ submitIntent: () => jsonResponse({ message: apiMessage }, status) })
         const protocol = createProtocol(await signedInOwner())
 
-        const error = await expectSettledRejection(protocol.swidge(WITHDRAW), ProviderError, () => ({ reason: 'INTENT_OUTCOME_UNKNOWN', ...details() }))
+        const error = await expectSettledRejection(protocol.swidge(WITHDRAW), ProviderError, () => ({
+          reason: 'INTENT_OUTCOME_UNKNOWN', ...details(), message: unknownMessage(cause)
+        }))
 
-        expect(error).not.toBeInstanceOf(ConfidentialSwapError)
-        expect(error.message).toContain(`Check getSwidgeStatus('${liveQuote.quote.depositAddress}') before a new quote.`)
-        expect(error.cause).toMatchObject({ status, apiMessage })
+        expect(error.cause).toBeInstanceOf(CauseClass)
+        expect(error.cause).toMatchObject({ status, apiMessage, path: '/v0/submit-intent', message: cause })
         expect(postedBodies(fetchMock, '/v0/submit-intent')).toHaveLength(1)
       })
 
@@ -1509,78 +1504,108 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       const SPEND_IN_PROGRESS_MESSAGE = (id) => `Another spend from the NEAR Confidential Balance of '${id}' is in progress in this process: wait for it to settle, then read the balance again. Nothing was quoted or signed.`
 
-      test("should throw a SwidgeError 'SPEND_IN_PROGRESS' for a second spend of the same owner, with zero requests, and let the first finish", async () => {
+      test("should throw a SwidgeError 'SPEND_IN_PROGRESS' for a second spend of the same owner, with zero requests", async () => {
         const open = gatedSpend()
         const account = await signedInOwner()
         const first = createProtocol(account).swidge(WITHDRAW)
         await untilFetched(4) // tokens, balances, quote, generate-intent
         fetchMock.mockClear()
 
-        await expectRejection(createProtocol(account).swidge(PRIVATE_SWAP), SwidgeError, {
-          reason: 'SPEND_IN_PROGRESS',
-          message: SPEND_IN_PROGRESS_MESSAGE(EVM.accountId)
-        })
-        expect(fetchMock).not.toHaveBeenCalled()
+        const second = createProtocol(account).swidge(PRIVATE_SWAP)
 
-        open()
-        const result = await first
-        expect(result.intentHash).toBe(loadFixture('confidential/submit-intent.json').intentHash)
-        expect(signMock).toHaveBeenCalledTimes(1)
+        await expectRejection(second, SwidgeError, { reason: 'SPEND_IN_PROGRESS', message: SPEND_IN_PROGRESS_MESSAGE(EVM.accountId) })
+        expect(fetchMock).not.toHaveBeenCalled()
+        expect(signMock).not.toHaveBeenCalled()
+        open() // clean-up: let the first spend settle
+        await first
       })
 
-      test('should lock by owner id: another account object of the same owner is refused too', async () => {
+      test('should lock by owner id: a spend through another account object of the same owner is refused', async () => {
         const open = gatedSpend()
         const first = createProtocol(await signedInOwner()).swidge(WITHDRAW)
         await untilFetched(4)
+        const otherAccount = await signedInOwner()
 
-        await expectRejection(createProtocol(await signedInOwner()).swidge(WITHDRAW), SwidgeError, { reason: 'SPEND_IN_PROGRESS' })
+        const second = createProtocol(otherAccount).swidge(WITHDRAW)
+
+        await expectRejection(second, SwidgeError, { reason: 'SPEND_IN_PROGRESS', message: SPEND_IN_PROGRESS_MESSAGE(EVM.accountId) })
+        expect(fetchMock).not.toHaveBeenCalled()
+        expect(signMock).not.toHaveBeenCalled()
+        open() // clean-up: let the first spend settle
+        await first
+      })
+
+      test('should let the first spend finish after a second one of the same owner was refused', async () => {
+        const open = gatedSpend()
+        const account = await signedInOwner()
+        const first = createProtocol(account).swidge(WITHDRAW)
+        await untilFetched(4)
+        await createProtocol(account).swidge(PRIVATE_SWAP).catch(() => {})
 
         open()
-        await first
+        const result = await first
+
+        expect(result).toEqual(spendResult(liveQuote))
+        expect(signMock).toHaveBeenCalledTimes(1)
+        expect(signMock).toHaveBeenCalledWith(generatedPayload())
       })
 
       test('should release the lock after a spend that succeeded, so the next one runs', async () => {
         const account = await signedInOwner()
         await createProtocol(account).swidge(WITHDRAW)
+        const firstQuote = liveQuote
 
-        await createProtocol(account).swidge(WITHDRAW)
+        const result = await createProtocol(account).swidge(WITHDRAW)
 
+        expect(result).toEqual(spendResult(liveQuote))
         expect(signMock).toHaveBeenCalledTimes(2)
+        expect(signMock).toHaveBeenNthCalledWith(1, JSON.stringify(spendPayload(firstQuote, EVM.accountId)))
+        expect(signMock).toHaveBeenNthCalledWith(2, generatedPayload())
       })
 
       test('should release the lock after a spend that failed, so the next one runs', async () => {
         routeSpend({ generateIntent: () => generateIntentResponse('[]') })
         const account = await signedInOwner()
-        await expect(createProtocol(account).swidge(WITHDRAW)).rejects.toBeInstanceOf(ConfidentialSwapError)
+        const failure = await createProtocol(account).swidge(WITHDRAW).catch(error => error)
         routeSpend()
 
         const result = await createProtocol(account).swidge(WITHDRAW)
 
-        expect(result.intentHash).toBe(loadFixture('confidential/submit-intent.json').intentHash)
+        expect(failure).toBeInstanceOf(ConfidentialSwapError)
+        expect(failure).toMatchObject({
+          reason: 'CONFIDENTIAL_INTENT_REJECTED',
+          message: `The intent 1Click generated for this spend is not the expected transfer: the payload is not a JSON object (correlationId: ${DUMMY_GENERATE_CORRELATION_ID}). Nothing was signed. The quote is marked used: request a new quote.`
+        })
+        expect(result).toEqual(spendResult(liveQuote))
+        expect(signMock).toHaveBeenCalledTimes(1)
+        expect(signMock).toHaveBeenCalledWith(generatedPayload())
       })
 
       test('should let a spend of another owner run while one is in progress', async () => {
         let open
         const gate = new Promise(resolve => { open = resolve })
+        const quoteOf = {}
         routeSpend({
-          // The intent is built from the request: both spends are live at the same time.
+          // Both spends are live at the same time: each intent is built from its owner's quote.
+          quote: (request) => (quoteOf[request.refundTo] = spendQuote(request)),
           generateIntent: async (body) => {
             if (body.signerId === SOLANA.accountId) await gate
-            const quote = { quote: { depositAddress: body.depositAddress, amountIn: '2000000' }, quoteRequest: { originAsset: NEAR_USDT_ASSET } }
-            return generateIntentResponse(spendPayload(quote, body.signerId), body.standard)
+            return generateIntentResponse(spendPayload(quoteOf[body.signerId], body.signerId), body.standard)
           }
         })
-        const solanaAccount = await signedInOwner(SOLANA)
-        const first = createProtocol(solanaAccount).swidge(WITHDRAW)
+        const first = createProtocol(await signedInOwner(SOLANA)).swidge(WITHDRAW)
         await untilFetched(4)
         const evmAccount = await signedInOwner(EVM)
         signMock.mockImplementation(async (text) => (JSON.parse(text).signer_id === SOLANA.accountId ? SOLANA : EVM).sign(text))
 
         const second = await createProtocol(evmAccount).swidge(WITHDRAW)
-
-        expect(second.intentHash).toBe(loadFixture('confidential/submit-intent.json').intentHash)
         open()
-        await expect(first).resolves.toMatchObject({ hashType: 'intent' })
+        const firstResult = await first
+
+        expect(second).toEqual(spendResult(quoteOf[EVM.accountId]))
+        expect(firstResult).toEqual(spendResult(quoteOf[SOLANA.accountId]))
+        expect(signMock).toHaveBeenNthCalledWith(1, JSON.stringify(spendPayload(quoteOf[EVM.accountId], EVM.accountId)))
+        expect(signMock).toHaveBeenNthCalledWith(2, JSON.stringify(spendPayload(quoteOf[SOLANA.accountId], SOLANA.accountId)))
       })
     })
 
@@ -1840,6 +1865,10 @@ describe('NearIntentsSwidgeProtocol', () => {
       /** The EIP-55 form of LOWERCASE_OWNER_ID with its last letter in the wrong case. */
       const BAD_CHECKSUM_OWNER_ID = '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAeD'
 
+      /** The EIP-55 forms of the EVM and Tron owner ids. */
+      const EVM_CHECKSUMMED_ID = '0x724ade1293E8D4EA213920C2983B59B78bab8Fad'
+      const TRON_CHECKSUMMED_ID = '0xf59F421e6bC5eDC82A4D5E12eFAbA3Ab92c3b326'
+
       const NOT_AN_OWNER_ID = [
         ['a Tron base58 address', TRON.address],
         ['a Solana base58 address', SOLANA.address],
@@ -1887,9 +1916,9 @@ describe('NearIntentsSwidgeProtocol', () => {
       // Red-team F2: a 0x owner id must carry its EIP-55 checksum, so these sends pass the
       // checksummed form of the recipient's id (before s5 they passed it in lowercase).
       test.each([
-        ['a Solana owner to an EVM owner id', SOLANA, EVM, eip55(EVM.accountId)],
+        ['a Solana owner to an EVM owner id', SOLANA, EVM, EVM_CHECKSUMMED_ID],
         ['a Tron owner to a Solana owner id', TRON, SOLANA, SOLANA.accountId],
-        ['an EVM owner to a Tron owner id', EVM, TRON, eip55(TRON.accountId)]
+        ['an EVM owner to a Tron owner id', EVM, TRON, TRON_CHECKSUMMED_ID]
       ])('should send privately from %s', async (_, from, to, recipient) => {
         const protocol = createProtocol(await signedInOwner(from))
 
@@ -1949,7 +1978,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       /** The error of a 0x owner id without an EIP-55 checksum. */
       function unchecksummed (recipient) {
-        return `The recipient '${recipient}' is a 0x owner id in one letter case: it carries no EIP-55 checksum, so a typo in it cannot be detected, and funds sent to a wrong owner id are lost for good. Pass the id with its EIP-55 checksum (mixed case), or set 'allowUnchecksummedRecipient: true' once the recipient has confirmed the id. The module cannot tell whether anyone controls an owner id, or whether it is a contract. Nothing was sent.`
+        return `The recipient '${recipient}' is a 0x owner id without an EIP-55 checksum (in one letter case, or with no letters): a typo in it cannot be detected, and funds sent to a wrong owner id are lost for good. Pass the id with its EIP-55 checksum (mixed case), or set 'allowUnchecksummedRecipient: true' once the recipient has confirmed the id. The module cannot tell whether anyone controls an owner id, or whether it is a contract. Nothing was sent.`
       }
 
       test.each(UNCHECKSUMMED_OWNER_IDS)('should throw a ValueError on quoteSwidge for a private send to %s, before any request', async (_, recipient) => {
@@ -1971,6 +2000,15 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         expect(postedBodies(fetchMock, '/v0/quote')).toEqual([privateSendRequest(recipient.toLowerCase(), EVM, { dry: false })])
         expect(signMock).toHaveBeenCalledTimes(1)
+        expect(signMock).toHaveBeenCalledWith(generatedPayload())
+      })
+
+      test.each(UNCHECKSUMMED_OWNER_IDS)("should quote a private send to %s with 'allowUnchecksummedRecipient: true'", async (_, recipient) => {
+        const protocol = createProtocol(ownerAccount())
+
+        await protocol.quoteSwidge({ ...PRIVATE_SEND, recipient, allowUnchecksummedRecipient: true })
+
+        expect(postedBodies(fetchMock, '/v0/quote')).toEqual([privateSendRequest(recipient.toLowerCase())])
       })
 
       test("should accept the owner's own 0x id in lowercase for a private swap, without 'allowUnchecksummedRecipient'", async () => {

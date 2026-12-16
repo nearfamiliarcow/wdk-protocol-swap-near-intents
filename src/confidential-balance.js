@@ -65,6 +65,21 @@ const MAX_SESSION_DEADLINE_MS = 3_600_000
 const SESSION_EXPIRY_MARGIN_MS = 30_000
 
 /**
+ * Checks a duration option of the 'confidentialBalance' configuration.
+ *
+ * @param {number | undefined} value - The option, if set.
+ * @param {string} name - The option name, for the error.
+ * @param {number} max - The largest allowed value, in ms.
+ * @returns {void} Nothing; returns if the option is unset or an integer from 1 to `max`.
+ * @throws {ValueError} If the option is not an integer from 1 to `max`.
+ */
+function checkMsOption (value, name, max) {
+  if (value !== undefined && !(Number.isSafeInteger(value) && value > 0 && value <= max)) {
+    throw new ValueError(`The 'confidentialBalance.${name}' option must be an integer from 1 to ${max} (ms).`)
+  }
+}
+
+/**
  * Validates the 'confidentialBalance' configuration.
  *
  * @internal
@@ -73,18 +88,18 @@ const SESSION_EXPIRY_MARGIN_MS = 30_000
  * @throws {ValueError} If 'sessionDeadlineMs' is not an integer from 1 to 3600000.
  * @throws {ValueError} If 'nonceSalt' is not 8 hex characters.
  * @throws {ValueError} If 'maxIntentLifetimeMs' is not an integer from 1 to 3600000.
- * @throws {ValueError} If 'verifyingContracts' is empty or names a contract other than 'intents.near' and 'intents.far'.
+ * @throws {ValueError} If 'verifyingContracts' is empty.
+ * @throws {ValueError} If 'verifyingContracts' names a contract other than 'intents.near' and 'intents.far'.
  */
 export function validateConfidentialBalanceConfig (settings = {}) {
   const { sessionDeadlineMs, nonceSalt, maxIntentLifetimeMs, verifyingContracts } = settings
-  if (verifyingContracts !== undefined && (verifyingContracts.length === 0 || !verifyingContracts.every(contract => DEFAULT_VERIFYING_CONTRACTS.includes(contract)))) {
-    throw new ValueError("The 'confidentialBalance.verifyingContracts' option must list one or both of 'intents.near' and 'intents.far'.")
+  checkMsOption(sessionDeadlineMs, 'sessionDeadlineMs', MAX_SESSION_DEADLINE_MS)
+  checkMsOption(maxIntentLifetimeMs, 'maxIntentLifetimeMs', MAX_INTENT_LIFETIME_MS)
+  if (verifyingContracts?.length === 0) {
+    throw new ValueError("The 'confidentialBalance.verifyingContracts' option must list at least one of 'intents.near' and 'intents.far'.")
   }
-  if (sessionDeadlineMs !== undefined && !(Number.isSafeInteger(sessionDeadlineMs) && sessionDeadlineMs > 0 && sessionDeadlineMs <= MAX_SESSION_DEADLINE_MS)) {
-    throw new ValueError(`The 'confidentialBalance.sessionDeadlineMs' option must be an integer from 1 to ${MAX_SESSION_DEADLINE_MS} (ms).`)
-  }
-  if (maxIntentLifetimeMs !== undefined && !(Number.isSafeInteger(maxIntentLifetimeMs) && maxIntentLifetimeMs > 0 && maxIntentLifetimeMs <= MAX_INTENT_LIFETIME_MS)) {
-    throw new ValueError(`The 'confidentialBalance.maxIntentLifetimeMs' option must be an integer from 1 to ${MAX_INTENT_LIFETIME_MS} (ms).`)
+  if (verifyingContracts !== undefined && !verifyingContracts.every(contract => DEFAULT_VERIFYING_CONTRACTS.includes(contract))) {
+    throw new ValueError("The 'confidentialBalance.verifyingContracts' option may only list 'intents.near' and 'intents.far'.")
   }
   if (nonceSalt !== undefined && !/^[0-9a-f]{8}$/i.test(nonceSalt)) {
     throw new ValueError("The 'confidentialBalance.nonceSalt' option must be 8 hex characters, e.g. 'e110f317'.")
