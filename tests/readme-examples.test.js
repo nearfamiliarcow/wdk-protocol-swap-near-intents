@@ -79,6 +79,7 @@ import { shieldFromTron, shieldUsdt } from '../examples/shield.js'
 
 const fetchMock = jest.fn()
 const logMock = jest.fn()
+const tronTransferMock = jest.fn()
 
 globalThis.fetch = fetchMock
 
@@ -241,7 +242,7 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
       DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
       fetchMock.mockReset()
       logMock.mockReset()
-      for (const mock of [getNetworkMock, getAddressMock, getBalanceMock, getTokenBalanceMock, quoteSendTransactionMock, quoteTransferMock, sendTransactionMock, transferMock, signMock]) {
+      for (const mock of [getNetworkMock, getAddressMock, getBalanceMock, getTokenBalanceMock, quoteSendTransactionMock, quoteTransferMock, sendTransactionMock, transferMock, signMock, tronTransferMock]) {
         mock.mockReset()
       }
       console.log = logMock
@@ -883,8 +884,6 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
       const TRON_USDT_ASSET = 'nep141:tron-d28a265909efecdcee7c5028585214ea0b96f015.omft.near'
       const TRON_PAYER = 'TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf'
 
-      const tronTransferMock = jest.fn()
-
       /** A Tron account of the host app that pays the shield deposit. */
       class DummyTronAccount {
         async getAddress () { return TRON_PAYER }
@@ -927,7 +926,6 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
         const DUMMY_TRON_DEPOSIT_ADDRESS = 'TKHuVq1oKVruCGLvqVexFs6dawKv6fQgFs'
         mockNetwork({ quote: (request) => quoteResponse(request, { depositAddress: DUMMY_TRON_DEPOSIT_ADDRESS }) })
         getAddressMock.mockResolvedValue(EVM_ADDRESS)
-        tronTransferMock.mockReset()
         tronTransferMock.mockResolvedValue({ hash: 'dummy-tron-tx-hash', fee: 1_000_000n })
         process.env.NEAR_INTENTS_API_KEY = DUMMY_API_KEY
         const nearIntents = await createNearIntents(SEED)

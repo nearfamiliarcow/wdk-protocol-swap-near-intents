@@ -71,8 +71,9 @@ const quoteTransferMock = jest.fn()
 const sendTransactionMock = jest.fn()
 const transferMock = jest.fn()
 const signMock = jest.fn()
+const quoteProviderMock = jest.fn()
 
-const WALLET_MOCKS = [getNetworkMock, getAddressMock, getBalanceMock, getTokenBalanceMock, quoteTransferMock, sendTransactionMock, transferMock, signMock]
+const WALLET_MOCKS = [getNetworkMock, getAddressMock, getBalanceMock, getTokenBalanceMock, quoteTransferMock, sendTransactionMock, transferMock, signMock, quoteProviderMock]
 
 // Dummy wallet accounts: the module detects the family from the class name.
 
@@ -117,14 +118,10 @@ const DUMMY_ACCESS_TOKEN = loadFixture('confidential/auth-response.json').access
 
 const TRON_USDT = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t'
 const TRON_USDT_ASSET = 'nep141:tron-d28a265909efecdcee7c5028585214ea0b96f015.omft.near'
-const TRON_PAYER = 'TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf'
-const SOL_USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
-const SOL_USDC_ASSET = 'nep141:sol-5ce3bf3a31af18be40ba30f721101b4341690186.omft.near'
 
 const DUMMY_FEE = 2_000_000_000_000n
 
-/** The recorded Base USDC to Arbitrum USDC quotes the router answers from. */
-const DRY_QUOTE = loadFixture('quote-dry-base-usdc-arb-usdc.json')
+/** The recorded Base USDC to Arbitrum USDC live quote the router answers from. */
 const LIVE_QUOTE = loadFixture('quote-live-base-usdc-arb-usdc.json')
 
 /** The shield of 5 USDC on Base into the EVM owner's balance, as the module requests it. */
@@ -212,6 +209,11 @@ afterEach(() => {
 
 describe('NearIntentsSwidgeProtocol', () => {
   describe('quoteSwidge with toConfidentialBalance', () => {
+    /** The recorded Base USDC to Arbitrum USDC dry quote the router answers from. */
+    const DRY_QUOTE = loadFixture('quote-dry-base-usdc-arb-usdc.json')
+
+    const SOL_USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v'
+    const SOL_USDC_ASSET = 'nep141:sol-5ce3bf3a31af18be40ba30f721101b4341690186.omft.near'
     test("should quote a shield into the account's NEAR Confidential Balance", async () => {
       quoteTransferMock.mockResolvedValue({ fee: DUMMY_FEE })
       const protocol = createProtocol(evmOwner())
@@ -386,7 +388,6 @@ describe('NearIntentsSwidgeProtocol', () => {
     })
 
     test("should throw a ConfidentialSwapError CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED with a 'quoteProvider', with zero requests", async () => {
-      const quoteProviderMock = jest.fn()
       const protocol = createProtocol(evmOwner(), { quoteProvider: quoteProviderMock })
 
       const promise = protocol.quoteSwidge(SHIELD)
@@ -673,7 +674,7 @@ describe('NearIntentsSwidgeProtocol', () => {
     })
 
     test("should throw a ConfidentialSwapError CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED with a 'quoteProvider', with zero requests", async () => {
-      const protocol = createProtocol(fundedOwner(), { quoteProvider: jest.fn() })
+      const protocol = createProtocol(fundedOwner(), { quoteProvider: quoteProviderMock })
 
       const promise = protocol.swidge(SHIELD)
 
@@ -735,6 +736,7 @@ describe('NearIntentsSwidgeProtocol', () => {
   })
 
   describe('createShieldDeposit', () => {
+    const TRON_PAYER = 'TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf'
     const DUMMY_TRON_DEPOSIT_ADDRESS = 'TKHuVq1oKVruCGLvqVexFs6dawKv6fQgFs'
     let tronDepositCount = 0
 
@@ -992,7 +994,7 @@ describe('NearIntentsSwidgeProtocol', () => {
     })
 
     test("should throw a ConfidentialSwapError CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED with a 'quoteProvider', with zero requests", async () => {
-      const protocol = createProtocol(evmOwner(), { quoteProvider: jest.fn() })
+      const protocol = createProtocol(evmOwner(), { quoteProvider: quoteProviderMock })
 
       const promise = protocol.createShieldDeposit(OPTIONS)
 
