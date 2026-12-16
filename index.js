@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+/** @typedef {import('@tetherto/wdk-wallet').IWalletAccount} IWalletAccount */
+/** @typedef {import('@tetherto/wdk-wallet').IWalletAccountReadOnly} IWalletAccountReadOnly */
+
 /** @typedef {import('@tetherto/wdk-wallet/protocols').SwapOptions} SwapOptions */
 /** @typedef {import('@tetherto/wdk-wallet/protocols').SwapResult} SwapResult */
 
@@ -52,8 +55,29 @@
 /** @typedef {import('./src/near-intents-swidge-protocol.js').NearIntentsSwidgeQuoteExtras} NearIntentsSwidgeQuoteExtras */
 /** @typedef {import('./src/near-intents-swidge-protocol.js').NearIntentsSwidgeResultExtras} NearIntentsSwidgeResultExtras */
 /** @typedef {import('./src/near-intents-swidge-protocol.js').NearIntentsSwidgeStatusExtras} NearIntentsSwidgeStatusExtras */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').NearIntentsSwidgeMaxAmountOptions} NearIntentsSwidgeMaxAmountOptions */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').NearIntentsSwapType} NearIntentsSwapType */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').NearIntentsConfidentiality} NearIntentsConfidentiality */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').DepositHashType} DepositHashType */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').NetworkFeeEstimateAvailable} NetworkFeeEstimateAvailable */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').NetworkFeeEstimateUnavailable} NetworkFeeEstimateUnavailable */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').NearIntentsSupportedChainExtras} NearIntentsSupportedChainExtras */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').NearIntentsSupportedTokenExtras} NearIntentsSupportedTokenExtras */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').SwidgeStatusListener} SwidgeStatusListener */
 /** @typedef {import('./src/near-intents-swidge-protocol.js').AppFee} AppFee */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').AppFeeOption} AppFeeOption */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').OneClickQuoteRequest} OneClickQuoteRequest */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').OneClickQuote} OneClickQuote */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').OneClickQuoteResponse} OneClickQuoteResponse */
+
 /** @typedef {import('./src/errors.js').OneClickErrorDetails} OneClickErrorDetails */
+/** @typedef {import('./src/errors.js').OneClickApiErrorOptions} OneClickApiErrorOptions */
+/** @typedef {import('./src/errors.js').OneClickRequestErrorOptions} OneClickRequestErrorOptions */
+/** @typedef {import('./src/errors.js').QuoteVerificationErrorOptions} QuoteVerificationErrorOptions */
+/** @typedef {import('./src/errors.js').QuoteExpiredErrorOptions} QuoteExpiredErrorOptions */
+/** @typedef {import('./src/errors.js').QuoteAlreadyUsedErrorOptions} QuoteAlreadyUsedErrorOptions */
+/** @typedef {import('./src/errors.js').ConfidentialSwapErrorOptions} ConfidentialSwapErrorOptions */
+/** @typedef {import('./src/errors.js').WaitAbortedErrorOptions} WaitAbortedErrorOptions */
 
 export { default } from './src/near-intents-swidge-protocol.js'
 

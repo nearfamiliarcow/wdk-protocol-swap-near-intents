@@ -609,7 +609,7 @@ npm install
 npm run lint
 npm test                 # unit tests; no network, no keys, no funds
 npm run test:coverage
-npm run build:types      # regenerates types/ from the JSDoc; commit the result
+npm run check:types      # compiles the hand-written types/ strictly (they are never generated)
 npm run test:bare        # the Bare entry (bare.js) under the bare runtime, from this checkout
 npm run test:bare-packed # npm pack, install the tarball with @tetherto/wdk in tmp/, check one
                          # @tetherto/wdk-wallet, run the main flow from the packed entry with `bare`

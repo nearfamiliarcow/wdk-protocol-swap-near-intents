@@ -37,8 +37,5 @@ jobs:
       - name: Run the Bare runtime smoke test
         run: npm run test:bare
 
-      - name: Build types
-        run: npm run build:types
-
-      - name: Check committed types are up to date
-        run: git diff --exit-code -- types
+      - name: Check the hand-written types
+        run: npm run check:types

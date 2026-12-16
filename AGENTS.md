@@ -5,7 +5,7 @@ WDK swidge module for NEAR Intents (1Click API). Package `@defuse-protocol/wdk-p
 ## Tooling
 - JavaScript ESM (`"type": "module"`), explicit `.js` extensions in imports.
 - Lint: `standard` (`npm run lint`). Tests: jest with `experimental-vm-modules` (`npm test`).
-- Types: generated from JSDoc with `tsc` into `types/` (`npm run build:types`). Never edit `types/` by hand; commit it regenerated.
+- Types: `types/` is written by hand (WDK rule TD1: never regenerate it with `tsc`). When the public JSDoc changes, edit the matching declarations in the same commit. Only the public API has declarations: `types/index.d.ts` and `types/src/{near-intents-swidge-protocol,errors,quote-signature,addresses}.d.ts`; internal modules (`@internal`) have none. `npm run check:types` compiles them strictly with `tests/types/usage.ts`, a compile-only consumer.
 - `@tetherto/wdk-wallet` uses the caret range `^1.0.0-beta.28` (the `create-wdk-module` style). Keep a single installed copy (`npm ls @tetherto/wdk-wallet`), or wdk core will not recognise the protocol.
 - `@tetherto/wdk` and `@tetherto/wdk-wallet-evm` are exact devDependencies for `tests/core-evm.test.js` (real Core path, in-process EIP-1193 stub, no network). The README tests map `@tetherto/wdk-wallet-evm` to a stub, so that test imports the real package by path.
 

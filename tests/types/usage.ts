@@ -1,0 +1,88 @@
+// Copyright 2026 Defuse Labs
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Compile-only consumer of the hand-written declarations (npm run check:types). Never run.
+
+import NearIntentsSwidgeProtocol, {
+  ConfidentialSwapError,
+  OneClickApiError,
+  QuoteVerificationErrorReason,
+  SwidgeError,
+  WaitAbortedError,
+  isValidAddress,
+  verifyQuoteSignature,
+  type IWalletAccount,
+  type NearIntentsSwidgeOptions,
+  type NearIntentsSwidgeProtocolConfig,
+  type NearIntentsSwidgeQuote,
+  type NearIntentsSwidgeResult,
+  type NearIntentsSwidgeStatusResult,
+  type OneClickQuoteResponse,
+  type QuoteProvider
+} from '../../types/index.js'
+
+declare const account: IWalletAccount
+declare const response: OneClickQuoteResponse
+
+const quoteProvider: QuoteProvider = async (request) => {
+  const swapType: 'EXACT_INPUT' | 'EXACT_OUTPUT' | 'FLEX_INPUT' = request.swapType
+  return { ...response, quoteRequest: { ...response.quoteRequest, swapType } }
+}
+
+const config: NearIntentsSwidgeProtocolConfig = {
+  appName: 'demo',
+  appFees: [{ recipient: 'fees.near', fee: 10n }],
+  maxNetworkFeeBps: 50n,
+  quoteProvider
+}
+
+const exactIn: NearIntentsSwidgeOptions = { fromToken: 'native', toToken: 'native', toChain: 'arbitrum', fromTokenAmount: 1n }
+const max: NearIntentsSwidgeOptions = { fromToken: 'native', toToken: 'native', toChain: 'arbitrum', useMaxAmount: true }
+
+export async function usage (): Promise<void> {
+  const unbound = new NearIntentsSwidgeProtocol()
+  const protocol = new NearIntentsSwidgeProtocol(account, config)
+
+  const quote: NearIntentsSwidgeQuote = await protocol.quoteSwidge(exactIn)
+  if (!quote.networkFeeEstimate.available) {
+    const reason: 'INSUFFICIENT_BALANCE' | 'ESTIMATE_FAILED' | 'UNSUPPORTED' = quote.networkFeeEstimate.reason
+    void reason
+  }
+
+  const result: NearIntentsSwidgeResult = await protocol.swidge(max, { maxProtocolFeeBps: 30 })
+  const status: NearIntentsSwidgeStatusResult = await unbound.waitForCompletion(result.id, {
+    onStatus: (polled) => { void polled.rawStatus },
+    signal: new AbortController().signal
+  })
+  void status.actionRequired?.shortfall
+
+  const amount: bigint = await protocol.getMaxSwidgeAmount({ fromToken: 'native', feeMultiplier: 2 })
+  void amount
+
+  await protocol.reportDepositTransaction(result.id, '0xhash')
+  void (await protocol.getSupportedChains())[0].sourceSupported
+  void (await protocol.getSupportedTokens({ toChain: 'arbitrum' }))[0].assetId
+
+  void verifyQuoteSignature(result.quoteResponse)
+  void isValidAddress('eth', '0x0000000000000000000000000000000000000000')
+  void QuoteVerificationErrorReason.INVALID_SIGNATURE
+
+  const errors: Error[] = [
+    new OneClickApiError('x', { reason: 'NETWORK_ERROR', method: 'GET', path: '/v0/tokens' }),
+    new ConfidentialSwapError('x', { reason: 'CONFIDENTIAL_AUTHENTICATION_REQUIRED' }),
+    new WaitAbortedError('x', { cause: 'user left' }),
+    new SwidgeError('x', { reason: 'POLICY_VIOLATION' })
+  ]
+  void errors
+}

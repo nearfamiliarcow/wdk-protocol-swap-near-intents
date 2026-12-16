@@ -36,7 +36,7 @@
     "SECURITY.md"
   ],
   "scripts": {
-    "build:types": "tsc",
+    "check:types": "tsc -p tsconfig.json",
     "lint": "standard",
     "lint:fix": "standard --fix",
     "test": "cross-env NODE_OPTIONS=--experimental-vm-modules jest",

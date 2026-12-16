@@ -41,8 +41,8 @@ jobs:
       - name: Run unit tests
         run: npm test
 
-      - name: Check committed types are up to date
-        run: npm run build:types && git diff --exit-code -- types
+      - name: Check the hand-written types
+        run: npm run check:types
 
   publish:
     needs: test

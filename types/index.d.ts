@@ -1,45 +1,123 @@
-export { default } from "./src/near-intents-swidge-protocol.js";
-export { isValidAddress } from "./src/addresses.js";
-export type SwapOptions = import("@tetherto/wdk-wallet/protocols").SwapOptions;
-export type SwapResult = import("@tetherto/wdk-wallet/protocols").SwapResult;
-export type BridgeOptions = import("@tetherto/wdk-wallet/protocols").BridgeOptions;
-export type BridgeResult = import("@tetherto/wdk-wallet/protocols").BridgeResult;
-export type SwidgeStatus = import("@tetherto/wdk-wallet/protocols").SwidgeStatus;
-export type SwidgeFeeType = import("@tetherto/wdk-wallet/protocols").SwidgeFeeType;
-export type SwidgeProtocolConfig = import("@tetherto/wdk-wallet/protocols").SwidgeProtocolConfig;
-export type SwidgeOptions = import("@tetherto/wdk-wallet/protocols").SwidgeOptions;
-export type SwidgeCommonOptions = import("@tetherto/wdk-wallet/protocols").SwidgeCommonOptions;
-export type SwidgeExactInOptions = import("@tetherto/wdk-wallet/protocols").SwidgeExactInOptions;
-export type SwidgeExactOutOptions = import("@tetherto/wdk-wallet/protocols").SwidgeExactOutOptions;
-export type SwidgeFee = import("@tetherto/wdk-wallet/protocols").SwidgeFee;
-export type SwidgeTransaction = import("@tetherto/wdk-wallet/protocols").SwidgeTransaction;
-export type SwidgeQuote = import("@tetherto/wdk-wallet/protocols").SwidgeQuote;
-export type SwidgeResult = import("@tetherto/wdk-wallet/protocols").SwidgeResult;
-export type SwidgeStatusOptions = import("@tetherto/wdk-wallet/protocols").SwidgeStatusOptions;
-export type SwidgeStatusResult = import("@tetherto/wdk-wallet/protocols").SwidgeStatusResult;
-export type SwidgeSupportedChain = import("@tetherto/wdk-wallet/protocols").SwidgeSupportedChain;
-export type SwidgeSupportedToken = import("@tetherto/wdk-wallet/protocols").SwidgeSupportedToken;
-export type SwidgeSupportedTokensOptions = import("@tetherto/wdk-wallet/protocols").SwidgeSupportedTokensOptions;
-export type NearIntentsSwidgeProtocolConfig = import("./src/near-intents-swidge-protocol.js").NearIntentsSwidgeProtocolConfig;
-export type NearIntentsSwidgeOptions = import("./src/near-intents-swidge-protocol.js").NearIntentsSwidgeOptions;
-export type NearIntentsSwidgeExtraOptions = import("./src/near-intents-swidge-protocol.js").NearIntentsSwidgeExtraOptions;
-export type NearIntentsSwidgeQuote = import("./src/near-intents-swidge-protocol.js").NearIntentsSwidgeQuote;
-export type NearIntentsSwidgeResult = import("./src/near-intents-swidge-protocol.js").NearIntentsSwidgeResult;
-export type NearIntentsSwidgeStatusResult = import("./src/near-intents-swidge-protocol.js").NearIntentsSwidgeStatusResult;
-export type NearIntentsActionRequired = import("./src/near-intents-swidge-protocol.js").NearIntentsActionRequired;
-export type NearIntentsSupportedChain = import("./src/near-intents-swidge-protocol.js").NearIntentsSupportedChain;
-export type NearIntentsSupportedToken = import("./src/near-intents-swidge-protocol.js").NearIntentsSupportedToken;
-export type QuoteProvider = import("./src/near-intents-swidge-protocol.js").QuoteProvider;
-export type MaxSwidgeAmountOptions = import("./src/near-intents-swidge-protocol.js").MaxSwidgeAmountOptions;
-export type WaitForCompletionOptions = import("./src/near-intents-swidge-protocol.js").WaitForCompletionOptions;
-export type NetworkFeeMode = import("./src/near-intents-swidge-protocol.js").NetworkFeeMode;
-export type NetworkFeeEstimate = import("./src/near-intents-swidge-protocol.js").NetworkFeeEstimate;
-export type NearIntentsSwidgeQuoteExtras = import("./src/near-intents-swidge-protocol.js").NearIntentsSwidgeQuoteExtras;
-export type NearIntentsSwidgeResultExtras = import("./src/near-intents-swidge-protocol.js").NearIntentsSwidgeResultExtras;
-export type NearIntentsSwidgeStatusExtras = import("./src/near-intents-swidge-protocol.js").NearIntentsSwidgeStatusExtras;
-export type AppFee = import("./src/near-intents-swidge-protocol.js").AppFee;
-export type OneClickErrorDetails = import("./src/errors.js").OneClickErrorDetails;
-export { AccountRequiredError, BridgeError, BridgeErrorReason, DisposalError, InvalidTokenError, MaximumFeeExceededError, NoSuchElementError, ProviderError, ProviderRequiredError, ReadOnlyAccountRequiredError, SwapError, SwapErrorReason, SwidgeError, SwidgeErrorReason, ValueError } from "@tetherto/wdk-wallet/protocols";
-export { ProviderErrorReason, TimeoutError } from "@tetherto/wdk-wallet";
-export { ConfidentialSwapError, ConfidentialSwapErrorReason, OneClickApiError, OneClickRequestError, QuoteAlreadyUsedError, QuoteExpiredError, QuoteVerificationError, QuoteVerificationErrorReason, WaitAbortedError } from "./src/errors.js";
-export { DEFAULT_QUOTE_SIGNING_PUBLIC_KEY, verifyQuoteSignature } from "./src/quote-signature.js";
+// Copyright 2026 Defuse Labs
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// Hand-maintained declarations: edit them together with the JSDoc of the public API.
+
+export { default } from './src/near-intents-swidge-protocol.js'
+
+export type { IWalletAccount, IWalletAccountReadOnly } from '@tetherto/wdk-wallet'
+
+export type {
+  BridgeOptions,
+  BridgeResult,
+  SwapOptions,
+  SwapResult,
+  SwidgeCommonOptions,
+  SwidgeExactInOptions,
+  SwidgeExactOutOptions,
+  SwidgeFee,
+  SwidgeFeeType,
+  SwidgeOptions,
+  SwidgeProtocolConfig,
+  SwidgeQuote,
+  SwidgeResult,
+  SwidgeStatus,
+  SwidgeStatusOptions,
+  SwidgeStatusResult,
+  SwidgeSupportedChain,
+  SwidgeSupportedToken,
+  SwidgeSupportedTokensOptions,
+  SwidgeTransaction
+} from '@tetherto/wdk-wallet/protocols'
+
+export type {
+  AppFee,
+  AppFeeOption,
+  DepositHashType,
+  MaxSwidgeAmountOptions,
+  NearIntentsActionRequired,
+  NearIntentsConfidentiality,
+  NearIntentsSupportedChain,
+  NearIntentsSupportedChainExtras,
+  NearIntentsSupportedToken,
+  NearIntentsSupportedTokenExtras,
+  NearIntentsSwapType,
+  NearIntentsSwidgeExtraOptions,
+  NearIntentsSwidgeMaxAmountOptions,
+  NearIntentsSwidgeOptions,
+  NearIntentsSwidgeProtocolConfig,
+  NearIntentsSwidgeQuote,
+  NearIntentsSwidgeQuoteExtras,
+  NearIntentsSwidgeResult,
+  NearIntentsSwidgeResultExtras,
+  NearIntentsSwidgeStatusExtras,
+  NearIntentsSwidgeStatusResult,
+  NetworkFeeEstimate,
+  NetworkFeeEstimateAvailable,
+  NetworkFeeEstimateUnavailable,
+  NetworkFeeMode,
+  OneClickQuote,
+  OneClickQuoteRequest,
+  OneClickQuoteResponse,
+  QuoteProvider,
+  SwidgeStatusListener,
+  WaitForCompletionOptions
+} from './src/near-intents-swidge-protocol.js'
+
+export type {
+  ConfidentialSwapErrorOptions,
+  OneClickApiErrorOptions,
+  OneClickErrorDetails,
+  OneClickRequestErrorOptions,
+  QuoteAlreadyUsedErrorOptions,
+  QuoteExpiredErrorOptions,
+  QuoteVerificationErrorOptions,
+  WaitAbortedErrorOptions
+} from './src/errors.js'
+
+export {
+  AccountRequiredError,
+  BridgeError,
+  BridgeErrorReason,
+  DisposalError,
+  InvalidTokenError,
+  MaximumFeeExceededError,
+  NoSuchElementError,
+  ProviderError,
+  ProviderRequiredError,
+  ReadOnlyAccountRequiredError,
+  SwapError,
+  SwapErrorReason,
+  SwidgeError,
+  SwidgeErrorReason,
+  ValueError
+} from '@tetherto/wdk-wallet/protocols'
+
+export { ProviderErrorReason, TimeoutError } from '@tetherto/wdk-wallet'
+
+export {
+  ConfidentialSwapError,
+  ConfidentialSwapErrorReason,
+  OneClickApiError,
+  OneClickRequestError,
+  QuoteAlreadyUsedError,
+  QuoteExpiredError,
+  QuoteVerificationError,
+  QuoteVerificationErrorReason,
+  WaitAbortedError
+} from './src/errors.js'
+
+export { DEFAULT_QUOTE_SIGNING_PUBLIC_KEY, verifyQuoteSignature } from './src/quote-signature.js'
+
+export { isValidAddress } from './src/addresses.js'
