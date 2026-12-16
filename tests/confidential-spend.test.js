@@ -137,6 +137,13 @@ function toMultiPayloadSignature (walletSignature) {
   return `secp256k1:${base58.encode(bytes)}`
 }
 
+/** The EIP-55 checksummed form of a lowercase 0x id. */
+function eip55 (id) {
+  const digits = id.slice(2)
+  const hash = hex.encode(keccak256(utf8(digits)))
+  return `0x${[...digits].map((char, index) => Number.parseInt(hash[index], 16) >= 8 ? char.toUpperCase() : char).join('')}`
+}
+
 // The throwaway keys of the three owner families, made here.
 
 const EVM_KEY = sha256(utf8('dummy-evm-key'))
@@ -1638,14 +1645,16 @@ describe('NearIntentsSwidgeProtocol', () => {
         expectNoChainActivity()
       })
 
+      // Red-team F2: a 0x owner id must carry its EIP-55 checksum, so these sends pass the
+      // checksummed form of the recipient's id (before s5 they passed it in lowercase).
       test.each([
-        ['a Solana owner to an EVM owner id', SOLANA, EVM],
-        ['a Tron owner to a Solana owner id', TRON, SOLANA],
-        ['an EVM owner to a Tron owner id', EVM, TRON]
-      ])('should send privately from %s', async (_, from, to) => {
+        ['a Solana owner to an EVM owner id', SOLANA, EVM, eip55(EVM.accountId)],
+        ['a Tron owner to a Solana owner id', TRON, SOLANA, SOLANA.accountId],
+        ['an EVM owner to a Tron owner id', EVM, TRON, eip55(TRON.accountId)]
+      ])('should send privately from %s', async (_, from, to, recipient) => {
         const protocol = createProtocol(await signedInOwner(from))
 
-        await protocol.swidge({ ...PRIVATE_SEND, recipient: to.accountId })
+        await protocol.swidge({ ...PRIVATE_SEND, recipient })
 
         expect(postedBodies(fetchMock, '/v0/quote')).toEqual([privateSendRequest(to.accountId, from, { dry: false })])
         const [{ signedData }] = postedBodies(fetchMock, '/v0/submit-intent')
@@ -1660,6 +1669,77 @@ describe('NearIntentsSwidgeProtocol', () => {
         await protocol.quoteSwidge({ ...PRIVATE_SEND, recipient: CHECKSUMMED_OWNER_ID })
 
         expect(postedBodies(fetchMock, '/v0/quote')).toEqual([privateSendRequest(LOWERCASE_OWNER_ID)])
+      })
+
+      // Red-team F2: owner ids nobody can sign for, refused before any request.
+      const BURN_OWNER_IDS = [
+        ['the zero address', '0x0000000000000000000000000000000000000000'],
+        ['the burn address 0x...dEaD', '0x000000000000000000000000000000000000dEaD'],
+        ['the burn address 0x...dead in lowercase', '0x000000000000000000000000000000000000dead'],
+        ['a precompile', '0x0000000000000000000000000000000000000001'],
+        ["'0xdead' followed by zeros", '0xdead000000000000000000000000000000000000'],
+        ['one hex digit repeated', '0xffffffffffffffffffffffffffffffffffffffff'],
+        ['the all-zero Solana key', '0'.repeat(64)],
+        ['a Solana key of one hex digit repeated', 'f'.repeat(64)]
+      ]
+
+      /** The error of an owner id nobody can sign for. */
+      function burnOwnerId (recipient) {
+        return `The recipient '${recipient}' is an owner id nobody can sign for (the zero address or key, a burn address such as 0x...dEaD, a precompile, or one digit repeated): funds sent there are lost for good. Nothing was sent.`
+      }
+
+      test.each(BURN_OWNER_IDS)('should throw a ValueError on quoteSwidge for a private send to %s, before any request', async (_, recipient) => {
+        const protocol = createProtocol(ownerAccount())
+
+        await expectRefused(protocol.quoteSwidge({ ...PRIVATE_SEND, recipient }), ValueError, { message: burnOwnerId(recipient) })
+      })
+
+      test.each(BURN_OWNER_IDS)('should throw a ValueError on swidge for a private send to %s, even with allowUnchecksummedRecipient, before any request', async (_, recipient) => {
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectRefused(protocol.swidge({ ...PRIVATE_SEND, recipient, allowUnchecksummedRecipient: true }), ValueError, { message: burnOwnerId(recipient) })
+      })
+
+      // Red-team F2: a 0x owner id in one letter case has no checksum: a typo cannot be detected.
+      const UNCHECKSUMMED_OWNER_IDS = [
+        ['an EVM owner id in lowercase', LOWERCASE_OWNER_ID],
+        ['an EVM owner id in uppercase', `0x${LOWERCASE_OWNER_ID.slice(2).toUpperCase()}`],
+        ['a Tron owner id in lowercase', TRON.accountId],
+        ['a 0x owner id with no letters', '0x1234567890123456789012345678901234567890']
+      ]
+
+      /** The error of a 0x owner id without an EIP-55 checksum. */
+      function unchecksummed (recipient) {
+        return `The recipient '${recipient}' is a 0x owner id in one letter case: it carries no EIP-55 checksum, so a typo in it cannot be detected, and funds sent to a wrong owner id are lost for good. Pass the id with its EIP-55 checksum (mixed case), or set 'allowUnchecksummedRecipient: true' once the recipient has confirmed the id. The module cannot tell whether anyone controls an owner id, or whether it is a contract. Nothing was sent.`
+      }
+
+      test.each(UNCHECKSUMMED_OWNER_IDS)('should throw a ValueError on quoteSwidge for a private send to %s, before any request', async (_, recipient) => {
+        const protocol = createProtocol(ownerAccount())
+
+        await expectRefused(protocol.quoteSwidge({ ...PRIVATE_SEND, recipient }), ValueError, { message: unchecksummed(recipient) })
+      })
+
+      test.each(UNCHECKSUMMED_OWNER_IDS)('should throw a ValueError on swidge for a private send to %s, before any request', async (_, recipient) => {
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectRefused(protocol.swidge({ ...PRIVATE_SEND, recipient, allowUnchecksummedRecipient: false }), ValueError, { message: unchecksummed(recipient) })
+      })
+
+      test.each(UNCHECKSUMMED_OWNER_IDS)("should send privately to %s with 'allowUnchecksummedRecipient: true'", async (_, recipient) => {
+        const protocol = createProtocol(await signedInOwner())
+
+        await protocol.swidge({ ...PRIVATE_SEND, recipient, allowUnchecksummedRecipient: true })
+
+        expect(postedBodies(fetchMock, '/v0/quote')).toEqual([privateSendRequest(recipient.toLowerCase(), EVM, { dry: false })])
+        expect(signMock).toHaveBeenCalledTimes(1)
+      })
+
+      test("should accept the owner's own 0x id in lowercase for a private swap, without 'allowUnchecksummedRecipient'", async () => {
+        const protocol = createProtocol(ownerAccount())
+
+        await protocol.quoteSwidge({ ...PRIVATE_SWAP, recipient: EVM.accountId })
+
+        expect(postedBodies(fetchMock, '/v0/quote')).toEqual([privateSwapRequest()])
       })
 
       test("should refuse a private send whose intent pays the recipient's owner id instead of the deposit address (CONFIDENTIAL_INTENT_REJECTED)", async () => {

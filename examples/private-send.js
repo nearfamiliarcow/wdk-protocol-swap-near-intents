@@ -15,9 +15,9 @@
 const BALANCE_USDT = 'nep141:usdt.tether-token.near' // USDT as getConfidentialBalances() reports it
 
 // Experimental. Sends USDT from this account's NEAR Confidential Balance into another owner's.
-// 'recipientId' is the id the recipient's own getConfidentialAccountId() returns, for example
-// '0x...' (EVM or Tron owner) or 64 hex characters (Solana owner): not a chain address. The
-// recipient must control that id. One signed intent, no transaction; the token stays the same.
+// 'recipientId' is the recipient's owner id: '0x...' with its EIP-55 checksum (EVM or Tron
+// owner) or 64 hex characters (Solana owner), not a chain address. A wrong id loses the funds:
+// confirm it with the recipient. One signed intent, no transaction; the token stays the same.
 export async function sendPrivately (nearIntents, recipientId, amount) {
   await nearIntents.authenticateConfidentialBalance() // the balance is read before the quote
 

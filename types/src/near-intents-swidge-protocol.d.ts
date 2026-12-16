@@ -263,6 +263,8 @@ export type NearIntentsSwidgeExtraOptions = {
   fromConfidentialBalance?: boolean
   /** True to move the output into a public NEAR Intents balance (1Click recipient type INTENTS); not supported (default: false). */
   toIntentsBalance?: boolean
+  /** True to allow a private send to another owner's 0x id (EVM or Tron owner) in one letter case. Such an id carries no EIP-55 checksum, so a typo in it cannot be detected; funds sent to a wrong owner id are lost. Set it only once the recipient has confirmed the id (default: false, the id must be in its EIP-55 mixed-case form). */
+  allowUnchecksummedRecipient?: boolean
 }
 
 /** The options of {@link NearIntentsSwidgeProtocol#createShieldDeposit}. */
@@ -662,6 +664,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'fromConfidentialBalance' is set and 'fromToken' is not a 1Click asset id.
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set without 'toChain', and 'toToken' is not a 1Click asset id.
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set with a 'recipient' that is not a NEAR Confidential Balance owner id ('0x' and 40 hex characters, with a valid EIP-55 checksum when in mixed case, or 64 lowercase hex characters).
+   * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set with another owner id as 'recipient' that nobody can sign for by an obvious pattern: the zero address or key, a burn address such as 0x...dEaD, a precompile, or one digit repeated.
+   * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set with another owner's 0x id as 'recipient' in one letter case (no EIP-55 checksum), and 'allowUnchecksummedRecipient' is not true.
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set, the recipient is the owner id (or unset), and 'fromToken' and 'toToken' are the same asset (a no-op).
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set, the recipient is another owner id, and 'toToken' is another asset than 'fromToken'.
    * @throws {OneClickRequestError} If 1Click rejects the request (unsupported pair, amount too low, invalid recipient).
@@ -740,6 +744,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'fromConfidentialBalance' is set and 'fromToken' is not a 1Click asset id.
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set without 'toChain', and 'toToken' is not a 1Click asset id.
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set with a 'recipient' that is not a NEAR Confidential Balance owner id ('0x' and 40 hex characters, with a valid EIP-55 checksum when in mixed case, or 64 lowercase hex characters).
+   * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set with another owner id as 'recipient' that nobody can sign for by an obvious pattern: the zero address or key, a burn address such as 0x...dEaD, a precompile, or one digit repeated.
+   * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set with another owner's 0x id as 'recipient' in one letter case (no EIP-55 checksum), and 'allowUnchecksummedRecipient' is not true.
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set, the recipient is the owner id (or unset), and 'fromToken' and 'toToken' are the same asset (a no-op).
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set, the recipient is another owner id, and 'toToken' is another asset than 'fromToken'.
    * @throws {ValueError} If the deposit needs a memo the account cannot attach.

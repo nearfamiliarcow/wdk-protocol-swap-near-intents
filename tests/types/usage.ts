@@ -120,7 +120,9 @@ export async function spend (): Promise<void> {
   // Slices 4 and 5: exact-out and max. spends, a private send to another owner id.
   const exactOut: NearIntentsSwidgeOptions = { ...withdraw, fromTokenAmount: undefined, toTokenAmount: 1_900_000n, swapType: 'EXACT_OUTPUT', minAmountOut: 1_900_000n }
   const maxSpend: NearIntentsSwidgeOptions = { fromConfidentialBalance: true, fromToken: 'nep141:usdt.tether-token.near', toToken: '0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9', toChain: 'arbitrum', useMaxAmount: true, recipient: '0x0000000000000000000000000000000000000001' }
-  const privateSend: NearIntentsSwidgeOptions = { fromConfidentialBalance: true, toConfidentialBalance: true, fromToken: 'nep141:usdt.tether-token.near', toToken: 'nep141:usdt.tether-token.near', fromTokenAmount: 1n, recipient: '0x0000000000000000000000000000000000000002' }
+  const privateSend: NearIntentsSwidgeOptions = { fromConfidentialBalance: true, toConfidentialBalance: true, fromToken: 'nep141:usdt.tether-token.near', toToken: 'nep141:usdt.tether-token.near', fromTokenAmount: 1n, recipient: '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed' }
+  const uncheckedSend: NearIntentsSwidgeOptions = { ...privateSend, recipient: '0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed', allowUnchecksummedRecipient: true }
+  void uncheckedSend
   const intentsBalance: NearIntentsSwidgeOptions = { ...withdraw, toIntentsBalance: false }
   void (await protocol.swidge(exactOut)).swapType
   void (await protocol.swidge(maxSpend)).fromTokenAmount

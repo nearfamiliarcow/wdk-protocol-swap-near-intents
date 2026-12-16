@@ -503,6 +503,7 @@ Base fields (`SwidgeCommonOptions`, `SwidgeExactInOptions`, `SwidgeExactOutOptio
 | `toConfidentialBalance` | `boolean` | `true` to deliver the output into a NEAR Confidential Balance instead of an address on `toChain`: a shield into the bound account's balance (section 11.8; exact-in, `recipient` unset or the owner id), or with `fromConfidentialBalance` a private swap inside the balance (section 11.10) or a private send to another owner id (section 11.13). Needs `apiKey` or `baseUrl` (default: `false`). |
 | `fromConfidentialBalance` | `boolean` | `true` to spend from the bound account's NEAR Confidential Balance with a signed intent instead of a chain send (section 11.10). `fromToken` is the 1Click asset id the balance holds. Without `toConfidentialBalance` it is a withdraw to `recipient` on `toChain` (both required). Exact-in, exact-out, or on `swidge` the whole balance of `fromToken` with `useMaxAmount` (section 11.12); not `FLEX_INPUT`. Needs `apiKey` or `baseUrl`; `fromChain` and `refundAddress` do not apply (default: `false`). |
 | `toIntentsBalance` | `boolean` | Not supported: `true` throws `ValueError` before any request (section 11.14). |
+| `allowUnchecksummedRecipient` | `boolean` | `true` to allow a private send to another owner's `0x` id in one letter case, which carries no EIP-55 checksum, so a typo cannot be detected; a wrong id loses the funds (section 11.13, default: `false`). |
 
 ### 5.4 `MaxSwidgeAmountOptions`
 
@@ -1215,16 +1216,23 @@ Each variant was added only because the intent check of 11.11 still binds the si
 
 `swidge({ fromConfidentialBalance: true, toConfidentialBalance: true, fromToken, toToken, recipient, fromTokenAmount })` with `recipient` another owner id moves `fromToken` from the bound account's NEAR Confidential Balance into the balance of that owner id. It is the private swap of 11.10 with another recipient: the same quote type (`CONFIDENTIAL_INTENTS` to `CONFIDENTIAL_INTENTS`), the same intent check, the same signature and submission.
 
+A wrong owner id loses the funds. A private send cannot be undone, and funds sent to an id nobody signs for stay there for good.
+
 Recipient rules, checked before any request (`ValueError` otherwise):
 
 | Recipient | Accepted form |
 |---|---|
-| EVM owner (erc191) | `0x` and 40 hex characters. Lower case, upper case, or mixed case with a valid EIP-55 checksum. Sent in lower case. |
-| Tron owner (tip191) | `0x` and the 20 address bytes as 40 hex characters (what the Tron owner's `getConfidentialAccountId()` returns), with the same case rule. A Tron `T...` address is refused. |
-| Solana owner (raw_ed25519) | 64 lowercase hex characters (the public key). A Solana base58 address is refused. |
+| EVM owner (erc191) | `0x` and 40 hex characters in mixed case with a valid EIP-55 checksum. Lower case, upper case or no letters (no checksum) only with `allowUnchecksummedRecipient: true`. Sent in lower case. |
+| Tron owner (tip191) | `0x` and the 20 address bytes as 40 hex characters (what the Tron owner's `getConfidentialAccountId()` returns, in lower case), with the same case rule: the EIP-55 form, or `allowUnchecksummedRecipient: true`. A Tron `T...` address is refused. |
+| Solana owner (raw_ed25519) | 64 lowercase hex characters (the public key). A Solana base58 address is refused. The form has no checksum. |
+| Obvious burn ids | Refused, also with `allowUnchecksummedRecipient`: a `0x` id below `0x10000` (the zero address, the precompiles, `0x...dEaD`), `0xdead` followed by zeros, one hex digit repeated, the all-zero Solana key and a Solana key of one repeated digit. |
 | Anything else | Refused: a NEAR account name, a wrong length, a wrong EIP-55 checksum. |
 
-The module cannot tell an EVM owner id from a Tron owner id (same form), and it does not ask 1Click whether the id has ever authenticated. The id is the recipient's own: get it from the recipient's `getConfidentialAccountId()`.
+The owner's own id (a private swap) is not held to the checksum and burn rules.
+
+Why the checksum rule: an owner id is a bare hex string with no chain context, and a lowercase `0x` id carries no EIP-55 checksum, so a one-character typo gives another valid id. The module cannot detect it. `allowUnchecksummedRecipient: true` is the caller's statement that the recipient confirmed the id. The error message says this.
+
+What the module cannot tell: whether anyone controls an owner id, whether it is a contract, a token or a smart account (an ERC-4337 or Safe address never signs for a NEAR Confidential Balance, see 11.4), and whether the id has ever authenticated with 1Click (open question to 1Click). It cannot tell an EVM owner id from a Tron owner id either (same form). The id is the recipient's own: get it from the recipient's `getConfidentialAccountId()` and confirm it with them.
 
 - Same asset: `toToken` must be `fromToken`. A swap into another owner's balance is refused (`ValueError`): 1Click classifies a confidential transfer by the same asset on both sides, and a swap to another owner is not a flow this module was built for.
 - Self send: `recipient` equal to the owner id (any accepted case) is a private swap and needs another token; the same asset into the own balance is refused as a no-op (`ValueError`).
@@ -1234,7 +1242,7 @@ What a private send reveals:
 
 - The amounts and timing of every shield are public (11.8). A private send hides only the move inside the balance.
 - It is only as private as 1Click: 1Click and the operators of the private shard see the sender, the recipient, the token and the amount.
-- The recipient must already control the NEAR Confidential Balance of that owner id: it is the account whose wallet signs for that id (EVM, Tron or Solana key). Funds sent to an id nobody controls cannot be spent, and the module cannot detect that.
+- The recipient must already control the NEAR Confidential Balance of that owner id: it is the account whose wallet signs for that id (EVM, Tron or Solana key). Funds sent to an id nobody controls are lost, and beyond the burn ids above the module cannot detect that.
 
 ### 11.14 Public NEAR Intents balance: not supported
 
@@ -1273,6 +1281,6 @@ Option A is the default recommendation: one call, one quote, no session and no i
 - Spend as a swidge option: a withdraw or private swap moves funds and returns a `SwidgeResult` whose `id` is the deposit address, so status, waiting and the base error contract work unchanged; only the execution step (a signed intent instead of a send) differs.
 - Spend balance short as `SwidgeError` `INSUFFICIENT_TOKEN_BALANCE`: the base swidge contract already declares it, so callers written against `SwidgeProtocol` handle it; a new `ConfidentialSwapError` reason would hide a balance error behind a provider error.
 - Spend variants bound to the intent check: exact-out, max. and min. output were added only because they keep the two rules that make signing safe (signed amount = the quote's `amountIn`, receiver = the quote's deposit address); `FLEX_INPUT` would loosen the amount rule, so it stays refused.
-- Private send recipients checked locally: an owner id is a bare hex string with no chain context, so a typo or a chain address in the wrong form would send funds to an id nobody controls. The module accepts only the owner id forms of the supported families, checks EIP-55 when the case is mixed, and keeps the token as is.
+- Private send recipients checked locally: an owner id is a bare hex string with no chain context, so a typo or a chain address in the wrong form would send funds to an id nobody controls. The module accepts only the owner id forms of the supported families, requires the EIP-55 checksum of a `0x` id unless the caller confirms an unchecksummed one (`allowUnchecksummedRecipient`), refuses obvious burn ids, and keeps the token as is (red-team F2).
 - `INTENTS` recipient refused: 1Click has not confirmed the route stays, and a related NEAR Intents API already refuses it; an option that throws keeps the refusal explicit instead of silent.
 - Unknown submission outcomes: only the three 1Click messages that say the signature was not accepted count as a refusal. Everything else after the signature is reported as possibly executed, because a signed intent that reached 1Click can settle, and reporting it as failed could lead to a second spend.

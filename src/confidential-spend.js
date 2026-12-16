@@ -33,7 +33,7 @@ import {
   copyApiDetails
 } from './errors.js'
 import { verifyConfidentialIntent } from './confidential-intent.js'
-import { parseOwnerId, signPayload } from './confidential-signers.js'
+import { hasOwnerIdChecksum, isBurnOwnerId, parseOwnerId, signPayload } from './confidential-signers.js'
 import { dropIfDisposed } from './confidential-session.js'
 import { CONFIDENTIAL_INTENTS_TYPE } from './confidential-shield.js'
 import { isValidAddress, isValidAssetId, looksLikeAssetId } from './addresses.js'
@@ -73,6 +73,7 @@ import { errorMessage, findOptional, impliedSwapType } from './utils.js'
  * @property {boolean} [toConfidentialBalance] - True for a private swap or send into a balance, else a withdraw.
  * @property {string | number} [toChain] - The destination chain, required for a withdraw.
  * @property {string} [recipient] - The recipient: required for a withdraw; for a spend into a balance, an owner id if set.
+ * @property {boolean} [allowUnchecksummedRecipient] - True to allow a private send to a 0x owner id in one letter case, which carries no EIP-55 checksum.
  */
 
 /**
@@ -201,6 +202,37 @@ export function checkSpendOptions (options) {
   const recipient = options.recipient
   if (options.toConfidentialBalance === true && recipient !== undefined && recipient.trim() !== '' && parseOwnerId(recipient) === undefined) {
     throw new ValueError(`The recipient '${recipient}' is not a NEAR Confidential Balance owner id. Use the id the recipient's getConfidentialAccountId() returns: '0x' and 40 hex characters for an EVM or Tron owner, 64 lowercase hex characters for a Solana owner. A chain address such as a Tron 'T...' or a Solana base58 address is not an owner id.`)
+  }
+}
+
+/**
+ * Checks the recipient of a private send to another owner's NEAR Confidential Balance, once the
+ * owner is known and before any request. Funds sent to an owner id nobody can sign for are lost:
+ * the module refuses the ids that are obviously unspendable, and a 0x id without an EIP-55
+ * checksum (one letter case), in which a typo cannot be detected, unless the caller confirms it
+ * with 'allowUnchecksummedRecipient'. The module cannot tell whether anyone controls an owner
+ * id, or whether it is a contract. The owner's own id is not checked (a private swap).
+ *
+ * @internal
+ * @param {SpendOptionFields} options - The swidge options of the spend, checked by checkSpendOptions.
+ * @param {ConfidentialOwner} owner - The owner of the balance the spend comes from.
+ * @returns {void} Nothing; returns if the recipient may receive the private send.
+ * @throws {ValueError} If the recipient is an owner id nobody can sign for by an obvious pattern (see isBurnOwnerId).
+ * @throws {ValueError} If the recipient is another owner's 0x id in one letter case, and 'allowUnchecksummedRecipient' is not true.
+ */
+export function checkSendRecipient (options, owner) {
+  const recipient = options.recipient
+  if (options.toConfidentialBalance !== true || recipient === undefined || recipient.trim() === '') return
+
+  const accountId = /** @type {string} */ (parseOwnerId(recipient))
+  if (accountId === owner.accountId) return
+
+  if (isBurnOwnerId(accountId)) {
+    throw new ValueError(`The recipient '${recipient}' is an owner id nobody can sign for (the zero address or key, a burn address such as 0x...dEaD, a precompile, or one digit repeated): funds sent there are lost for good. Nothing was sent.`)
+  }
+
+  if (accountId.startsWith('0x') && !hasOwnerIdChecksum(recipient) && options.allowUnchecksummedRecipient !== true) {
+    throw new ValueError(`The recipient '${recipient}' is a 0x owner id in one letter case: it carries no EIP-55 checksum, so a typo in it cannot be detected, and funds sent to a wrong owner id are lost for good. Pass the id with its EIP-55 checksum (mixed case), or set 'allowUnchecksummedRecipient: true' once the recipient has confirmed the id. The module cannot tell whether anyone controls an owner id, or whether it is a contract. Nothing was sent.`)
   }
 }
 

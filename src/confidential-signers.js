@@ -181,6 +181,38 @@ export function parseOwnerId (value) {
 }
 
 /**
+ * Tells whether a 0x owner id given as a recipient carries an EIP-55 checksum: its letters are in
+ * mixed case (parseOwnerId has checked the checksum). An id in one letter case, or with no
+ * letters, carries none, so a typo in it cannot be detected.
+ *
+ * @internal
+ * @param {string} value - A recipient that parseOwnerId reads as a 0x owner id.
+ * @returns {boolean} True if the id is in mixed letter case.
+ */
+export function hasOwnerIdChecksum (value) {
+  const digits = value.slice(HEX_PREFIX.length)
+  return digits !== digits.toLowerCase() && digits !== digits.toUpperCase()
+}
+
+/**
+ * Tells whether an owner id is one nobody can sign for, by an obvious pattern: for a 0x id (EVM
+ * or Tron owner), an address below 0x10000 (the zero address, the precompiles and the burn
+ * address 0x...dEaD), '0xdead' followed by zeros, or one hex digit repeated; for a 64-character
+ * id (Solana owner), the all-zero key or one hex digit repeated. Other ids nobody controls
+ * (contracts, smart accounts, lost keys) cannot be told apart from an owner's id.
+ *
+ * @internal
+ * @param {string} accountId - An owner id in lowercase, as parseOwnerId returns it.
+ * @returns {boolean} True if the id matches a burn pattern.
+ */
+export function isBurnOwnerId (accountId) {
+  if (/^(.)\1*$/.test(accountId)) return true
+  if (!accountId.startsWith(HEX_PREFIX)) return false
+  const digits = accountId.slice(HEX_PREFIX.length)
+  return /^(.)\1*$/.test(digits) || /^0{36}/.test(digits) || /^dead0+$/.test(digits)
+}
+
+/**
  * Builds the error of a signature in an unexpected format.
  *
  * @param {string} problem - What is wrong with the signature.

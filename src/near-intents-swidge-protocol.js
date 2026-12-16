@@ -62,6 +62,7 @@ import {
   buildSpendRequest,
   checkPrivateBalance,
   checkQuotedInputCovered,
+  checkSendRecipient,
   checkSpendOptions,
   generateSpendIntent,
   refuseIntentsBalance,
@@ -319,6 +320,7 @@ import {
  * @property {boolean} [toConfidentialBalance] - True to deliver the output into a NEAR Confidential Balance instead of an address on 'toChain': a shield into the bound account's balance (the deposit is sent from the account's chain as usual; exact-in, 'recipient' unset or the owner id), or with 'fromConfidentialBalance' a private swap inside the balance ('recipient' unset or the owner id, another token) or a private send to the balance of the owner id in 'recipient' (the same token). Needs 'apiKey' or 'baseUrl' (default: false).
  * @property {boolean} [fromConfidentialBalance] - True to spend from the bound account's NEAR Confidential Balance instead of sending from its chain: the account signs a 1Click intent with `account.sign`, and no chain transaction is sent. 'fromToken' is the 1Click asset id the balance holds (as getConfidentialBalances returns it). Without 'toConfidentialBalance' it is a withdraw to 'recipient' on 'toChain' (both required). Exact-in, exact-out ('toTokenAmount') or, on swidge only, the whole balance of 'fromToken' ('useMaxAmount'); not FLEX_INPUT. Needs 'apiKey' or 'baseUrl'; 'fromChain' and 'refundAddress' do not apply (refunds go back into the balance) (default: false).
  * @property {boolean} [toIntentsBalance] - True to move the output into a public NEAR Intents balance (1Click recipient type INTENTS); not supported (default: false).
+ * @property {boolean} [allowUnchecksummedRecipient] - True to allow a private send to another owner's 0x id (EVM or Tron owner) in one letter case. Such an id carries no EIP-55 checksum, so a typo in it cannot be detected; funds sent to a wrong owner id are lost. Set it only once the recipient has confirmed the id (default: false, the id must be in its EIP-55 mixed-case form).
  */
 
 /**
@@ -1042,6 +1044,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'fromConfidentialBalance' is set and 'fromToken' is not a 1Click asset id.
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set without 'toChain', and 'toToken' is not a 1Click asset id.
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set with a 'recipient' that is not a NEAR Confidential Balance owner id ('0x' and 40 hex characters, with a valid EIP-55 checksum when in mixed case, or 64 lowercase hex characters).
+   * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set with another owner id as 'recipient' that nobody can sign for by an obvious pattern: the zero address or key, a burn address such as 0x...dEaD, a precompile, or one digit repeated.
+   * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set with another owner's 0x id as 'recipient' in one letter case (no EIP-55 checksum), and 'allowUnchecksummedRecipient' is not true.
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set, the recipient is the owner id (or unset), and 'fromToken' and 'toToken' are the same asset (a no-op).
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set, the recipient is another owner id, and 'toToken' is another asset than 'fromToken'.
    * @throws {OneClickRequestError} If 1Click rejects the request (unsupported pair, amount too low, invalid recipient).
@@ -1177,6 +1181,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'fromConfidentialBalance' is set and 'fromToken' is not a 1Click asset id.
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set without 'toChain', and 'toToken' is not a 1Click asset id.
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set with a 'recipient' that is not a NEAR Confidential Balance owner id ('0x' and 40 hex characters, with a valid EIP-55 checksum when in mixed case, or 64 lowercase hex characters).
+   * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set with another owner id as 'recipient' that nobody can sign for by an obvious pattern: the zero address or key, a burn address such as 0x...dEaD, a precompile, or one digit repeated.
+   * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set with another owner's 0x id as 'recipient' in one letter case (no EIP-55 checksum), and 'allowUnchecksummedRecipient' is not true.
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set, the recipient is the owner id (or unset), and 'fromToken' and 'toToken' are the same asset (a no-op).
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set, the recipient is another owner id, and 'toToken' is another asset than 'fromToken'.
    * @throws {ValueError} If the deposit needs a memo the account cannot attach.
@@ -1808,11 +1814,14 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ConfidentialSwapError} If neither 'apiKey' nor 'baseUrl' is configured (reason CONFIDENTIAL_AUTHENTICATION_REQUIRED).
    * @throws {ReadOnlyAccountRequiredError} If no account is bound.
    * @throws {ConfidentialSwapError} If the account cannot own a NEAR Confidential Balance (reason CONFIDENTIAL_OWNER_UNSUPPORTED).
+   * @throws {ValueError} If a private send goes to an owner id nobody can sign for, or to a 0x owner id without an EIP-55 checksum (see checkSendRecipient).
    */
   async _spendOwner (options, method) {
     checkSpendOptions(options)
     checkShieldSetup({ authenticated: this._authenticated, quoteProvider: this._config.quoteProvider }, method, 'spend from')
-    return getBalanceOwner(this._account, method, 'spend from')
+    const owner = await getBalanceOwner(this._account, method, 'spend from')
+    checkSendRecipient(options, owner)
+    return owner
   }
 
   /**

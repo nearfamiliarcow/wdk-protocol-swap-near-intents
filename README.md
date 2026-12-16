@@ -677,9 +677,12 @@ export async function swapPrivately (nearIntents, amount) {
 
 A private send moves a token from this account's NEAR Confidential Balance into another owner's: `swidge({ fromConfidentialBalance: true, toConfidentialBalance: true, fromToken, toToken: fromToken, recipient, fromTokenAmount })`. It works like a private swap: one live quote, one checked intent, one signature, no transaction.
 
-- `recipient` is the other owner's id, the value their own `getConfidentialAccountId()` returns: `0x` and 40 hex characters for an EVM or Tron owner (lower case, or mixed case with a valid EIP-55 checksum), 64 lowercase hex characters for a Solana owner. A Tron `T...` address, a Solana base58 address, a NEAR account name or a wrong checksum throws `ValueError` before any request.
+- A wrong owner id loses the funds. Nobody can undo a private send, and funds sent to an id nobody signs for stay there for good.
+- `recipient` is the other owner's id, the value their own `getConfidentialAccountId()` returns: `0x` and 40 hex characters for an EVM or Tron owner, 64 lowercase hex characters for a Solana owner. A Tron `T...` address, a Solana base58 address, a NEAR account name or a wrong checksum throws `ValueError` before any request.
+- A `0x` id must carry its EIP-55 checksum (mixed case, as EVM wallets show addresses). A `0x` id in lowercase or uppercase has no checksum, so a typo in it cannot be detected: it throws `ValueError` unless you set `allowUnchecksummedRecipient: true`, after the recipient has confirmed the id. `getConfidentialAccountId()` returns lowercase, so ask the recipient for the checksummed form, or confirm the id with them first. A Solana id has no checksum either: check it with the recipient.
+- The zero address or key, burn addresses such as `0x...dEaD`, precompiles and ids of one repeated digit throw `ValueError`, also with `allowUnchecksummedRecipient`.
+- The module cannot tell whether anyone controls an owner id, or whether it is a contract or a smart account. A smart account (for example an ERC-4337 or Safe address) can never sign for a NEAR Confidential Balance, and neither can a token contract. The recipient must already own that NEAR Confidential Balance id: it belongs to the wallet that signs for it.
 - The token stays the same: `toToken` must equal `fromToken`. Sending to your own id needs another token (a private swap); the same token into your own balance is refused as a no-op.
-- The recipient must already control that NEAR Confidential Balance id: it belongs to the wallet that signs for it. The module cannot check that anybody does, and funds sent to an id nobody controls cannot be spent.
 - What it reveals: the amounts and timing of every shield are public, so a private send hides only the move inside the balance. It is only as private as 1Click: 1Click sees the sender, the recipient, the token and the amount.
 
 <!-- example: examples/private-send.js -->
@@ -687,9 +690,9 @@ A private send moves a token from this account's NEAR Confidential Balance into 
 const BALANCE_USDT = 'nep141:usdt.tether-token.near' // USDT as getConfidentialBalances() reports it
 
 // Experimental. Sends USDT from this account's NEAR Confidential Balance into another owner's.
-// 'recipientId' is the id the recipient's own getConfidentialAccountId() returns, for example
-// '0x...' (EVM or Tron owner) or 64 hex characters (Solana owner): not a chain address. The
-// recipient must control that id. One signed intent, no transaction; the token stays the same.
+// 'recipientId' is the recipient's owner id: '0x...' with its EIP-55 checksum (EVM or Tron
+// owner) or 64 hex characters (Solana owner), not a chain address. A wrong id loses the funds:
+// confirm it with the recipient. One signed intent, no transaction; the token stays the same.
 export async function sendPrivately (nearIntents, recipientId, amount) {
   await nearIntents.authenticateConfidentialBalance() // the balance is read before the quote
 
