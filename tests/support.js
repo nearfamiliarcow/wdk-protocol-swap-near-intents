@@ -239,10 +239,8 @@ const NONCE_LENGTH = 32
 /** The first bytes of a versioned intents nonce: magic 5628f6c6, version 0, production salt e110f317. */
 const VERSIONED_NONCE_HEADER = Buffer.from('5628f6c600e110f317', 'hex')
 
-/**
- * The nonce of the generated intents: the versioned nonce header, then the dummy bytes 0, 1, 2
- * and so on. Before s5 it was the bytes 0 to 31, which the nonce check now refuses (red-team F8).
- */
+// Before s5 this was the bytes 0 to 31, which the nonce check now refuses (red-team F8).
+/** The nonce of the generated intents: the versioned nonce header, then the dummy bytes 0, 1, 2 and so on. */
 export const DUMMY_INTENT_NONCE = Buffer.concat([
   VERSIONED_NONCE_HEADER,
   Buffer.from(Array.from({ length: NONCE_LENGTH - VERSIONED_NONCE_HEADER.length }, (_, index) => index))
@@ -265,12 +263,13 @@ export function nextSpendDepositAddress () {
   return spendAddressCounter.toString(16).padStart(64, 'd')
 }
 
+// Before s5 the intent deadline was the quote deadline, which the 10-minute default of
+// 'confidentialBalance.maxIntentLifetimeMs' now refuses (red-team F4).
 /**
  * Builds the payload object 1Click generates for a spend, in the shape near.com checks before it
  * signs (shielding-research2.md 1.4): one transfer of the quoted input, as the treasury's imt token
  * of the origin asset, to the quote's deposit address. The intent deadline is DUMMY_INTENT_DEADLINE,
- * 5 minutes after NOW (before s5 it was the quote deadline, which the 10-minute default of
- * 'confidentialBalance.maxIntentLifetimeMs' now refuses; red-team F4).
+ * 5 minutes after NOW.
  *
  * @param {object} quote - The verified live quote response.
  * @param {string} signerId - The owner id.

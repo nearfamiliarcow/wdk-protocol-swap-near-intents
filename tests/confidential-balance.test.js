@@ -637,7 +637,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       ['an API key, where the sign-in had none', {}, { apiKey: 'dummy-api-key-0123456789' }],
       ['no API key, where the sign-in had one', { apiKey: 'dummy-api-key-0123456789' }, {}],
       ['another API key', { apiKey: 'dummy-api-key-0123456789' }, { apiKey: 'dummy-api-key-9876543210' }]
-    ])('should not give the session to a protocol of the same account with %s, with zero requests (red-team F3)', async (_, signInConfig, readConfig) => {
+    ])('should not give the session to a protocol of the same account with %s, with zero requests', async (_, signInConfig, readConfig) => {
       const account = evmAccount()
       await createProtocol(account, signInConfig).authenticateConfidentialBalance()
       fetchMock.mockClear()

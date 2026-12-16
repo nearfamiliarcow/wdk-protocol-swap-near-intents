@@ -335,7 +335,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       ['the default base url with an API key', { baseUrl: undefined, apiKey: DUMMY_API_KEY }, 'https://1click.chaindefuser.com', { apiKey: DUMMY_API_KEY }],
       ['the same base url with an API key', { apiKey: DUMMY_API_KEY }, DUMMY_PROXY_URL, { apiKey: DUMMY_API_KEY }],
       ['the same base url with another API key', { apiKey: `${DUMMY_API_KEY}-other` }, DUMMY_PROXY_URL, { apiKey: `${DUMMY_API_KEY}-other` }]
-    ])('should never send the session opened through the proxy to a protocol with %s (red-team F3)', async (_, config, baseUrl, headers) => {
+    ])('should never send the session opened through the proxy to a protocol with %s', async (_, config, baseUrl, headers) => {
       const account = evmOwner()
       await signIn(account)
       quoteTransferMock.mockResolvedValue({ fee: DUMMY_FEE })

@@ -289,7 +289,7 @@ function ownerAccount (family = EVM, Account = family.Account) {
 
 /**
  * Opens a session for the account through a protocol of its own, then forgets those calls. The
- * session is scoped to the base url and API key of `config` (red-team F3).
+ * session is scoped to the base url and API key of `config`.
  */
 async function signIn (account, config = {}) {
   await createProtocol(account, config).authenticateConfidentialBalance()
@@ -789,9 +789,10 @@ describe('NearIntentsSwidgeProtocol', () => {
     describe('the payload verifier', () => {
       const OTHER_ID = '0x1111111111111111111111111111111111111111'
 
+      // From the probes of the red-team review (shielding-redteam.md, F1 and F10).
       /**
-       * The hostile payload templates of the red-team review (shielding-redteam.md), by name. Each
-       * one but 'honest' and 'same-key-in-two-objects' reads with JSON.parse as the honest transfer.
+       * The hostile payload templates, by name. Each one but 'honest' and
+       * 'same-key-in-two-objects' reads with JSON.parse as the honest transfer.
        */
       const HOSTILE_PAYLOADS = loadFixture('confidential/hostile-payloads.json')
 
@@ -823,8 +824,8 @@ describe('NearIntentsSwidgeProtocol', () => {
         ['a deadline in the past', changed(payload => { payload.deadline = '2026-12-16T11:59:59.000Z' }), () => 'the deadline 2026-12-16T11:59:59.000Z has passed'],
         ['a deadline of now', changed(payload => { payload.deadline = '2026-12-16T12:00:00.000Z' }), () => 'the deadline 2026-12-16T12:00:00.000Z has passed'],
         ['a deadline after the quote deadline', changed(payload => { payload.deadline = '2026-12-16T13:00:00.001Z' }), () => 'the deadline 2026-12-16T13:00:00.001Z is after the quote deadline 2026-12-16T13:00:00.000Z'],
-        ['a deadline more than 10 minutes from now, before the quote deadline (red-team F4)', changed(payload => { payload.deadline = '2026-12-16T12:10:00.001Z' }), () => "the deadline 2026-12-16T12:10:00.001Z is more than 600000 ms from now (the 'confidentialBalance.maxIntentLifetimeMs' cap)"],
-        ['the quote deadline as the intent deadline (red-team F4)', changed(payload => { payload.deadline = DUMMY_QUOTE_DEADLINE }), () => `the deadline ${DUMMY_QUOTE_DEADLINE} is more than 600000 ms from now (the 'confidentialBalance.maxIntentLifetimeMs' cap)`],
+        ['a deadline more than 10 minutes from now, before the quote deadline', changed(payload => { payload.deadline = '2026-12-16T12:10:00.001Z' }), () => "the deadline 2026-12-16T12:10:00.001Z is more than 600000 ms from now (the 'confidentialBalance.maxIntentLifetimeMs' cap)"],
+        ['the quote deadline as the intent deadline', changed(payload => { payload.deadline = DUMMY_QUOTE_DEADLINE }), () => `the deadline ${DUMMY_QUOTE_DEADLINE} is more than 600000 ms from now (the 'confidentialBalance.maxIntentLifetimeMs' cap)`],
         ['a nonce of 31 bytes', changed(payload => { payload.nonce = Buffer.alloc(31, 1).toString('base64') }), () => 'the nonce is not 32 bytes as base64'],
         ['a nonce that is not base64', changed(payload => { payload.nonce = '!dummy-not-base64!' }), () => 'the nonce is not 32 bytes as base64'],
         ['a nonce that is not a string', changed(payload => { payload.nonce = 7 }), () => 'the nonce is not 32 bytes as base64'],
@@ -835,12 +836,12 @@ describe('NearIntentsSwidgeProtocol', () => {
         ['an intent other than a transfer', changed(payload => { payload.intents[0].intent = 'token_diff' }), () => "the intent is 'token_diff', not 'transfer'"],
         ['an unexpected transfer field', changed(payload => { payload.intents[0].msg = 'dummy-call' }), () => 'the transfer has unexpected fields (msg)'],
         ['a memo that is not a string', changed(payload => { payload.intents[0].memo = 7 }), () => 'the transfer memo is not a string'],
-        ['a free-text memo (red-team F9)', changed(payload => { payload.intents[0].memo = 'anything at all' }), () => "the transfer has the memo 'anything at all': a spend carries no memo"],
-        ['a memo of one space (red-team F9)', changed(payload => { payload.intents[0].memo = ' ' }), () => "the transfer has the memo ' ': a spend carries no memo"],
-        ['an all-zero nonce (red-team F8)', changed(payload => { payload.nonce = Buffer.alloc(32).toString('base64') }), () => 'the nonce is not a versioned intents nonce (magic 5628f6c6, version 0)'],
-        ['a nonce of the bytes 0 to 31 (red-team F8)', changed(payload => { payload.nonce = Buffer.from(Array.from({ length: 32 }, (_, index) => index)).toString('base64') }), () => 'the nonce is not a versioned intents nonce (magic 5628f6c6, version 0)'],
-        ['a nonce with the magic and version 1 (red-team F8)', changed(payload => { const bytes = Buffer.from(payload.nonce, 'base64'); bytes[4] = 1; payload.nonce = bytes.toString('base64') }), () => 'the nonce is not a versioned intents nonce (magic 5628f6c6, version 0)'],
-        ['a nonce with the last magic byte changed (red-team F8)', changed(payload => { const bytes = Buffer.from(payload.nonce, 'base64'); bytes[3] = 0xc7; payload.nonce = bytes.toString('base64') }), () => 'the nonce is not a versioned intents nonce (magic 5628f6c6, version 0)'],
+        ['a free-text memo', changed(payload => { payload.intents[0].memo = 'anything at all' }), () => "the transfer has the memo 'anything at all': a spend carries no memo"],
+        ['a memo of one space', changed(payload => { payload.intents[0].memo = ' ' }), () => "the transfer has the memo ' ': a spend carries no memo"],
+        ['an all-zero nonce', changed(payload => { payload.nonce = Buffer.alloc(32).toString('base64') }), () => 'the nonce is not a versioned intents nonce (magic 5628f6c6, version 0)'],
+        ['a nonce of the bytes 0 to 31', changed(payload => { payload.nonce = Buffer.from(Array.from({ length: 32 }, (_, index) => index)).toString('base64') }), () => 'the nonce is not a versioned intents nonce (magic 5628f6c6, version 0)'],
+        ['a nonce with the magic and version 1', changed(payload => { const bytes = Buffer.from(payload.nonce, 'base64'); bytes[4] = 1; payload.nonce = bytes.toString('base64') }), () => 'the nonce is not a versioned intents nonce (magic 5628f6c6, version 0)'],
+        ['a nonce with the last magic byte changed', changed(payload => { const bytes = Buffer.from(payload.nonce, 'base64'); bytes[3] = 0xc7; payload.nonce = bytes.toString('base64') }), () => 'the nonce is not a versioned intents nonce (magic 5628f6c6, version 0)'],
         ['another receiver', changed(payload => { payload.intents[0].receiver_id = 'dummy-other.near' }), (quote) => `the receiver 'dummy-other.near' is not the quote's deposit address '${quote.quote.depositAddress}'`],
         ['a second token', changed(payload => { payload.intents[0].tokens[`imt:${CONFIDENTIAL_TREASURY}:${NEAR_USDC_ASSET}`] = '1' }), () => `the transfer must move exactly one token, '${TOKEN}'`],
         ['no token', changed(payload => { payload.intents[0].tokens = {} }), () => `the transfer must move exactly one token, '${TOKEN}'`],
@@ -866,7 +867,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       test.each([
         ['intents.near', 'intents.far'],
         ['intents.far', 'intents.near']
-      ])("should refuse a payload for another contract once 'verifyingContracts' pins '%s' (red-team F5), and sign nothing", async (pinned, other) => {
+      ])("should refuse a payload for another contract once 'verifyingContracts' pins '%s', and sign nothing", async (pinned, other) => {
         routeSpend({ generateIntent: () => generateIntentResponse(spendPayload(liveQuote, EVM.accountId, { verifying_contract: other })) })
         const protocol = createProtocol(await signedInOwner(), { confidentialBalance: { verifyingContracts: [pinned] } })
 
@@ -886,9 +887,10 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         expect(signMock).toHaveBeenCalledTimes(1)
         expect(signMock).toHaveBeenCalledWith(JSON.stringify(spendPayload(liveQuote, EVM.accountId, { verifying_contract: pinned })))
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate, URL_OF.submit])
       })
 
-      test("should refuse a deadline beyond a configured 'maxIntentLifetimeMs' (red-team F4), and sign nothing", async () => {
+      test("should refuse a deadline beyond a configured 'maxIntentLifetimeMs', and sign nothing", async () => {
         routeSpend({ generateIntent: () => generateIntentResponse(spendPayload(liveQuote, EVM.accountId, { deadline: '2026-12-16T12:01:00.001Z' })) })
         const protocol = createProtocol(await signedInOwner(), { confidentialBalance: { maxIntentLifetimeMs: 60_000 } })
 
@@ -909,6 +911,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         await protocol.swidge(WITHDRAW)
 
         expect(signMock).toHaveBeenCalledWith(hostilePayload('honest', liveQuote))
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate, URL_OF.submit])
       })
 
       test.each([
@@ -938,7 +941,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         ['whitespace before the opening brace', 'leading-whitespace', 'the payload has bytes before its opening brace or after its closing brace'],
         ["a '\\u' escape in a value", 'unicode-escaped-value', "the payload writes a character as a '\\u' escape"],
         ["a '\\u' escape in a key", 'unicode-escaped-key', "the payload writes a character as a '\\u' escape"]
-      ])('should refuse a payload with %s, although JSON.parse reads the honest transfer, and sign nothing (red-team F10)', async (_, name, problem) => {
+      ])('should refuse a payload with %s, although JSON.parse reads the honest transfer, and sign nothing', async (_, name, problem) => {
         routeSpend({ generateIntent: () => generateIntentResponse(hostilePayload(name, liveQuote)) })
         const protocol = createProtocol(await signedInOwner())
 
@@ -964,7 +967,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         ['a fraction of 10 digits', '2026-12-16T12:05:00.0000000000Z'],
         ['an empty fraction', '2026-12-16T12:05:00.Z'],
         ['a date only', '2026-12-17']
-      ])('should refuse a deadline written as %s (red-team F7), and sign nothing', async (_, deadline) => {
+      ])('should refuse a deadline written as %s, and sign nothing', async (_, deadline) => {
         routeSpend({ generateIntent: () => generateIntentResponse(spendPayload(liveQuote, EVM.accountId, { deadline })) })
         const protocol = createProtocol(await signedInOwner())
 
@@ -988,6 +991,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         await protocol.swidge(WITHDRAW)
 
         expect(signMock).toHaveBeenCalledWith(JSON.stringify(spendPayload(liveQuote, EVM.accountId, { deadline })))
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate, URL_OF.submit])
       })
 
       test('should read a fraction finer than a millisecond as the next millisecond: 1 ns past the 10-minute cap is refused', async () => {
@@ -1387,7 +1391,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         ['a documented message with a trailing space', 'invalid nonce ', 400, OneClickRequestError, undefined, '1Click API rejected POST /v0/submit-intent (HTTP 400): invalid nonce '],
         ['a message that names the nonce', 'nonce already used', 400, OneClickRequestError, undefined, '1Click API rejected POST /v0/submit-intent (HTTP 400): nonce already used'],
         ['a message that names the timestamp', 'timestamp too old', 401, OneClickApiError, 'UNAUTHORIZED', '1Click API POST /v0/submit-intent failed with HTTP 401: timestamp too old. Check the API key.']
-      ])("should throw a ProviderError 'INTENT_OUTCOME_UNKNOWN' for %s (red-team F6)", async (_, apiMessage, status, CauseClass, causeReason, cause) => {
+      ])("should throw a ProviderError 'INTENT_OUTCOME_UNKNOWN' for %s", async (_, apiMessage, status, CauseClass, causeReason, cause) => {
         routeSpend({ submitIntent: () => jsonResponse({ message: apiMessage }, status) })
         const protocol = createProtocol(await signedInOwner())
 
@@ -1499,7 +1503,8 @@ describe('NearIntentsSwidgeProtocol', () => {
       })
     })
 
-    describe('concurrent spends (red-team F12)', () => {
+    // Red-team F12: one spend per owner at a time.
+    describe('concurrent spends', () => {
       /** The gate a held spend waits at, and that spend: both released after each test. */
       let openGate
       let heldSpend
@@ -1565,6 +1570,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(result).toEqual(spendResult(liveQuote))
         expect(signMock).toHaveBeenCalledTimes(1)
         expect(signMock).toHaveBeenCalledWith(generatedPayload())
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate, URL_OF.submit])
       })
 
       test('should release the lock after a spend that succeeded, so the next one runs', async () => {
@@ -1578,6 +1584,8 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(signMock).toHaveBeenCalledTimes(2)
         expect(signMock).toHaveBeenNthCalledWith(1, JSON.stringify(spendPayload(firstQuote, EVM.accountId)))
         expect(signMock).toHaveBeenNthCalledWith(2, generatedPayload())
+        const SPEND_URLS = [URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate, URL_OF.submit]
+        expect(fetchedUrls()).toEqual([...SPEND_URLS, ...SPEND_URLS])
       })
 
       test('should release the lock after a spend that failed, so the next one runs', async () => {
@@ -1591,6 +1599,10 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(result).toEqual(spendResult(liveQuote))
         expect(signMock).toHaveBeenCalledTimes(1)
         expect(signMock).toHaveBeenCalledWith(generatedPayload())
+        expect(fetchedUrls()).toEqual([
+          URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate,
+          URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate, URL_OF.submit
+        ])
       })
 
       test('should let a spend of another owner run while one is in progress', async () => {
@@ -1619,6 +1631,8 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(signMock).toHaveBeenCalledTimes(2)
         expect(signMock).toHaveBeenNthCalledWith(1, JSON.stringify(spendPayload(quoteOf[EVM.accountId], EVM.accountId)))
         expect(signMock).toHaveBeenNthCalledWith(2, JSON.stringify(spendPayload(quoteOf[SOLANA.accountId], SOLANA.accountId)))
+        // After the EVM sign-in: the whole EVM spend, then the Solana spend's submission.
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate, URL_OF.submit, URL_OF.submit])
       })
     })
 
