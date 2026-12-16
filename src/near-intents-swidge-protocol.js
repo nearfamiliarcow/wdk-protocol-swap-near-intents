@@ -27,7 +27,7 @@ import {
   WdkError
 } from '@tetherto/wdk-wallet/protocols'
 
-import { AssertionError, ProviderErrorReason, TimeoutError } from '@tetherto/wdk-wallet'
+import { AssertionError, DisposalError, ProviderErrorReason, TimeoutError } from '@tetherto/wdk-wallet'
 
 import OneClickClient from './one-click-client.js'
 import {
@@ -39,8 +39,10 @@ import {
   QuoteExpiredError,
   QuoteVerificationError,
   QuoteVerificationErrorReason,
+  balanceErrorReason,
   copyApiDetails,
-  isPassThroughError
+  isPassThroughError,
+  isWdkError
 } from './errors.js'
 import {
   KEYLESS_ONE_CLICK_FEE_BPS,
@@ -158,7 +160,22 @@ const BTC_ASSET_ID = 'nep141:btc.omft.near'
  * @property {'basic' | 'public'} confidentiality - The 1Click confidentiality mode of the quote.
  * @property {NetworkFeeMode} networkFeeMode - How the account pays the deposit's network fee.
  * @property {AppFee[]} appFeesEchoed - The app fees as 1Click echoed them in the quote (empty if none). Keyless, 1Click echoes half of each requested fee (e.g. 50 as 25); the output impact stays about the requested fee.
+ * @property {NetworkFeeEstimate} networkFeeEstimate - Whether 'fees' includes the network fee of the deposit. A quote never needs a balance: when the account cannot estimate the deposit (e.g. an unfunded wallet whose transfer simulation fails), the quote is still returned without the network fee.
  * @property {string} [correlationId] - The 1Click correlation id, for support requests.
+ */
+
+/**
+ * The outcome of the network fee estimate of a quote.
+ * - available true: 'fees' has a 'network' entry.
+ * - available false: no 'network' entry. 'reason' says why: 'INSUFFICIENT_BALANCE' (the wallet
+ *   could not simulate the deposit for lack of balance), 'ESTIMATE_FAILED' (any other estimate
+ *   error, e.g. a revert without data or an RPC failure; see 'cause'), 'UNSUPPORTED' (no account
+ *   is bound, or the account cannot quote transfers or returned no fee).
+ *
+ * @typedef {Object} NetworkFeeEstimate
+ * @property {boolean} available - True if the network fee was estimated.
+ * @property {'INSUFFICIENT_BALANCE' | 'ESTIMATE_FAILED' | 'UNSUPPORTED'} [reason] - Why no estimate is available.
+ * @property {Error} [cause] - The wallet error of a failed estimate.
  */
 
 /**
@@ -595,10 +612,14 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
   /**
    * Quotes the estimated costs and output of a swidge operation. Uses a dry 1Click quote: no
    * deposit address is created. The quote's signature and echoed request are verified (S1, S2).
-   * The network fee is estimated with the account (if it can).
+   * The network fee is estimated with the account (if it can). A quote does not need a balance:
+   * if the estimate fails (e.g. the wallet cannot simulate a transfer it cannot pay), the quote
+   * is returned without the network fee and 'networkFeeEstimate' says why.
    *
    * @param {NearIntentsSwidgeOptions} options - The swidge options.
    * @returns {Promise<NearIntentsSwidgeQuote>} The quoted swidge details.
+   * @throws {DisposalError} If the account has been disposed (passed through unchanged).
+   * @throws {PolicyViolationError} If a wallet policy denies the estimate (passed through unchanged).
    * @throws {AccountRequiredError} If 'useMaxAmount' is set and no account is bound.
    * @throws {ReadOnlyAccountRequiredError} If no account is bound and the 'refundAddress' option is missing.
    * @throws {ValueError} If the swidge options are not valid (including recipient and refund address formats), or 1Click rejects the request (unsupported pair, amount too low, invalid recipient).
@@ -615,9 +636,23 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     const amountIn = BigInt(response.quote.amountIn)
     this._checkMinAmountOut(resolved, response)
 
-    const networkFee = context.address === undefined
-      ? undefined
-      : await this._estimateNetworkFee(context, context.address, amountIn)
+    /** @type {bigint | undefined} */
+    let networkFee
+    /** @type {NetworkFeeEstimate} */
+    let networkFeeEstimate = { available: false, reason: 'UNSUPPORTED' }
+    if (context.address !== undefined) {
+      try {
+        networkFee = await this._estimateNetworkFee(context, context.address, amountIn)
+        if (networkFee !== undefined) networkFeeEstimate = { available: true }
+      } catch (error) {
+        if (isPassThroughError(error)) throw error
+        networkFeeEstimate = {
+          available: false,
+          reason: balanceErrorReason(error, isNativeToken(context.originToken)) ? 'INSUFFICIENT_BALANCE' : 'ESTIMATE_FAILED',
+          cause: /** @type {Error} */ (error)
+        }
+      }
+    }
 
     return {
       fromTokenAmount: amountIn,
@@ -632,6 +667,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       confidentiality: request.confidentiality,
       networkFeeMode: getAccountFeeProfile(this._account).feeMode,
       appFeesEchoed: this._echoedAppFees(response),
+      networkFeeEstimate,
       correlationId: response.correlationId
     }
   }
@@ -647,7 +683,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @param {SwidgeProtocolConfig} [config] - Optional fee caps for this call (maxNetworkFeeBps, maxProtocolFeeBps).
    * @returns {Promise<NearIntentsSwidgeResult>} The swidge execution result.
    * @throws {AccountRequiredError} If no account able to send transactions is bound.
-   * @throws {DisposalError} If the account has been disposed (passed through unchanged).
+   * @throws {DisposalError} If the account has been disposed: checked before any quote when the account exposes 'disposed', otherwise the wallet's error is passed through unchanged.
    * @throws {PolicyViolationError} If a wallet policy denies the deposit (passed through unchanged).
    * @throws {ValueError} If the swidge options are not valid, the deposit needs a memo the account cannot attach, or 1Click rejects the request.
    * @throws {InvalidTokenError} If the from or to token is not supported by 1Click on its chain.
@@ -655,12 +691,19 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {QuoteExpiredError} If the quote is past its deadline or older than 'maxQuoteAgeMs'; request a new quote.
    * @throws {QuoteAlreadyUsedError} If this instance already sent a deposit to the quote's deposit address.
    * @throws {ProviderError} If the 1Click API (or the quote provider) fails.
-   * @throws {SwidgeError} If the quoted minimum output is below 'minAmountOut' (COULD_NOT_MET_THRESHOLD), the token balance does not cover the input (INSUFFICIENT_TOKEN_BALANCE), or the native balance does not cover the input and gas (INSUFFICIENT_BALANCE).
+   * @throws {SwidgeError} If the quoted minimum output is below 'minAmountOut' (COULD_NOT_MET_THRESHOLD), the token balance does not cover the input (INSUFFICIENT_TOKEN_BALANCE), or the native balance does not cover the input and gas (INSUFFICIENT_BALANCE). The balance is checked before the live quote, so an account that cannot pay gets no deposit address; the check is skipped if the account cannot read balances.
+   * @throws {ProviderError} If the wallet fails to read a balance (reason BALANCE_READ_FAILED), to estimate the deposit's network fee (NETWORK_FEE_ESTIMATE_FAILED) or to send the deposit (DEPOSIT_SEND_FAILED) with an error that is not a WDK error; the original error is the 'cause'. WDK errors from the wallet pass through unchanged.
    * @throws {MaximumFeeExceededError} If the network or protocol fee exceeds the configured cap.
    */
   async swidge (options, config = {}) {
     if (!this._account || typeof this._account.sendTransaction !== 'function') {
       throw new AccountRequiredError('swidge() requires a wallet account that can send transactions (not read-only).')
+    }
+
+    // A disposed account can still read its address and balances, but cannot sign: refuse
+    // before a live quote creates a deposit address.
+    if (/** @type {any} */ (this._account).disposed === true) {
+      throw new DisposalError('The account has been disposed. Nothing was sent.')
     }
 
     const caps = {
@@ -699,7 +742,12 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     if (!markDepositUsed(depositId, Date.parse(quote.deadline))) throw this._alreadyUsedError(depositAddress, response)
 
     const profile = getAccountFeeProfile(this._account)
-    const deposit = await this._sendDeposit(context, response, depositAddress, depositMemo, amountIn)
+    let deposit
+    try {
+      deposit = await this._sendDeposit(context, response, depositAddress, depositMemo, amountIn)
+    } catch (error) {
+      throw this._wrapSendError(error, context, depositId, depositAddress)
+    }
     const hash = typeof deposit?.hash === 'string' && deposit.hash !== '' ? deposit.hash : undefined
     const chainHash = profile.hashType === 'transaction' ? hash : undefined
 
@@ -776,7 +824,10 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {AccountRequiredError} If no account is bound, or it cannot read balances or estimate fees.
    * @throws {ValueError} If the options are not valid or the source chain cannot be determined.
    * @throws {InvalidTokenError} If the token is not supported by 1Click on the source chain.
-   * @throws {ProviderError} If the 1Click token list cannot be fetched.
+   * @throws {ProviderError} If the 1Click token list cannot be fetched, or the wallet fails to read the balance (BALANCE_READ_FAILED) or to estimate the gas reserve (NETWORK_FEE_ESTIMATE_FAILED) with an error that is not a WDK error ('cause' holds it).
+   * @throws {SwidgeError} If the wallet cannot estimate the gas reserve because the balance does not cover the gas (INSUFFICIENT_BALANCE).
+   * @throws {DisposalError} If the account has been disposed (passed through unchanged).
+   * @throws {PolicyViolationError} If a wallet policy denies the estimate (passed through unchanged).
    */
   async getMaxSwidgeAmount (options) {
     if (options === null || typeof options !== 'object') {
@@ -1632,6 +1683,14 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    */
   async _prepareDeposit (options, caps) {
     const { request, context } = await this._buildQuoteRequest(options, false)
+
+    // A live quote creates a deposit address: stop first if the balance cannot cover the input
+    // (a max send then requotes with the fresh max, M4).
+    const precheck = await this._precheckBalance(context)
+    if (precheck !== undefined) {
+      return /** @type {any} */ ({ context, amountIn: context.amount, shortfall: precheck })
+    }
+
     const response = await this._requestQuote(request, context)
     const receivedAt = Date.now()
     const quote = response.quote
@@ -1664,7 +1723,17 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
 
     this._checkMinAmountOut(options, response)
 
-    const networkFee = await this._estimateNetworkFee(context, depositAddress, amountIn, depositMemo)
+    let networkFee
+    try {
+      networkFee = await this._estimateNetworkFee(context, depositAddress, amountIn, depositMemo)
+    } catch (error) {
+      if (isPassThroughError(error) || isWdkError(error)) throw error
+      const reason = balanceErrorReason(error, isNativeToken(context.originToken))
+      if (reason) {
+        throw new SwidgeError(`The wallet could not simulate the ${context.originToken.symbol} deposit for lack of balance (${/** @type {any} */ (error)?.message ?? error}). Nothing was sent.`, { reason, cause: error })
+      }
+      throw this._estimateFailedError(error, 'The deposit was not sent')
+    }
     const fees = this._buildFees(context, response, networkFee)
 
     this._checkFeeCaps(caps, fees, context, amountIn)
@@ -1822,10 +1891,80 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @returns {Promise<bigint | undefined>} The balance, or undefined if the account cannot read it.
    */
   async _readBalance (account, token) {
-    if (token === undefined) {
-      return typeof account.getBalance === 'function' ? BigInt(await account.getBalance()) : undefined
+    const method = token === undefined ? 'getBalance' : 'getTokenBalance'
+    if (typeof account?.[method] !== 'function') return undefined
+    try {
+      return BigInt(await (token === undefined ? account.getBalance() : account.getTokenBalance(token)))
+    } catch (error) {
+      if (isPassThroughError(error) || isWdkError(error)) throw error
+      throw new ProviderError(`The wallet failed to read the ${token === undefined ? 'native' : `'${token}'`} balance: ${error?.message ?? error}. Nothing was sent.`, {
+        reason: 'BALANCE_READ_FAILED',
+        cause: error
+      })
     }
-    return typeof account.getTokenBalance === 'function' ? BigInt(await account.getTokenBalance(token)) : undefined
+  }
+
+  /**
+   * Checks, before a live quote creates a deposit address, that the source balance can cover
+   * the input: balance >= amount for exact-in and flex-input swaps, balance > 0 for exact-out
+   * swaps (the input is known only from the quote). The gas is checked after the quote, with the
+   * fee estimate of the real deposit. Skipped if the account cannot read the balance.
+   *
+   * @private
+   * @param {QuoteContext} context - The quote context.
+   * @returns {Promise<SwidgeError | undefined>} The balance error (INSUFFICIENT_TOKEN_BALANCE, or INSUFFICIENT_BALANCE for native), if the balance cannot cover the input.
+   */
+  async _precheckBalance (context) {
+    const native = isNativeToken(context.originToken)
+    const balance = await this._readBalance(this._account, native ? undefined : context.originToken.contractAddress)
+    if (balance === undefined) return undefined
+
+    const exactOut = context.swapType === 'EXACT_OUTPUT'
+    if (exactOut ? balance > 0n : balance >= context.amount) return undefined
+
+    const symbol = context.originToken.symbol
+    const needed = exactOut ? `an exact-out swap needs a ${symbol} balance` : `${balance} < ${context.amount} (input)`
+    return new SwidgeError(`Insufficient ${symbol} balance: ${exactOut ? `${balance}; ${needed}` : needed}. Nothing was sent and no deposit address was requested.`, {
+      reason: native ? SwidgeErrorReason.INSUFFICIENT_BALANCE : SwidgeErrorReason.INSUFFICIENT_TOKEN_BALANCE
+    })
+  }
+
+  /**
+   * @private
+   * @param {unknown} error - A non-WDK error of a fee estimate.
+   * @param {string} what - What failed, for the message.
+   * @returns {ProviderError} The typed error, with the original as 'cause'.
+   */
+  _estimateFailedError (error, what) {
+    return new ProviderError(`${what}: the wallet failed to estimate the network fee (${/** @type {any} */ (error)?.message ?? error}). Nothing was sent.`, {
+      reason: 'NETWORK_FEE_ESTIMATE_FAILED',
+      cause: error
+    })
+  }
+
+  /**
+   * Types a failed deposit send. Policy, disposal and other WDK errors pass through unchanged;
+   * anything else is wrapped with the original as 'cause'. A send may have been broadcast before
+   * it failed (e.g. a timeout), so the message says to check the status before retrying; the
+   * deposit address stays marked used.
+   *
+   * @private
+   * @param {unknown} error - The error of the send.
+   * @param {QuoteContext} context - The quote context.
+   * @param {string} id - The swidge id.
+   * @param {string} depositAddress - The deposit address.
+   * @returns {unknown} The error to throw.
+   */
+  _wrapSendError (error, context, id, depositAddress) {
+    if (isPassThroughError(error) || isWdkError(error)) return error
+
+    const message = /** @type {any} */ (error)?.message ?? String(error)
+    const reason = balanceErrorReason(error, isNativeToken(context.originToken))
+    const wrapped = reason
+      ? new SwidgeError(`The wallet refused the deposit to '${depositAddress}' for lack of balance (${message}); it was most likely not broadcast. The quote is marked used: request a new quote.`, { reason, cause: error })
+      : new ProviderError(`The deposit to '${depositAddress}' failed (${message}). It may have been broadcast: check getSwidgeStatus('${id}') before retrying. The quote is marked used.`, { reason: 'DEPOSIT_SEND_FAILED', cause: error })
+
+    return Object.assign(wrapped, { id, depositAddress })
   }
 
   /**
@@ -1898,7 +2037,16 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       }
     }
 
-    if (estimate === undefined && lastError !== undefined) throw lastError
+    if (estimate === undefined && lastError !== undefined) {
+      if (isWdkError(lastError)) throw lastError
+      if (balanceErrorReason(lastError, native)) {
+        throw new SwidgeError(`The wallet could not estimate the gas of a ${context.originToken.symbol} send: the balance (${balance}) does not cover the network fee. Nothing was sent.`, {
+          reason: SwidgeErrorReason.INSUFFICIENT_BALANCE,
+          cause: lastError
+        })
+      }
+      throw this._estimateFailedError(lastError, 'The max. amount cannot be computed')
+    }
     if (estimate === undefined) {
       throw new AccountRequiredError('The account returned no fee estimate; the max. native amount cannot be computed.')
     }

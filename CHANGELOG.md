@@ -38,6 +38,13 @@ First release. Nothing has been published yet, so there is nothing to migrate fr
 - The npm package ships only `index.js`, `bare.js`, `src/`, `types/` and the license and changelog files (`files` in package.json).
 - Security policy: report vulnerabilities through the NEAR Intents bug bounty on HackenProof. Support via the NEAR Intents Telegram community and GitHub issues.
 - Copyright holder: Defuse Labs (license headers, NOTICE, `package.json` author).
+- Quotes before funding: `quoteSwidge` no longer fails when the wallet cannot estimate the deposit's network fee (an unfunded EVM token transfer reverts with "missing revert data"; Tron throws `TransferError` "Insufficient token balance"). The quote is returned without the `network` fee item, and `networkFeeEstimate` (`{ available, reason?, cause? }`, reasons `INSUFFICIENT_BALANCE`, `ESTIMATE_FAILED`, `UNSUPPORTED`) says whether the fee is included. `PolicyViolationError` and `DisposalError` still throw.
+- `swidge` checks the source balance before the live quote, so a wallet that cannot pay gets `SwidgeError` (`INSUFFICIENT_TOKEN_BALANCE` / `INSUFFICIENT_BALANCE`) and no deposit address is created. Skipped when the account cannot read balances. A max send whose balance dropped requotes once from that check.
+- `swidge` on an account whose `disposed` is true throws `DisposalError` before any request.
+- Typed wallet failures: non-WDK errors from balance reads, fee estimates (`swidge`, `getMaxSwidgeAmount`) and the deposit send are wrapped (`ProviderError` `BALANCE_READ_FAILED`, `NETWORK_FEE_ESTIMATE_FAILED`, `DEPOSIT_SEND_FAILED`, or `SwidgeError` with a balance reason when the wallet says the balance is short), with the original error as `cause`. WDK errors pass through unchanged.
+- `@tetherto/wdk-wallet` dependency range `^1.0.0-beta.28` (was pinned to `1.0.0-beta.28`).
+- Core-path test with the real `@tetherto/wdk` and `@tetherto/wdk-wallet-evm` (devDependencies) and an in-process EIP-1193 stub.
+- `.env.example` lists every variable the examples and the mainnet harness read.
 
 ### Known issues
 

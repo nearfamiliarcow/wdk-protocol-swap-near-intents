@@ -6,7 +6,8 @@ WDK swidge module for NEAR Intents (1Click API). Package `@defuse-protocol/wdk-p
 - JavaScript ESM (`"type": "module"`), explicit `.js` extensions in imports.
 - Lint: `standard` (`npm run lint`). Tests: jest with `experimental-vm-modules` (`npm test`).
 - Types: generated from JSDoc with `tsc` into `types/` (`npm run build:types`). Never edit `types/` by hand; commit it regenerated.
-- `@tetherto/wdk-wallet` is pinned exactly. Keep a single installed copy (`npm ls @tetherto/wdk-wallet`), or wdk core will not recognise the protocol.
+- `@tetherto/wdk-wallet` uses the caret range `^1.0.0-beta.28` (the `create-wdk-module` style). Keep a single installed copy (`npm ls @tetherto/wdk-wallet`), or wdk core will not recognise the protocol.
+- `@tetherto/wdk` and `@tetherto/wdk-wallet-evm` are exact devDependencies for `tests/core-evm.test.js` (real Core path, in-process EIP-1193 stub, no network). The README tests map `@tetherto/wdk-wallet-evm` to a stub, so that test imports the real package by path.
 
 ## Layout
 - `index.js` / `bare.js`: entry points (Node / Bare via `bare-wdk-runtime`).
@@ -27,7 +28,8 @@ WDK swidge module for NEAR Intents (1Click API). Package `@defuse-protocol/wdk-p
 
 ## Rules
 - Every source file starts with the Apache-2.0 header, `Copyright 2026 Defuse Labs`.
-- Use the typed errors from `@tetherto/wdk-wallet` and document each with `@throws`. Let `PolicyViolationError` and `DisposalError` pass through unchanged.
+- Use the typed errors from `@tetherto/wdk-wallet` and document each with `@throws`. Let `PolicyViolationError` and `DisposalError` pass through unchanged. Other WDK errors from the wallet pass through too; wrap any non-WDK wallet error in a typed error with the original as `cause` (never let a raw library error escape).
+- `quoteSwidge` is always dry and must not fail for lack of balance: a failed fee estimate gives `networkFeeEstimate.available: false`. `swidge` checks the balance before the live quote.
 - The API key lives only in `OneClickClient`'s private field. Never put it in `_config`, logs, errors or serialised output.
 - Unit tests never touch the network: inject `fetch` (see `tests/helpers.js`).
 - Never retry `POST /v0/quote`: each live quote creates a deposit address.

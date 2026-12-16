@@ -69,6 +69,21 @@ export async function firstSwap (nearIntents) {
 
 All amounts are bigints in base units. Get a token's decimals from `getSupportedTokens()`.
 
+A quote has `fromTokenAmount`, `toTokenAmount`, `toTokenAmountMin`, `fees`, `estimatedDuration`, `expiry`, and from this module `minAmountIn`, `swapType`, `confidential`, `confidentiality`, `networkFeeMode`, `appFeesEchoed`, `networkFeeEstimate` and `correlationId`.
+
+### Quotes before funding
+
+A quote never needs a balance, so you can show one before the wallet is funded. The wallet estimates the network fee by simulating the deposit, and some wallets cannot simulate a transfer they cannot pay (an EVM token transfer reverts, Tron reports an insufficient balance). Then the quote comes back without the `network` fee item and with `networkFeeEstimate`:
+
+| `networkFeeEstimate` | Meaning |
+|---|---|
+| `{ available: true }` | `fees` has the `network` item. |
+| `{ available: false, reason: 'INSUFFICIENT_BALANCE', cause }` | The wallet said the balance cannot pay the deposit. |
+| `{ available: false, reason: 'ESTIMATE_FAILED', cause }` | Any other estimate error, for example an EVM revert without data (what an unfunded ERC-20 transfer gives) or an RPC failure. `cause` is the wallet's error. |
+| `{ available: false, reason: 'UNSUPPORTED' }` | No account is bound, or it cannot quote transfers. |
+
+`PolicyViolationError` and `DisposalError` from the estimate still throw. `swidge` still needs the balance: it checks the balance before it asks for the live quote, so a wallet that cannot pay gets `SwidgeError` (`INSUFFICIENT_TOKEN_BALANCE`, or `INSUFFICIENT_BALANCE` for the native token) and no deposit address is created. An exact-out swap is checked for a non-zero balance first; the exact input and the gas are checked after the quote. If the account cannot read balances, the pre-check is skipped.
+
 ## Configuration
 
 Every option is optional.
@@ -425,7 +440,7 @@ Nothing is sent if a check fails.
 - Amounts: exact-in and FLEX_INPUT need `amountIn` equal to the requested amount. Exact-out needs `amountOut` at least the requested amount. `minAmountOut` must not exceed `amountOut`.
 - Addresses: recipient, refund address and deposit address must be valid on their chains. Raw asset ids must be well formed.
 - Amount sent: always the quote's `amountIn`, asserted just before signing.
-- Balance: the account must hold the amount plus the network fee.
+- Balance: checked twice. Before the live quote, the balance must cover the input (no deposit address is created otherwise). After it, the account must hold the amount plus the network fee.
 - Age: a quote past its deadline, or older than `maxQuoteAgeMs`, throws `QuoteExpiredError`.
 - One send per quote: a second deposit to the same deposit address in the same process throws `QuoteAlreadyUsedError`. The guard is per process and in memory: it does not survive a restart and is not shared between processes or devices. Topping up an `INCOMPLETE_DEPOSIT` is a send your app makes itself (see Status).
 - Memo: TON quotes come without a memo today. If a quote has one, a native TON send carries it as the text comment. Anywhere else the module throws `ValueError`.
@@ -461,7 +476,9 @@ There is no fee cap by default. `maxNetworkFeeBps` and `maxProtocolFeeBps` (conf
 | `InvalidTokenError` | Token not listed by 1Click on that chain | Use `getSupportedTokens()` |
 | `AccountRequiredError` | `swidge` without an account that can send | Use a full account |
 | `ReadOnlyAccountRequiredError` | Quote without account and without `refundAddress` | Pass `refundAddress` |
-| `SwidgeError` | `INSUFFICIENT_BALANCE`, `INSUFFICIENT_TOKEN_BALANCE`, `COULD_NOT_MET_THRESHOLD` | Lower the amount or `minAmountOut` |
+| `SwidgeError` | `INSUFFICIENT_BALANCE`, `INSUFFICIENT_TOKEN_BALANCE` (from the balance checks, or a wallet balance error during the fee estimate or the send, kept as `cause`), `COULD_NOT_MET_THRESHOLD` | Fund the wallet, or lower the amount or `minAmountOut` |
+| `ProviderError` `BALANCE_READ_FAILED`, `NETWORK_FEE_ESTIMATE_FAILED` | The wallet failed to read a balance or estimate the fee with an untyped error (`cause`). Nothing was sent. | Retry, or check the wallet's RPC |
+| `ProviderError` `DEPOSIT_SEND_FAILED` | The wallet's send failed with an untyped error (`cause`). It may have been broadcast. Has `id` and `depositAddress`. | Check `getSwidgeStatus(error.id)` before a new swap |
 | `MaximumFeeExceededError` | Fee above a cap | Retry later or raise the cap |
 | `QuoteVerificationError` | Bad signature (today: every quote with Bitcoin on either side, and `(DEPRECATED)` assets), mismatch, bad deposit address | Do not retry blindly. Report the `correlationId`. |
 | `QuoteExpiredError` | `QUOTE_EXPIRED` or `QUOTE_STALE` | Get a new quote |
@@ -471,7 +488,9 @@ There is no fee cap by default. `maxNetworkFeeBps` and `maxProtocolFeeBps` (conf
 | `ProviderError` `QUOTE_PROVIDER_ERROR` | Your `quoteProvider` threw | Check your backend |
 | `NoSuchElementError` | `getSwidgeStatus`: 1Click does not know the id | Wait, or use `waitForCompletion` |
 | `TimeoutError` | `waitForCompletion` timed out | Check the status later |
-| `PolicyViolationError`, `DisposalError` | From the wallet | Passed through unchanged |
+| `PolicyViolationError`, `DisposalError` | From the wallet. `swidge` on an account whose `disposed` is true throws `DisposalError` before any request. | Passed through unchanged |
+
+Wallet errors that are already WDK errors (for example `TransferError`) pass through unchanged. Any other error from the wallet is wrapped in a typed error with the original as `cause`; no raw library error escapes `quoteSwidge`, `swidge` or `getMaxSwidgeAmount`.
 
 Error `reason` values:
 
@@ -482,7 +501,7 @@ Error `reason` values:
 | `QuoteExpiredError` | `QUOTE_EXPIRED`, `QUOTE_STALE` |
 | `QuoteAlreadyUsedError` | `QUOTE_ALREADY_USED` |
 | `OneClickApiError` | `NETWORK_ERROR`, `REQUEST_TIMEOUT`, `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `RATE_LIMITED`, `INTERNAL_SERVER_ERROR`, `INVALID_RESPONSE` |
-| `ProviderError` | `QUOTE_PROVIDER_ERROR` (your `quoteProvider` threw) |
+| `ProviderError` | `QUOTE_PROVIDER_ERROR` (your `quoteProvider` threw), `BALANCE_READ_FAILED`, `NETWORK_FEE_ESTIMATE_FAILED`, `DEPOSIT_SEND_FAILED` |
 | `depositSubmitError` on a result | `MISSING_TX_HASH`, `NOT_A_CHAIN_TX_HASH`, or the `OneClickApiError` reason |
 | `SwidgeError` | `INSUFFICIENT_BALANCE`, `INSUFFICIENT_TOKEN_BALANCE`, `COULD_NOT_MET_THRESHOLD` (the base library's spelling) |
 
@@ -539,10 +558,19 @@ export function explain (error) {
 - Address checks: EVM addresses are not checked for the EIP-55 checksum. Bitcoin is mainnet only. Aptos needs the long form (`0x` and 64 hex characters). Other destination chains get a basic format check, and 1Click checks the rest.
 - Not supported: limit orders, reusable deposit addresses, Confidential Intents balances, `ANY_INPUT`, NEAR Intents accounts as recipient or refund address.
 
+## Disposal and state
+
+The module keeps no per-account secrets: no keys, seeds or signatures. The account and its signer stay in the wallet, and disposing them is the wallet's job (`wdk.dispose()` or the wallet manager). After that, `swidge` throws `DisposalError` before any request; `quoteSwidge` still works where the wallet can read its address, and stays dry.
+
+Two caches are process-wide and outlive an account on purpose:
+
+- The used-deposit-address registry (one send per quote). It must outlive the account and the protocol instance, or a quote could be sent twice from a new instance. It holds deposit addresses (with memo) and expiry times only. Entries are dropped one hour after the quote deadline, and at most 10,000 are kept.
+- The 1Click token list cache. It holds public data only.
+
 ## Supported WDK versions
 
-- `@tetherto/wdk-wallet` `1.0.0-beta.28`, pinned exactly. Keep one installed copy (`npm ls @tetherto/wdk-wallet`), or WDK will not recognise the protocol.
-- Tested with `@tetherto/wdk` `1.0.0-beta.24`, Node.js 22 and Bare 1.40.0.
+- `@tetherto/wdk-wallet` `^1.0.0-beta.28` (the range `create-wdk-module` uses). Keep one installed copy (`npm ls @tetherto/wdk-wallet`), or WDK will not recognise the protocol.
+- Tested with `@tetherto/wdk` `1.0.0-beta.24`, `@tetherto/wdk-wallet` `1.0.0-beta.28`, `@tetherto/wdk-wallet-evm` `1.0.0-beta.29`, Node.js 22 and Bare 1.40.0.
 - Gasless detection was written against `@tetherto/wdk-wallet-evm-erc-4337` `1.0.0-beta.28`, `@tetherto/wdk-wallet-solana-gasless` `1.0.0-beta.10`, `@tetherto/wdk-wallet-ton-gasless` `1.0.0-beta.19` and `@tetherto/wdk-wallet-tron-gasfree` `1.0.0-beta.16`. The TON memo comment was checked against `@tetherto/wdk-wallet-ton` `1.0.0-beta.21`.
 
 ## Support

@@ -274,3 +274,62 @@ export function isPassThroughError (error) {
   const name = /** @type {any} */ (error)?.name
   return name === 'PolicyViolationError' || name === 'DisposalError'
 }
+
+/**
+ * Tells whether an error is a WDK error (a sub-class of `WdkError`). Matched by the class
+ * name along the prototype chain, so that errors from a second copy of `@tetherto/wdk-wallet`
+ * (e.g. bundled by a wallet package) count too.
+ *
+ * @param {unknown} error - The error.
+ * @returns {boolean} True if the error is a WDK error.
+ */
+export function isWdkError (error) {
+  if (error === null || typeof error !== 'object') return false
+  for (let proto = Object.getPrototypeOf(error); proto !== null; proto = Object.getPrototypeOf(proto)) {
+    if (proto.constructor?.name === 'WdkError') return true
+  }
+  return false
+}
+
+/**
+ * Collects the messages of an error, its ethers-style details and its causes.
+ *
+ * @param {any} error - The error.
+ * @returns {string} The messages, joined.
+ */
+function errorText (error) {
+  const parts = []
+  for (let current = error, depth = 0; current && depth < 3; current = current.cause, depth++) {
+    for (const value of [current.message, current.shortMessage, current.info?.error?.message, current.error?.message]) {
+      if (typeof value === 'string') parts.push(value)
+    }
+  }
+  return parts.join(' | ')
+}
+
+/**
+ * Tells whether a wallet error says the account cannot pay, and which balance is short. Looks
+ * at WDK error reasons (`TransferError`, `TransactionError`), the ethers `INSUFFICIENT_FUNDS`
+ * code, and the usual node and wallet messages ("insufficient funds", "insufficient token
+ * balance", "transfer amount exceeds balance"). A bare revert without data ("missing revert
+ * data") is not counted: it does not say why the simulation failed.
+ *
+ * @param {unknown} error - The error.
+ * @param {boolean} native - True if the source token is the native token.
+ * @returns {'INSUFFICIENT_BALANCE' | 'INSUFFICIENT_TOKEN_BALANCE' | undefined} The swidge error reason, or undefined if the error is not clearly a balance error.
+ */
+export function balanceErrorReason (error, native) {
+  if (error === null || typeof error !== 'object') return undefined
+  const any = /** @type {any} */ (error)
+
+  for (let current = any, depth = 0; current && depth < 3; current = current.cause, depth++) {
+    if (current.reason === 'INSUFFICIENT_TOKEN_BALANCE') return 'INSUFFICIENT_TOKEN_BALANCE'
+    if (current.reason === 'INSUFFICIENT_BALANCE' || current.code === 'INSUFFICIENT_FUNDS') return 'INSUFFICIENT_BALANCE'
+  }
+
+  const text = errorText(any)
+  if (/insufficient token balance|transfer amount exceeds balance|exceeds token balance/i.test(text)) return 'INSUFFICIENT_TOKEN_BALANCE'
+  if (/insufficient funds|insufficient (native|gas|eth|trx|sol|ton) balance/i.test(text)) return 'INSUFFICIENT_BALANCE'
+  if (/insufficient balance|not enough (balance|funds)/i.test(text)) return native ? 'INSUFFICIENT_BALANCE' : 'INSUFFICIENT_TOKEN_BALANCE'
+  return undefined
+}

@@ -23,6 +23,27 @@ export function truncateBody(body: string): string;
  * @returns {boolean} True if the error must be rethrown as-is.
  */
 export function isPassThroughError(error: unknown): boolean;
+/**
+ * Tells whether an error is a WDK error (a sub-class of `WdkError`). Matched by the class
+ * name along the prototype chain, so that errors from a second copy of `@tetherto/wdk-wallet`
+ * (e.g. bundled by a wallet package) count too.
+ *
+ * @param {unknown} error - The error.
+ * @returns {boolean} True if the error is a WDK error.
+ */
+export function isWdkError(error: unknown): boolean;
+/**
+ * Tells whether a wallet error says the account cannot pay, and which balance is short. Looks
+ * at WDK error reasons (`TransferError`, `TransactionError`), the ethers `INSUFFICIENT_FUNDS`
+ * code, and the usual node and wallet messages ("insufficient funds", "insufficient token
+ * balance", "transfer amount exceeds balance"). A bare revert without data ("missing revert
+ * data") is not counted: it does not say why the simulation failed.
+ *
+ * @param {unknown} error - The error.
+ * @param {boolean} native - True if the source token is the native token.
+ * @returns {'INSUFFICIENT_BALANCE' | 'INSUFFICIENT_TOKEN_BALANCE' | undefined} The swidge error reason, or undefined if the error is not clearly a balance error.
+ */
+export function balanceErrorReason(error: unknown, native: boolean): "INSUFFICIENT_BALANCE" | "INSUFFICIENT_TOKEN_BALANCE" | undefined;
 /** Maximum number of characters of a response body kept on an error. */
 export const MAX_ERROR_BODY_LENGTH: 500;
 /**
