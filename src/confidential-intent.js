@@ -81,12 +81,55 @@ function rejected (problem, correlationId) {
 }
 
 /**
- * Parses the payload string of a generated intent.
+ * Finds the first key that appears twice in one object of a JSON text, at any depth. The scan
+ * reads the raw text, so the result does not depend on which copy of a key a parser keeps
+ * (JSON.parse keeps the last one; other parsers keep the first one or refuse). The text must be
+ * valid JSON, checked before with JSON.parse.
+ *
+ * @param {string} text - A valid JSON text.
+ * @returns {string | undefined} The first repeated key, or undefined if no object repeats a key.
+ */
+function findDuplicateKey (text) {
+  /** @type {Array<Set<string> | null>} The open objects (their keys so far) and arrays (null), innermost last. */
+  const open = []
+  let keyNext = false
+
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index]
+    if (char === '"') {
+      let end = index + 1
+      while (text[end] !== '"') end += text[end] === '\\' ? 2 : 1
+      if (keyNext) {
+        const keys = /** @type {Set<string>} */ (open[open.length - 1])
+        const key = JSON.parse(text.slice(index, end + 1))
+        if (keys.has(key)) return key
+        keys.add(key)
+        keyNext = false
+      }
+      index = end
+    } else if (char === '{') {
+      open.push(new Set())
+      keyNext = true
+    } else if (char === '[') {
+      open.push(null)
+    } else if (char === '}' || char === ']') {
+      open.pop()
+    } else if (char === ',') {
+      keyNext = open[open.length - 1] instanceof Set
+    }
+  }
+
+  return undefined
+}
+
+/**
+ * Parses the payload string of a generated intent. A key repeated in any object is refused: the
+ * account signs the whole string, so every copy of every field must be one the check has seen.
  *
  * @param {string} payload - The payload string.
  * @param {string} [correlationId] - The correlation id of the generation, if known.
  * @returns {Record<string, unknown>} The decoded payload object.
- * @throws {ConfidentialSwapError} If the payload is not a JSON object (reason CONFIDENTIAL_INTENT_REJECTED).
+ * @throws {ConfidentialSwapError} If the payload is not a JSON object, or repeats a key in one object (reason CONFIDENTIAL_INTENT_REJECTED).
  */
 function decodePayload (payload, correlationId) {
   let decoded
@@ -96,6 +139,10 @@ function decodePayload (payload, correlationId) {
     throw rejected('the payload is not valid JSON', correlationId)
   }
   if (!isRecord(decoded) || Array.isArray(decoded)) throw rejected('the payload is not a JSON object', correlationId)
+
+  const duplicate = findDuplicateKey(payload)
+  if (duplicate !== undefined) throw rejected(`the payload repeats the key '${duplicate}' in one object`, correlationId)
+
   return /** @type {Record<string, unknown>} */ (decoded)
 }
 
@@ -156,6 +203,7 @@ function checkTransfer (transfer, expected, correlationId) {
  * Verifies the intent 1Click generated for a spend from a NEAR Confidential Balance, before the
  * account signs it. The payload must decode to a JSON object with exactly the fields
  * 'deadline', 'intents', 'nonce', 'signer_id' and 'verifying_contract', and:
+ * - no object of the payload repeats a key, at any depth (checked on the raw string);
  * - the standard is the owner's, and 'signer_id' is the owner id;
  * - 'verifying_contract' is 'intents.near' or 'intents.far';
  * - 'deadline' is a date after now and not after the quote deadline;

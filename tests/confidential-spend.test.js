@@ -300,6 +300,17 @@ async function signedInOwner (family = EVM) {
   return account
 }
 
+/** The hostile payload templates of the red-team review (shielding-redteam.md), by name. */
+const HOSTILE_PAYLOADS = loadFixture('confidential/hostile-payloads.json')
+
+/** Fills a template of hostile-payloads.json with the honest values of a live quote for the EVM owner. */
+function hostilePayload (name, quote) {
+  const honest = spendPayload(quote, EVM.accountId)
+  const [[token, amount]] = Object.entries(honest.intents[0].tokens)
+  const values = { deadline: honest.deadline, nonce: honest.nonce, signer: honest.signer_id, deposit: quote.quote.depositAddress, token, amount }
+  return HOSTILE_PAYLOADS[name].replace(/<(\w+)>/g, (_, field) => values[field])
+}
+
 function expectFetchCalls (...calls) {
   expect(fetchMock).toHaveBeenCalledTimes(calls.length)
   calls.forEach((call, index) => expect(fetchMock).toHaveBeenNthCalledWith(index + 1, ...call))
@@ -829,6 +840,49 @@ describe('NearIntentsSwidgeProtocol', () => {
         }))
         expect(signMock).not.toHaveBeenCalled()
         expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate])
+      })
+
+      // Red-team F1: the payloads of hostile-payloads.json repeat a key; the last copy of each is
+      // honest, so JSON.parse alone reads the expected transfer.
+      test('should sign the honest payload of the hostile payload fixtures', async () => {
+        routeSpend({ generateIntent: () => generateIntentResponse(hostilePayload('honest', liveQuote)) })
+        const protocol = createProtocol(await signedInOwner())
+
+        await protocol.swidge(WITHDRAW)
+
+        expect(signMock).toHaveBeenCalledWith(hostilePayload('honest', liveQuote))
+      })
+
+      test.each([
+        ['intents', 'duplicate-intents', () => 'intents'],
+        ['intent', 'duplicate-intent', () => 'intent'],
+        ['receiver_id', 'duplicate-receiver_id', () => 'receiver_id'],
+        ['receiver_id (with an escaped quote in the first copy)', 'duplicate-nested-escaped', () => 'receiver_id'],
+        ['signer_id', 'duplicate-signer_id', () => 'signer_id'],
+        ['tokens', 'duplicate-tokens', () => 'tokens'],
+        ['the token key of the amount', 'duplicate-amount', () => TOKEN]
+      ])('should refuse a payload that repeats %s, although JSON.parse reads the honest transfer, and sign nothing', async (_, name, key) => {
+        routeSpend({ generateIntent: () => generateIntentResponse(hostilePayload(name, liveQuote)) })
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectSettledRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, () => ({
+          reason: 'CONFIDENTIAL_INTENT_REJECTED',
+          message: `The intent 1Click generated for this spend is not the expected transfer: the payload repeats the key '${key()}' in one object (correlationId: ${DUMMY_GENERATE_CORRELATION_ID}). Nothing was signed. The quote is marked used: request a new quote.`
+        }))
+        expect(JSON.parse(hostilePayload(name, liveQuote))).toEqual(JSON.parse(hostilePayload('honest', liveQuote)))
+        expect(signMock).not.toHaveBeenCalled()
+        expect(postedBodies(fetchMock, '/v0/submit-intent')).toEqual([])
+      })
+
+      test('should not count one key in two different objects as repeated', async () => {
+        routeSpend({ generateIntent: () => generateIntentResponse(hostilePayload('same-key-in-two-objects', liveQuote)) })
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectSettledRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, () => ({
+          reason: 'CONFIDENTIAL_INTENT_REJECTED',
+          message: `The intent 1Click generated for this spend is not the expected transfer: the payload fields are (deadline, extra, intents, nonce, signer_id, verifying_contract), not (deadline, intents, nonce, signer_id, verifying_contract) (correlationId: ${DUMMY_GENERATE_CORRELATION_ID}). Nothing was signed. The quote is marked used: request a new quote.`
+        }))
+        expect(signMock).not.toHaveBeenCalled()
       })
 
       test('should refuse an intent for another signing standard, and sign nothing', async () => {
