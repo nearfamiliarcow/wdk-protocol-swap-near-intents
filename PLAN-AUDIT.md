@@ -327,6 +327,62 @@ Open after slice 2:
 - Q3 (BTC shield asset) is untouched: Bitcoin is refused at the signature check, as for every Bitcoin quote.
 - Shield into another owner's balance: not supported until S5.
 
+## NEAR Confidential Balance slice 3: spend (branch shield/s3, 2026-12-16)
+
+Brief: Tyler's slice 3 brief, with `../shielding-build-plan.md` sections 1, 2 (2.4 hard safety rules), 3 (S3), 4 and 6, `../shielding-decisions.md`, `../shielding-research2.md` (sections 1.4, F3, F4). Branch from shield/s2; main untouched. Skill results: `REVIEW-WDK.md`, "NEAR Confidential Balance slice 3".
+
+| Requirement | Status | Where | Tests (`confidential-spend.test.js` unless named) |
+|---|---|---|---|
+| `fromConfidentialBalance` on `quoteSwidge` and `swidge`; CONFIDENTIAL_INTENTS deposit and refund, owner id as `refundTo` | done | `P:quoteSwidge`, `P:swidge` (branch first), `P:_spendOwner`, `src/confidential-spend.js:buildSpendRequest` | request bodies asserted exactly for EVM, Solana and Tron owners |
+| Targets DESTINATION_CHAIN (withdraw: `toChain`, `toToken`, `recipient`) and CONFIDENTIAL_INTENTS (private swap) | done | `buildSpendRequest` | withdraw and private swap, dry and live; `toToken` by asset id or on `toChain` |
+| Private send to another owner (S5: docs and owner id validation on top) | refused for now | `buildSpendRequest` (`ValueError`) | "a private swap to another owner" |
+| INTENTS target (S4) | not built | | |
+| Session token as Bearer; dry quote always allowed for the preview | done | `P:_requestQuote` (session path also for `depositType` CONFIDENTIAL_INTENTS), `P:_quoteSpend` | Bearer with a session, none without; read-only owner quotes |
+| Echo checks as for other quotes | done | unchanged `verifyQuoteResponse` (`depositType`, `refundType`, `refundTo`, `recipientType` were already echoed fields) | QUOTE_MISMATCH for each of the four |
+| `swidge`: fresh balance read first, short balance a typed error before the live quote | done | `readBalancesWithSession`, `checkPrivateBalance` | INSUFFICIENT_TOKEN_BALANCE (short, and token not held) with only tokens and balances requested |
+| One live quote, deposit address marked used, then generate-intent with the deposit address and partner key | done | `P:_spend`, `generateSpendIntent`, `OneClickClient.generateIntent` | exact request bodies and headers (`X-API-Key`, no Bearer); one call on HTTP 500 |
+| Payload verifier, every rule of plan 2.4 rule 2 | done | `src/confidential-intent.js:verifyConfidentialIntent` | 5 passing variants, 30 failing fixtures plus standard and no-correlation cases; `sign` never called |
+| Sign the exact string with `account.sign`, submit-intent once | done | `submitSpendIntent`, `OneClickClient.submitIntent` | signature recovered or verified per owner over the exact string; spacing and key order kept |
+| Result: id = deposit address, no hash, `transactions: []`, `intentHash`, `correlationId`; status works as today | done | `P:_spend` (`hashType: 'intent'`, `depositSubmitted: true`) | full result asserted; status by a NEAR deposit address |
+| Errors: no new class; new reasons; submit timeout gives INTENT_OUTCOME_UNKNOWN with id and cause; never retried | done | `src/errors.js`, `mapSubmitError` | timeout, 500, 503, 400, malformed, network error; one submit call each |
+| 1Click "signature verification failed", "invalid nonce", "timestamp validation failed" | done | `mapSubmitError` (4xx with those messages) | 401, 400, 400, 422 |
+| Token and signature never in errors, results, `JSON.stringify(protocol)` or logs | done | client `secrets` on submit-intent; no token or signature on any result | exact serialisation; echoed signature `[redacted]`; scrubbed transport cause |
+| Types, exports, API-SPEC (spend, verifier, why only decoded payloads, M8), README with withdraw and private swap examples, CHANGELOG, AGENTS | done | `types/`, `index.js`, API-SPEC 11.1, 11.10, 11.11, 7.14, README "Spend", `examples/withdraw.js`, `examples/private-swap.js` | check:types; readme-examples > spend |
+| Packed Bare flow with a spend on fake API calls | done | `tests/bare/packed-flow.js` | `npm run test:bare-packed` |
+
+Plan points that were unclear or in conflict, and the safer reading taken:
+
+- Balance shortfall: the brief lists `CONFIDENTIAL_BALANCE_INSUFFICIENT` as an example reason, while plan 2.2 and `CLAUDE.md` (balance safety) say `SwidgeError` `INSUFFICIENT_TOKEN_BALANCE`. Taken: the plan's base reason. `swidge`'s base contract declares it, so a caller written against `SwidgeProtocol` handles it; a new `ConfidentialSwapError` reason would hide a balance error behind a provider error. Rationale in API-SPEC 12.
+- `INTENT_OUTCOME_UNKNOWN`: the brief lists it with the `ConfidentialSwapErrorReason` examples; plan 2.2 puts it on `NearIntentsErrorReason` as a `ProviderError` with `id`, `depositAddress`, `correlationId`. Taken: the plan (the twin of `DEPOSIT_OUTCOME_UNKNOWN`). The reason string is the same either way.
+- Verifier refusal: plan 2.2 says `QuoteVerificationError` `INTENT_MISMATCH`; the brief says typed `ConfidentialSwapError` reasons. Taken: the brief, as one reason `CONFIDENTIAL_INTENT_REJECTED` with the failed rule in the message and the generation's `correlationId`. One reason per rule was not added: a caller cannot act differently per rule (each means "do not sign, report it").
+- After the signature, only a 4xx with one of the three 1Click messages counts as "not executed" (`CONFIDENTIAL_SIGNATURE_REJECTED`). Every other failure, other 4xx included, is `INTENT_OUTCOME_UNKNOWN`: whether 1Click can execute an intent it answered with another 4xx is not documented, and calling it failed could lead to a second spend.
+- A thrown value that is not a 1Click client error is re-thrown unchanged (E2/E3): the client wraps every transport failure, so anything else is a bug.
+- Private send to another owner id (brief: S5 adds only docs and owner id validation): without that validation a typo sends funds to the wrong owner, so a private swap's `recipient` must be unset or the owner id in S3 (`ValueError` otherwise). The code path is the same; S5 lifts the refusal after the validation.
+- Withdraw target: `toChain` and `recipient` are required (no default to the account's own address): moving funds out of the private balance to a public address should be explicit.
+- `fromToken` must be a 1Click asset id as the balance reports it (plan 1.2). `fromChain`, `refundAddress`, `toTokenAmount` and `useMaxAmount` are refused (`ValueError`): the source and refunds are the balance, exact-out is S4, and a max. spend is not in the plan.
+- Treasury: plan 2.4 names the exact treasury; near.com accepts any 64-hex treasury. Taken: the exact treasury (stricter).
+- Top-level payload fields: the plan lists the allowed fields of the transfer only. Taken: the payload must have exactly `deadline`, `intents`, `nonce`, `signer_id`, `verifying_contract` (stricter), and the intent's `standard` must be the owner's.
+- Deadline: checked twice, by the verifier (after now, not after the quote deadline) and by a second quote freshness check (deadline and `maxQuoteAgeMs`) right before the signature, since generate-intent takes time.
+- Deposit address of a spend quote: validated as a NEAR account id (it is the `receiver_id` of an intents transfer). A spend quote with a deposit memo is refused (`QuoteVerificationError` `INVALID_RESPONSE`): the meaning of a memo for a signed transfer is not documented.
+- Network fee: a spend has none for the account. `networkFeeMode` is `'sponsored'` and the quote's `networkFeeEstimate` is `UNSUPPORTED`; a `maxNetworkFeeBps` cap passes (no fee), `maxProtocolFeeBps` applies.
+- Bearer on the live spend quote: the token of the fresh balance read, so with `cacheSession: false` the quote still carries the new token (never stored). generate-intent and submit-intent get `X-API-Key` only (research2 1.4).
+- `correlationId` on the result: the submission's, else the generation's, else the quote's (the one support needs for an executed intent).
+- Duplicate JSON keys in the payload: `JSON.parse` keeps the last, like serde for maps; duplicated struct fields make the intents contract reject the intent. No extra parser was added.
+- The nonce's inner layout is not checked, only its 32 bytes (plan rule 2).
+- File names: plan 2.1 names `intent-verification.js` and `intent-flow.js`; the brief names `src/confidential-intent.js` for the verifier. Taken: `src/confidential-intent.js` and `src/confidential-spend.js` (flow, checks, request builder).
+
+Unverified until a live test (L3 private swap, L4 withdraw):
+
+- Q1: the `verifying_contract` of a generated confidential intent; both `intents.near` and `intents.far` are accepted until L3 logs it.
+- The exact generate-intent payload for a CONFIDENTIAL_INTENTS source: the shape comes from the near.com bundle only (research2 1.4), including field order, the `memo` field and the treasury token id. L3 records the first payload into `tests/fixtures/confidential/`.
+- The format of a spend quote's deposit address (assumed a NEAR account id) and whether a spend quote ever has a deposit memo.
+- Q2: whether a spend quote needs the Bearer (sent whenever a session exists).
+- 1Click's submit-intent errors: status codes and wording for a refused signature, nonce or timestamp, and for any other refusal.
+- That `GET /v0/status?depositAddress=` tracks a spend to completion, and what `swapDetails` show for it.
+- tip191 and raw_ed25519 intents end to end (L6, L7); only erc191 is in the first live run.
+- App fees on spend quotes: still sent and echo-checked; if 1Click drops them for confidential swaps the quote fails closed with `QUOTE_MISMATCH` (as for shields).
+- The confidential fee: read from the quote (`withdrawFee` and the amounts); its schedule (Q4) is not published.
+
 ## Out of scope for code
 
 | Item | Reason |
