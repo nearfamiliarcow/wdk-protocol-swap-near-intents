@@ -44,6 +44,8 @@ import {
   BASE_USDC_ASSET,
   BTC_ADDRESS,
   DUMMY_API_KEY,
+  DUMMY_OTHER_API_KEY,
+  DUMMY_OTHER_PROXY_URL,
   DUMMY_PROXY_URL,
   EVM_ADDRESS,
   NOW,
@@ -331,10 +333,10 @@ describe('NearIntentsSwidgeProtocol', () => {
     })
 
     test.each([
-      ['another base url', { baseUrl: 'https://dummy-other-proxy.example.com' }, 'https://dummy-other-proxy.example.com', {}],
+      ['another base url', { baseUrl: DUMMY_OTHER_PROXY_URL }, DUMMY_OTHER_PROXY_URL, {}],
       ['the default base url with an API key', { baseUrl: undefined, apiKey: DUMMY_API_KEY }, 'https://1click.chaindefuser.com', { apiKey: DUMMY_API_KEY }],
       ['the same base url with an API key', { apiKey: DUMMY_API_KEY }, DUMMY_PROXY_URL, { apiKey: DUMMY_API_KEY }],
-      ['the same base url with another API key', { apiKey: `${DUMMY_API_KEY}-other` }, DUMMY_PROXY_URL, { apiKey: `${DUMMY_API_KEY}-other` }]
+      ['the same base url with another API key', { apiKey: DUMMY_OTHER_API_KEY }, DUMMY_PROXY_URL, { apiKey: DUMMY_OTHER_API_KEY }]
     ])('should never send the session opened through the proxy to a protocol with %s', async (_, config, baseUrl, headers) => {
       const account = evmOwner()
       await signIn(account)
@@ -353,7 +355,7 @@ describe('NearIntentsSwidgeProtocol', () => {
     })
 
     test('should keep the session of each base url apart, and use each with its own instances', async () => {
-      const OTHER = { baseUrl: 'https://dummy-other-proxy.example.com' }
+      const OTHER = { baseUrl: DUMMY_OTHER_PROXY_URL }
       const account = evmOwner()
       await signIn(account)
       routeFetch(fetchMock, { auth: () => ({ ...loadFixture('confidential/auth-response.json'), accessToken: 'dummy-other-access-token' }) })

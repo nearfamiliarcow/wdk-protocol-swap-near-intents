@@ -228,6 +228,14 @@ export function quoteRequestBody (overrides = {}) {
   }
 }
 
+// --- NEAR Confidential Balance sessions ---------------------------------------------------
+
+/** A second proxy base url, for the session scope tests. */
+export const DUMMY_OTHER_PROXY_URL = 'https://dummy-other-proxy.example.com'
+
+/** A second partner key, for the session scope tests. */
+export const DUMMY_OTHER_API_KEY = 'dummy-api-key-9876543210'
+
 // --- NEAR Confidential Balance spends ----------------------------------------------------
 
 /** The NEAR Confidential Balance treasury on intents.near (docs.near-intents.org, confidential intents). */

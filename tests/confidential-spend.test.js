@@ -883,8 +883,9 @@ describe('NearIntentsSwidgeProtocol', () => {
         routeSpend({ generateIntent: () => generateIntentResponse(spendPayload(liveQuote, EVM.accountId, { verifying_contract: pinned })) })
         const protocol = createProtocol(await signedInOwner(), { confidentialBalance: { verifyingContracts: [pinned] } })
 
-        await protocol.swidge(WITHDRAW)
+        const result = await protocol.swidge(WITHDRAW)
 
+        expect(result).toEqual(spendResult(liveQuote))
         expect(signMock).toHaveBeenCalledTimes(1)
         expect(signMock).toHaveBeenCalledWith(JSON.stringify(spendPayload(liveQuote, EVM.accountId, { verifying_contract: pinned })))
         expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate, URL_OF.submit])
@@ -908,8 +909,9 @@ describe('NearIntentsSwidgeProtocol', () => {
         routeSpend({ generateIntent: () => generateIntentResponse(hostilePayload('honest', liveQuote)) })
         const protocol = createProtocol(await signedInOwner())
 
-        await protocol.swidge(WITHDRAW)
+        const result = await protocol.swidge(WITHDRAW)
 
+        expect(result).toEqual(spendResult(liveQuote))
         expect(signMock).toHaveBeenCalledWith(hostilePayload('honest', liveQuote))
         expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate, URL_OF.submit])
       })
@@ -988,8 +990,9 @@ describe('NearIntentsSwidgeProtocol', () => {
         routeSpend({ generateIntent: () => generateIntentResponse(spendPayload(liveQuote, EVM.accountId, { deadline })) })
         const protocol = createProtocol(await signedInOwner())
 
-        await protocol.swidge(WITHDRAW)
+        const result = await protocol.swidge(WITHDRAW)
 
+        expect(result).toEqual(spendResult(liveQuote))
         expect(signMock).toHaveBeenCalledWith(JSON.stringify(spendPayload(liveQuote, EVM.accountId, { deadline })))
         expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate, URL_OF.submit])
       })
@@ -2023,8 +2026,9 @@ describe('NearIntentsSwidgeProtocol', () => {
       test.each(UNCHECKSUMMED_OWNER_IDS)("should send privately to %s with 'allowUnchecksummedRecipient: true'", async (_, recipient) => {
         const protocol = createProtocol(await signedInOwner())
 
-        await protocol.swidge({ ...PRIVATE_SEND, recipient, allowUnchecksummedRecipient: true })
+        const result = await protocol.swidge({ ...PRIVATE_SEND, recipient, allowUnchecksummedRecipient: true })
 
+        expect(result).toEqual(spendResult(liveQuote, { fees: [NEAR_USDT_FEE] }))
         expect(postedBodies(fetchMock, '/v0/quote')).toEqual([privateSendRequest(recipient.toLowerCase(), EVM, { dry: false })])
         expect(signMock).toHaveBeenCalledTimes(1)
         expect(signMock).toHaveBeenCalledWith(generatedPayload())
@@ -2033,16 +2037,18 @@ describe('NearIntentsSwidgeProtocol', () => {
       test.each(UNCHECKSUMMED_OWNER_IDS)("should quote a private send to %s with 'allowUnchecksummedRecipient: true'", async (_, recipient) => {
         const protocol = createProtocol(ownerAccount())
 
-        await protocol.quoteSwidge({ ...PRIVATE_SEND, recipient, allowUnchecksummedRecipient: true })
+        const quote = await protocol.quoteSwidge({ ...PRIVATE_SEND, recipient, allowUnchecksummedRecipient: true })
 
+        expect(quote).toEqual({ ...DRY_WITHDRAW_QUOTE, fees: [NEAR_USDT_FEE] })
         expect(postedBodies(fetchMock, '/v0/quote')).toEqual([privateSendRequest(recipient.toLowerCase())])
       })
 
       test("should accept the owner's own 0x id in lowercase for a private swap, without 'allowUnchecksummedRecipient'", async () => {
         const protocol = createProtocol(ownerAccount())
 
-        await protocol.quoteSwidge({ ...PRIVATE_SWAP, recipient: EVM.accountId })
+        const quote = await protocol.quoteSwidge({ ...PRIVATE_SWAP, recipient: EVM.accountId })
 
+        expect(quote).toEqual({ ...DRY_WITHDRAW_QUOTE, fees: [{ ...PROTOCOL_FEE, token: NEAR_USDC_ASSET, chain: 'near' }] })
         expect(postedBodies(fetchMock, '/v0/quote')).toEqual([privateSwapRequest()])
       })
 
