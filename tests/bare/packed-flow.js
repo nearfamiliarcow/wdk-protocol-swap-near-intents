@@ -356,6 +356,19 @@ async function confidentialBalance () {
   const intentBytes = base58.decode(signed.signature.slice('secp256k1:'.length))
   const signer = secp256k1.recoverPublicKey(new Uint8Array([intentBytes[64], ...intentBytes.subarray(0, 64)]), personalMessageHash(signed.payload), { prehash: false })
   check(hex.encode(signer) === hex.encode(secp256k1.getPublicKey(OWNER_KEY)), 'intent signature does not recover to the owner')
+
+  // Private send: a dry quote of 1 USDT from the balance into another owner's (a Solana owner id).
+  const OTHER_OWNER_ID = 'ab'.repeat(32)
+  const beforeSend = calls.length
+  const send = await shielding.quoteSwidge({ fromConfidentialBalance: true, toConfidentialBalance: true, fromToken: NEAR_USDT_ASSET, toToken: NEAR_USDT_ASSET, fromTokenAmount: 1_000_000n, recipient: OTHER_OWNER_ID })
+  checkEqual([send.fromTokenAmount, send.swapType, send.confidential, send.networkFeeMode, send.fees],
+    [1_000_000n, 'EXACT_INPUT', true, 'sponsored', [{ ...WITHDRAW_FEE, token: NEAR_USDT_ASSET, chain: 'near' }]], 'private send quote')
+  checkEqual(calls.slice(beforeSend), [{
+    method: 'POST',
+    url: `${BASE_URL}/v0/quote`,
+    headers: { ...POST_HEADERS, Authorization: `Bearer ${DUMMY_ACCESS_TOKEN}` },
+    body: { ...spendRequest, dry: true, destinationAsset: NEAR_USDT_ASSET, amount: '1000000', recipient: OTHER_OWNER_ID, recipientType: 'CONFIDENTIAL_INTENTS' }
+  }], 'private send quote request')
 }
 
 const BASE_URL = 'https://1click.chaindefuser.com'
@@ -496,7 +509,7 @@ async function main () {
 
   await confidentialBalance()
 
-  console.log(`bare packed flow passed (Bare ${Bare.version}): quote, swidge, status, NEAR Confidential Balance session, balance, shield quote and spend from the packed bare entry`) // eslint-disable-line no-undef
+  console.log(`bare packed flow passed (Bare ${Bare.version}): quote, swidge, status, NEAR Confidential Balance session, balance, shield quote, spend and private send quote from the packed bare entry`) // eslint-disable-line no-undef
 }
 
 main().catch((error) => {
