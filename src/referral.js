@@ -16,11 +16,7 @@
 
 import { ValueError } from '@tetherto/wdk-wallet/protocols'
 
-/**
- * @typedef {Object} AppFee
- * @property {string} recipient - The NEAR Intents account that receives the fee.
- * @property {number} fee - The fee, in basis points of the input amount.
- */
+/** @typedef {import('./near-intents-swidge-protocol.js').AppFee} AppFee */
 
 /** The referral tag sent when no app name is configured. */
 export const BASE_REFERRAL = 'tether-wdk'

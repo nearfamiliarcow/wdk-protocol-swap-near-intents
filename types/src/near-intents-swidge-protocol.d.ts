@@ -70,17 +70,17 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     /**
      * The 1Click API client.
      *
-     * @protected
+     * @private
      * @type {OneClickClient}
      */
-    protected _client: OneClickClient;
+    private _client;
     /**
      * The 1Click referral tag sent with every quote ('tether-wdk' or '<appname>-tether-wdk').
      *
-     * @protected
+     * @private
      * @type {string}
      */
-    protected _referral: string;
+    private _referral;
     /**
      * True if the integrator configured an authenticated path to 1Click (an API key, a proxy
      * base url or a quote provider). A custom fetch alone is not one. Sets the confidentiality
@@ -94,17 +94,17 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
      * The validated app fees: at most 475 bps in total in pure keyless mode (1Click adds 25 bps,
      * 500 bps total cap), at most 500 bps on an authenticated path. Undefined if none are configured.
      *
-     * @protected
+     * @private
      * @type {AppFee[] | undefined}
      */
-    protected _appFees: AppFee[] | undefined;
+    private _appFees;
     /**
      * The 1Click quote signing public key ('ed25519:<base58>') quotes are verified against.
      *
-     * @protected
+     * @private
      * @type {string}
      */
-    protected _quoteSigningPublicKey: string;
+    private _quoteSigningPublicKey;
     /**
      * The token cache scope (the fetch function in use).
      *
@@ -447,18 +447,6 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
      */
     private _alreadyUsedError;
     /**
-     * Tells whether the account pays the deposit's network fee in the source chain's native
-     * token. Gasless and smart accounts (D18) pay it in a token or through a sponsor.
-     *
-     * @protected
-     * @param {QuoteContext | { sourceChain: string, originToken: OneClickToken }} context - The quote context.
-     * @returns {boolean} True if the fee is paid in the native token.
-     */
-    protected _paysNetworkFeeInNative(context: QuoteContext | {
-        sourceChain: string;
-        originToken: OneClickToken;
-    }): boolean;
-    /**
      * Works out where the deposit's network fee is paid from (D18).
      *
      * @private
@@ -702,7 +690,19 @@ export type SwidgeSupportedToken = import("@tetherto/wdk-wallet/protocols").Swid
 export type SwidgeSupportedTokensOptions = import("@tetherto/wdk-wallet/protocols").SwidgeSupportedTokensOptions;
 export type OneClickToken = import("./one-click-client.js").OneClickToken;
 export type TokenSnapshot = import("./token-registry.js").TokenSnapshot;
-export type AppFee = import("./referral.js").AppFee;
+/**
+ * An app fee charged on a swidge, in basis points of the input amount.
+ */
+export type AppFee = {
+    /**
+     * - The NEAR Intents account that receives the fee.
+     */
+    recipient: string;
+    /**
+     * - The fee, in basis points of the input amount (an integer from 0).
+     */
+    fee: number;
+};
 export type AccountFeeProfile = import("./account-types.js").AccountFeeProfile;
 /**
  * A function that fetches a 1Click quote on the integrator's backend. It receives the
@@ -1167,4 +1167,3 @@ export type QuoteContext = {
     snapshot: TokenSnapshot;
 };
 import { SwidgeProtocol } from '@tetherto/wdk-wallet/protocols';
-import OneClickClient from './one-click-client.js';

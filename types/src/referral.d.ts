@@ -30,11 +30,7 @@ export function buildReferral(appName?: string | null): string;
 export function validateAppFees(appFees: unknown, { authenticated }?: {
     authenticated?: boolean;
 }): AppFee[] | undefined;
-/**
- * @typedef {Object} AppFee
- * @property {string} recipient - The NEAR Intents account that receives the fee.
- * @property {number} fee - The fee, in basis points of the input amount.
- */
+/** @typedef {import('./near-intents-swidge-protocol.js').AppFee} AppFee */
 /** The referral tag sent when no app name is configured. */
 export const BASE_REFERRAL: "tether-wdk";
 /** Placeholder app name used in examples and `.env.example`; treated as unset. */
@@ -49,13 +45,4 @@ export const MAX_KEYLESS_APP_FEE_BPS: 475;
 export const MAX_AUTHENTICATED_APP_FEE_BPS: 500;
 /** Format of a valid 1Click referral: lowercase letters and digits, joined by single '-', '_' or '.'. */
 export const REFERRAL_PATTERN: RegExp;
-export type AppFee = {
-    /**
-     * - The NEAR Intents account that receives the fee.
-     */
-    recipient: string;
-    /**
-     * - The fee, in basis points of the input amount.
-     */
-    fee: number;
-};
+export type AppFee = import("./near-intents-swidge-protocol.js").AppFee;

@@ -52,7 +52,7 @@
 /** @typedef {import('./src/near-intents-swidge-protocol.js').NearIntentsSwidgeQuoteExtras} NearIntentsSwidgeQuoteExtras */
 /** @typedef {import('./src/near-intents-swidge-protocol.js').NearIntentsSwidgeResultExtras} NearIntentsSwidgeResultExtras */
 /** @typedef {import('./src/near-intents-swidge-protocol.js').NearIntentsSwidgeStatusExtras} NearIntentsSwidgeStatusExtras */
-/** @typedef {import('./src/referral.js').AppFee} AppFee */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').AppFee} AppFee */
 /** @typedef {import('./src/errors.js').OneClickErrorDetails} OneClickErrorDetails */
 
 export { default } from './src/near-intents-swidge-protocol.js'

@@ -84,7 +84,14 @@ const BTC_ASSET_ID = 'nep141:btc.omft.near'
 
 /** @typedef {import('./one-click-client.js').OneClickToken} OneClickToken */
 /** @typedef {import('./token-registry.js').TokenSnapshot} TokenSnapshot */
-/** @typedef {import('./referral.js').AppFee} AppFee */
+
+/**
+ * An app fee charged on a swidge, in basis points of the input amount.
+ *
+ * @typedef {Object} AppFee
+ * @property {string} recipient - The NEAR Intents account that receives the fee.
+ * @property {number} fee - The fee, in basis points of the input amount (an integer from 0).
+ */
 /** @typedef {import('./account-types.js').AccountFeeProfile} AccountFeeProfile */
 
 /**
@@ -560,7 +567,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     /**
      * The 1Click API client.
      *
-     * @protected
+     * @private
      * @type {OneClickClient}
      */
     this._client = new OneClickClient({
@@ -579,7 +586,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     /**
      * The 1Click referral tag sent with every quote ('tether-wdk' or '<appname>-tether-wdk').
      *
-     * @protected
+     * @private
      * @type {string}
      */
     this._referral = buildReferral(config.appName)
@@ -599,7 +606,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
      * The validated app fees: at most 475 bps in total in pure keyless mode (1Click adds 25 bps,
      * 500 bps total cap), at most 500 bps on an authenticated path. Undefined if none are configured.
      *
-     * @protected
+     * @private
      * @type {AppFee[] | undefined}
      */
     this._appFees = validateAppFees(config.appFees, { authenticated: this._authenticated })
@@ -639,7 +646,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     /**
      * The 1Click quote signing public key ('ed25519:<base58>') quotes are verified against.
      *
-     * @protected
+     * @private
      * @type {string}
      */
     this._quoteSigningPublicKey = config.quoteSigningPublicKey ?? DEFAULT_QUOTE_SIGNING_PUBLIC_KEY
@@ -1878,18 +1885,6 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
   _alreadyUsedError (depositAddress, response) {
     const correlationId = typeof response?.correlationId === 'string' ? response.correlationId : undefined
     return new QuoteAlreadyUsedError(`A deposit was already sent to the 1Click deposit address '${depositAddress}': one quote, one send. Nothing was sent; request a new quote.`, { correlationId })
-  }
-
-  /**
-   * Tells whether the account pays the deposit's network fee in the source chain's native
-   * token. Gasless and smart accounts (D18) pay it in a token or through a sponsor.
-   *
-   * @protected
-   * @param {QuoteContext | { sourceChain: string, originToken: OneClickToken }} context - The quote context.
-   * @returns {boolean} True if the fee is paid in the native token.
-   */
-  _paysNetworkFeeInNative (context) { // eslint-disable-line no-unused-vars
-    return getAccountFeeProfile(this._account).feeMode === 'native'
   }
 
   /**

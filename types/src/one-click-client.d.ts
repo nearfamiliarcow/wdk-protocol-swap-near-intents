@@ -130,17 +130,13 @@ export default class OneClickClient {
     /**
      * Performs a request with timeout and, for GET only, bounded retries with backoff.
      *
-     * @protected
+     * @private
      * @param {'GET' | 'POST'} method - The HTTP method.
      * @param {string} path - The API path.
      * @param {{ body?: unknown, query?: string, timeoutMs?: number }} [options] - The request options.
      * @returns {Promise<any>} The parsed JSON body.
      */
-    protected _request(method: "GET" | "POST", path: string, options?: {
-        body?: unknown;
-        query?: string;
-        timeoutMs?: number;
-    }): Promise<any>;
+    private _request;
     /**
      * Performs a single request attempt.
      *
