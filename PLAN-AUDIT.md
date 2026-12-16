@@ -262,6 +262,29 @@ Decision (Tyler, 2026-12-16): "We want to follow their guidance." Where a WDK re
 
 Test files before and after phases 14c and 14f (`git show --stat 4ce5b15`): `near-intents-swidge-protocol.test.js`, `safety.test.js`, `v1-features.test.js`, `unfunded.test.js` and `error-contract.test.js` became `constructor`, `quote-swidge`, `swidge`, `get-max-swidge-amount`, `swidge-status` and `discovery` (`.test.js`); `one-click-client`, `token-registry`, `referral`, `addresses` and `quote-signature` (internal modules) are covered through those and `public-helpers.test.js`; `live-quotes.test.js` became `live-fixtures.test.js`.
 
+## NEAR Confidential Balance slice 1 (branch shield/s1, 2026-12-16)
+
+Brief: `../shielding-build-plan.md` section 7, with sections 1 to 3, `../shielding-decisions.md` and `../shielding-research2.md` section 1 as the source of truth. Tyler's correction to step 4: `getAccountBalances(token)` sends `GET /v0/account/balances` with `Authorization: Bearer <token>` and uses the normal GET retry. Decision 4 (WDK M8): one host account per instance, explained in API-SPEC 11.1, not raised with Tether. Branch from fb36dcf; main untouched. Skill results: `REVIEW-WDK.md`, "NEAR Confidential Balance slice 1".
+
+| Brief step | Status | Where | Tests |
+|---|---|---|---|
+| 1 Signers and owner id | done | `src/confidential-signers.js`: family from `detectAccountFamily` (EVM erc191, Solana raw_ed25519, Tron tip191; ERC-4337 via `getAccountFeeProfile`; others refused), owner ids, `signPayload` (only `account.sign`, v 27/28 to 0/1 else `INTENT_SIGN_FAILED`, ed25519 with `public_key`) | confidential-balance > getConfidentialAccountId, authenticateConfidentialBalance (signature recovery and ed25519 verify with @noble/curves) |
+| 2 Nonce | done | `src/intents-nonce.js`: magic, version 0, salt, deadline and start (u64 LE ns), 7 random bytes, base64; clock and random source are inputs | confidential-balance > should write the nonce as ...; packed Bare flow (real random bytes) |
+| 3 Session store | done | `src/confidential-session.js`: module `WeakMap` keyed by the account, token in a closure, dropped when `disposed`; no refresh token | confidential-balance > getConfidentialBalances; core-confidential (second Core instance, dispose through account and manager) |
+| 4 Client | done | `src/one-click-client.js:authenticate:409` (never retried), `getAccountBalances:435` (Bearer, GET retry); signature and token scrubbed as request secrets; private bodies off errors | confidential-balance > server error without a retry, retry a failed read, token and signature redaction |
+| 5 Protocol methods and config | done | `getConfidentialAccountId`, `authenticateConfidentialBalance`, `getConfidentialBalances`, `clearConfidentialSession` (flows in `src/confidential-balance.js`); `confidentialBalance.{sessionDeadlineMs, nonceSalt, cacheSession}` checked in the constructor | confidential-balance (all) |
+| 6 Errors | done | `ConfidentialSwapErrorReason` + `SESSION_REQUIRED`, `SESSION_EXPIRED`, `AUTH_REJECTED`, `OWNER_UNSUPPORTED`; `src/errors.js:mapAuthRejection:576` maps 401 and 400/422 (signature verification failed, invalid nonce, timestamp validation failed) with `cause`. Added: `NearIntentsErrorReason.INTENT_SIGN_FAILED` (plan 2.2) for wallet sign failures | one test per reason and per `@throws` |
+| 7 Types, exports, docs | done | `types/`, `index.js` (+ `UnsupportedOperationError`), `tests/types/usage.ts` (Core cast), API-SPEC section 11 (Rationale is now 12), README "NEAR Confidential Balance (experimental)" with `examples/confidential-balance.js`, CHANGELOG, AGENTS | check:types; readme-examples > NEAR Confidential Balance |
+
+Deviations from the brief, all small: `OWNER_UNSUPPORTED` is thrown by `getConfidentialBalances` (the one S1 method without `UnsupportedOperationError` in its plan `@throws`), so the reason is live and tested in S1; `INTENT_SIGN_FAILED` comes forward from S3 because sign-in also signs; `cacheSession: false` signs a new session inside each balance read; an extra internal module `src/confidential-balance.js` keeps the protocol class small.
+
+Open after slice 1:
+- Live check L1 (Tyler): erc191 sign-in with our key, empty balance. Until then the payload, nonce and signature formats rest on the OpenAPI spec and the SDK sources (research2 section 1).
+- `X-API-Key` is sent with the auth and balance requests when `apiKey` is set; 1Click does not need it there. L1 should confirm it is harmless.
+- A disposed account's token stays in the `WeakMap` until the next use of the session (which drops it) or until the account is garbage collected; the module cannot observe `dispose()` itself.
+- Family detection reads the wallet class name: wrapper classes must keep the `WalletAccountEvm` / `WalletAccountSolana` / `WalletAccountTron` prefix. Gasless and gas-free variants (`sign()` behaviour, research2 U8) are not tested as owners.
+- The 401 on `GET /v0/account/balances` is read as an expired session; any other 1Click wording for a revoked token is unverified.
+
 ## Out of scope for code
 
 | Item | Reason |

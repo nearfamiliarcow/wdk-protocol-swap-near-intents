@@ -17,6 +17,8 @@ How "now" was checked: mechanical rules with greps over `src/`, `index.js`, `typ
 | wdk-review-tests (R1 to R11 and conventions) | ~720 sites | ~620 sites | 0 found | Integration conventions: see Cannot comply |
 | code-of-conduct (P, C, T) | C004 32, C003 4 groups, C005 FAIL, T001 to T005 FAIL | C004 ~30, C003 2 groups, C005 FAIL, T001 to T005 FAIL | 0 FAIL | P001 N/A, P002 waiting on Tether (API-SPEC.md) |
 
+Branch `shield/s1` (NEAR Confidential Balance slice 1, 2026-12-16): the six skills were rerun on every file the slice changed; 0 new findings after the fixes listed in "NEAR Confidential Balance slice 1" below. M20 moves from N/A to PASS (the slice adds per-account state).
+
 Known upstream issue, being fixed by 1Click: quotes with Bitcoin on either side fail the 1Click signature check. The module keeps the check fail-closed and has no Bitcoin exception. This is not counted as a module violation.
 
 ## wdk-review-module
@@ -30,7 +32,7 @@ Known upstream issue, being fixed by 1Click: quotes with Bitcoin on either side 
 | M5 Add, don't redefine | PASS | PASS | PASS | Extends `SwidgeProtocol`; `quoteSwidge`, `swidge`, `getSwidgeStatus`, `getSupportedChains`, `getSupportedTokens` keep the base shapes. |
 | M6 Export what callers need | FAIL | FAIL | PASS | TD3, TD4, TD5 hold (below). |
 | M7 Secrets and logs | FAIL | PASS | PASS | `grep -rnE "console\.[a-z]+\(" src index.js bare.js`: 0. README "Network requests and telemetry". |
-| M8 Host's account | PASS | PASS | PASS | Sends only through `this._account` (`_sendDeposit`). No key input. |
+| M8 Host's account | PASS | PASS | PASS | Sends only through `this._account` (`_sendDeposit`). No key input. NEAR Confidential Balance (shield/s1): signs only with `this._account.sign(payload)` (`src/confidential-signers.js:signPayload`), never reads `keyPair`; one owner per instance, explained in API-SPEC 11.1. |
 | M9 Honest status | PASS | PASS | PASS | Unknown status is `pending` (src/status.js); invalid id `ValueError`, 404 `NoSuchElementError`, failures `ProviderError`. |
 | M10 Fee caps | PASS | PASS | PASS | `checkFeeCaps` (src/fees.js) throws `MaximumFeeExceededError`; a set `maxNetworkFeeBps` with no estimate fails closed (`_prepareDeposit`). |
 | M11, M12 | N/A | N/A | N/A | Protocol module. |
@@ -38,10 +40,10 @@ Known upstream issue, being fixed by 1Click: quotes with Bitcoin on either side 
 | M14 Lint and types | FAIL | FAIL | PASS | `npm run lint` clean; `npm run check:types` clean; `types/` hand-written and synced with the JSDoc in this pass (no `build:types` script). |
 | M15 Dependencies | PASS | PASS | PASS | `@noble/curves`, `@noble/hashes`, `@scure/base`, `@tetherto/wdk-wallet` (src), `bare-wdk-runtime` (bare.js). |
 | M16 Packed install | NOT RUN | PASS | PASS | `npm run test:bare-packed`: offline install with `@tetherto/wdk@1.0.0-beta.24`, "one @tetherto/wdk-wallet (1.0.0-beta.28)". Not checked against the latest `@tetherto/wdk` (no network). |
-| M17 Tests | PASS | PASS | PASS | `npm test`: 770 passed. `grep -rnE "(test\|it)\.todo" tests`: 0. All 22 reasons the module sets have a test. |
+| M17 Tests | PASS | PASS | PASS | `npm test`: 770 passed (848 on shield/s1). `grep -rnE "(test\|it)\.todo" tests`: 0. All 22 reasons the module sets have a test (27 on shield/s1, with the 5 new ones). |
 | M18 Main flow on a fork or testnet | FAIL | FAIL | Cannot comply | See "Cannot comply". |
 | M19 Bare runtime, packed | FAIL | PASS | PASS | `tests/bare/packed-flow.js` (quote, swidge, status) from the installed tarball with `bare`. |
-| M20 Disposal | N/A | N/A | N/A | No per-account state; the deposit registry and token cache are process-wide (README "Disposal and state"). |
+| M20 Disposal | N/A | N/A | PASS (shield/s1) | Before the slice: no per-account state. shield/s1 adds the NEAR Confidential Balance session (WeakMap keyed by the account, `src/confidential-session.js`). `tests/core-confidential.test.js` disposes through the account (`account.dispose()`) and through the manager (`wdk.dispose()`) with the real `@tetherto/wdk` and `@tetherto/wdk-wallet-evm`, and asserts the session is gone (`DisposalError`, no request); `confidential-balance.test.js` shows the dropped session stays gone (`CONFIDENTIAL_SESSION_REQUIRED`). The deposit registry and token cache stay process-wide (README "Disposal and state"). |
 | M21 Companion skills | done | done | done | This file. |
 | M22 README | FAIL | PASS | PASS | Install, example, configuration, chains and operations, errors with actions, fees, limitations, WDK versions, migration, support and security. Updated in this pass for the quote fee estimate and send error changes. |
 | M23 Caveats | FAIL | PASS | PASS | README "Development and tests". |
@@ -133,6 +135,23 @@ Coverage now (public API only, `npm run test:coverage`): 99.15% lines, 97.32% br
 | C005 No defensive programming | FAIL | FAIL | PASS | Type guards on typed arguments removed in 14c. Kept on purpose: checks the `@throws` declare (ranges, blank strings, address and key formats, fee limits) and every check of 1Click responses and wallet return values, which are untrusted data, not typed inputs. |
 | T001 to T005 | FAIL | FAIL | PASS | Same evidence as wdk-review-tests R1 to R5, R9. |
 
+## NEAR Confidential Balance slice 1 (branch shield/s1)
+
+Scope: owner id, signers, nonce, session, balance read (`../shielding-build-plan.md` section 7). Files checked: `src/confidential-balance.js`, `src/confidential-signers.js`, `src/confidential-session.js`, `src/intents-nonce.js`, the changed parts of `src/near-intents-swidge-protocol.js`, `src/one-click-client.js`, `src/errors.js`, `src/wallet-errors.js`, `index.js`, `types/index.d.ts`, `types/src/{near-intents-swidge-protocol,errors}.d.ts`, `tests/confidential-balance.test.js`, `tests/core-confidential.test.js`, the changed parts of `tests/support.js`, `tests/readme-examples.test.js`, `tests/public-helpers.test.js`, `tests/types/usage.ts`, `tests/bare/packed-flow.js`, `examples/confidential-balance.js`. Same method as above: the mechanical greps over the changed files, then a rule-by-rule read of every new block and test.
+
+| Skill | First pass | Fixed in | Now |
+|---|---|---|---|
+| wdk-review-module | 0 FAIL; M20 newly applicable | | 0 FAIL; M20 PASS, M8 PASS (evidence above) |
+| wdk-review-errors | 0 | | 0. New methods have no base definition; their own `@throws` are the contract. Wallet `sign` errors go through `walletError` (declared `DisposalError` unchanged, policy denial `SwidgeError` `POLICY_VIOLATION`, anything else `ProviderError` `INTENT_SIGN_FAILED`); 1Click auth refusals are `ConfidentialSwapError` `CONFIDENTIAL_AUTH_REJECTED` with the original as `cause` (`src/errors.js:mapAuthRejection`); `getAddress` is not wrapped (E3, as before). |
+| wdk-review-dts | 0 | | 0. `ConfidentialSession`, `ConfidentialBalanceEntry`, `ConfidentialSigningStandard`, `NearIntentsConfidentialBalanceConfig` in `types/index.d.ts` and `index.js`; `UnsupportedOperationError` re-exported (TD5); the new internal modules have no declarations (TD6). |
+| wdk-review-jsdocs | 5 (R13 1, R26 2, R17 1, R32 1) plus 1 R34 | `fixes from the WDK skill rerun` | 0. `{object}` params became `IWalletAccountReadOnly`; `readSession` throws `NoSuchElementError` and `getSigningStandard` throws `UnsupportedOperationError` instead of returning `undefined` (with `hasSigningStandard` for the yes/no check); one `@throws {ConfidentialSwapError}` on `getConfidentialBalances`; no behaviour prose on `ConfidentialSession`; `[account]` instead of `\| undefined`. |
+| wdk-review-tests | R5: 11 rejection asserts lacked the class or the message | `fixes from the WDK skill rerun` | 0. Every rejection asserts class, reason and message (`expectSessionRequired`). Mocks: `fetch`, the wallet account, the clock, and `randomBytes` of `@noble/hashes` (the entropy source, an external input like the clock), spread over the real module. Signatures come from throwaway keys, hardcoded, and are verified independently with `@noble/curves`. |
+| code-of-conduct | C004 1 (same site as R13), C001 1 (unnamed Tron prefix length) and a growing protocol class | `fixes from the WDK skill rerun`, `move the session flows out of the protocol class` | 0. The protocol file is 2,009 lines (was 1,866; the increase is the public JSDoc of four methods and four typedefs); the logic sits in `src/confidential-balance.js`. |
+
+Coverage on shield/s1 (`npm run test:coverage`): 99.24% lines, 97.33% branches, 98.74% statements, 99.14% functions. `npm test`: 848 passed (770 before the slice, +1 re-export case, +74 in the two new files, +3 README example cases).
+
+Safety rules of the slice, each tested: sign only `account.sign(payload)` over the exact payload string (the tests assert the string passed to `sign` and the one submitted); `POST /v0/auth/authenticate` never retried (one call on HTTP 500); the access token and the signature never in results, errors or `JSON.stringify(protocol)` (exact serialisation asserted; echoed values `[redacted]`; private response bodies and parse errors kept off errors); refused families make zero requests; no live call (fixtures are synthetic, `tests/fixtures/confidential/README.md`).
+
 ## Cannot comply
 
 These rules cannot be met without breaking a hard safety rule. The safety rule is kept; each item goes to Tether as a question.
@@ -153,4 +172,5 @@ Nothing else is left as FAIL. Open with Tether, not violations: P002 consensus o
 - `quoteSwidge` stays dry and returns without a balance (`networkFeeEstimate.available: false` for a failed simulation).
 - The signature check fails closed; Bitcoin is not special-cased.
 - The API key lives only in the client's private field (test constructor > should not expose the api key in the serialised protocol).
+- shield/s1: the NEAR Confidential Balance access token lives only in a closure in the per-account `WeakMap`, and is never in results, errors or `JSON.stringify(protocol)` (test confidential-balance > should keep the access token out of the result and the serialised protocol).
 - No network in unit tests; no push.
