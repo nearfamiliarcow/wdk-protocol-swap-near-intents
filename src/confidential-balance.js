@@ -33,7 +33,7 @@ import { findOptional } from './utils.js'
 /** @typedef {import('./one-click-client.js').default} OneClickClient */
 /** @typedef {import('./confidential-signers.js').ConfidentialOwner} ConfidentialOwner */
 /** @typedef {import('./confidential-session.js').SessionGrant} SessionGrant */
-/** @typedef {import('./confidential-session.js').SessionScope} SessionScope */
+/** @typedef {import('./one-click-client.js').SessionScope} SessionScope */
 
 /**
  * The bound account, the 1Click client and the settings of a NEAR Confidential Balance request.
@@ -200,7 +200,8 @@ function sessionToken (account, scope) {
  * @param {IWalletAccountReadOnly | undefined} account - The bound account, if any.
  * @param {SessionScope} scope - The session scope of the client the token is for.
  * @returns {string} The access token.
- * @throws {NoSuchElementError} If there is no account, or it has been disposed.
+ * @throws {NoSuchElementError} If there is no account.
+ * @throws {NoSuchElementError} If the account has been disposed (its sessions are dropped).
  * @throws {NoSuchElementError} If the account has no session for the scope.
  * @throws {NoSuchElementError} If the session expires within 30 seconds (the session is dropped).
  */

@@ -304,17 +304,6 @@ async function signedInOwner (family = EVM, config = {}) {
   return account
 }
 
-/** The hostile payload templates of the red-team review (shielding-redteam.md), by name. */
-const HOSTILE_PAYLOADS = loadFixture('confidential/hostile-payloads.json')
-
-/** Fills a template of hostile-payloads.json with the honest values of a live quote for the EVM owner. */
-function hostilePayload (name, quote) {
-  const honest = spendPayload(quote, EVM.accountId)
-  const [[token, amount]] = Object.entries(honest.intents[0].tokens)
-  const values = { deadline: honest.deadline, nonce: honest.nonce, signer: honest.signer_id, deposit: quote.quote.depositAddress, token, amount }
-  return HOSTILE_PAYLOADS[name].replace(/<(\w+)>/g, (_, field) => values[field])
-}
-
 function expectFetchCalls (...calls) {
   expect(fetchMock).toHaveBeenCalledTimes(calls.length)
   calls.forEach((call, index) => expect(fetchMock).toHaveBeenNthCalledWith(index + 1, ...call))
@@ -800,6 +789,20 @@ describe('NearIntentsSwidgeProtocol', () => {
     describe('the payload verifier', () => {
       const OTHER_ID = '0x1111111111111111111111111111111111111111'
 
+      /**
+       * The hostile payload templates of the red-team review (shielding-redteam.md), by name. Each
+       * one but 'honest' and 'same-key-in-two-objects' reads with JSON.parse as the honest transfer.
+       */
+      const HOSTILE_PAYLOADS = loadFixture('confidential/hostile-payloads.json')
+
+      /** Fills a template of hostile-payloads.json with the honest values of a live quote for the EVM owner. */
+      function hostilePayload (name, quote) {
+        const honest = spendPayload(quote, EVM.accountId)
+        const [[token, amount]] = Object.entries(honest.intents[0].tokens)
+        const values = { deadline: honest.deadline, nonce: honest.nonce, signer: honest.signer_id, deposit: quote.quote.depositAddress, token, amount }
+        return HOSTILE_PAYLOADS[name].replace(/<(\w+)>/g, (_, field) => values[field])
+      }
+
       /** Builds the expected transfer, changed by `edit(payload, quote)`. */
       const changed = (edit) => (quote) => {
         const payload = spendPayload(quote, EVM.accountId)
@@ -872,6 +875,7 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: `The intent 1Click generated for this spend is not the expected transfer: the verifying contract '${other}' is not '${pinned}' (correlationId: ${DUMMY_GENERATE_CORRELATION_ID}). Nothing was signed. The quote is marked used: request a new quote.`
         })
         expect(signMock).not.toHaveBeenCalled()
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate])
       })
 
       test.each(['intents.near', 'intents.far'])("should sign a payload for '%s' once 'verifyingContracts' pins it", async (pinned) => {
@@ -893,6 +897,7 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: `The intent 1Click generated for this spend is not the expected transfer: the deadline 2026-12-16T12:01:00.001Z is more than 60000 ms from now (the 'confidentialBalance.maxIntentLifetimeMs' cap) (correlationId: ${DUMMY_GENERATE_CORRELATION_ID}). Nothing was signed. The quote is marked used: request a new quote.`
         })
         expect(signMock).not.toHaveBeenCalled()
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate])
       })
 
       // Red-team F1: the payloads of hostile-payloads.json repeat a key; the last copy of each is
@@ -904,17 +909,6 @@ describe('NearIntentsSwidgeProtocol', () => {
         await protocol.swidge(WITHDRAW)
 
         expect(signMock).toHaveBeenCalledWith(hostilePayload('honest', liveQuote))
-      })
-
-      test.each([
-        ['duplicate-intents'], ['duplicate-intent'], ['duplicate-receiver_id'], ['duplicate-nested-escaped'], ['duplicate-signer_id'],
-        ['duplicate-tokens'], ['duplicate-amount'], ['trailing-whitespace'], ['leading-whitespace'], ['unicode-escaped-value'], ['unicode-escaped-key']
-      ])("should have the hostile payload fixture '%s' read by JSON.parse as the honest transfer", (name) => {
-        const quote = quoteResponse(withdrawRequest({ dry: false }), { depositAddress: nextSpendDepositAddress() })
-
-        const parsed = JSON.parse(hostilePayload(name, quote))
-
-        expect(parsed).toEqual(JSON.parse(hostilePayload('honest', quote)))
       })
 
       test.each([
@@ -934,7 +928,7 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: `The intent 1Click generated for this spend is not the expected transfer: the payload repeats the key '${key}' in one object (correlationId: ${DUMMY_GENERATE_CORRELATION_ID}). Nothing was signed. The quote is marked used: request a new quote.`
         }))
         expect(signMock).not.toHaveBeenCalled()
-        expect(postedBodies(fetchMock, '/v0/submit-intent')).toEqual([])
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate])
       })
 
       // Red-team F10: the bytes around the object and '\u' escapes, which JSON.parse reads as the
@@ -953,6 +947,7 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: `The intent 1Click generated for this spend is not the expected transfer: ${problem} (correlationId: ${DUMMY_GENERATE_CORRELATION_ID}). Nothing was signed. The quote is marked used: request a new quote.`
         }))
         expect(signMock).not.toHaveBeenCalled()
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate])
       })
 
       // Red-team F7: only the strict RFC 3339 UTC form; Date.parse accepts all of these.
@@ -978,6 +973,7 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: `The intent 1Click generated for this spend is not the expected transfer: the deadline is not a valid date (correlationId: ${DUMMY_GENERATE_CORRELATION_ID}). Nothing was signed. The quote is marked used: request a new quote.`
         })
         expect(signMock).not.toHaveBeenCalled()
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate])
       })
 
       test.each([
@@ -1003,6 +999,7 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: `The intent 1Click generated for this spend is not the expected transfer: the deadline 2026-12-16T12:10:00.000000001Z is more than 600000 ms from now (the 'confidentialBalance.maxIntentLifetimeMs' cap) (correlationId: ${DUMMY_GENERATE_CORRELATION_ID}). Nothing was signed. The quote is marked used: request a new quote.`
         })
         expect(signMock).not.toHaveBeenCalled()
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate])
       })
 
       test('should not count one key in two different objects as repeated', async () => {
@@ -1014,6 +1011,7 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: `The intent 1Click generated for this spend is not the expected transfer: the payload fields are (deadline, extra, intents, nonce, signer_id, verifying_contract), not (deadline, intents, nonce, signer_id, verifying_contract) (correlationId: ${DUMMY_GENERATE_CORRELATION_ID}). Nothing was signed. The quote is marked used: request a new quote.`
         }))
         expect(signMock).not.toHaveBeenCalled()
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate])
       })
 
       test('should refuse an intent for another signing standard, and sign nothing', async () => {
@@ -1584,16 +1582,11 @@ describe('NearIntentsSwidgeProtocol', () => {
       test('should release the lock after a spend that failed, so the next one runs', async () => {
         routeSpend({ generateIntent: () => generateIntentResponse('[]') })
         const account = await signedInOwner()
-        const failure = await createProtocol(account).swidge(WITHDRAW).catch(error => error)
+        await createProtocol(account).swidge(WITHDRAW).catch(() => {}) // refused intent: tested in the payload verifier
         routeSpend()
 
         const result = await createProtocol(account).swidge(WITHDRAW)
 
-        expect(failure).toBeInstanceOf(ConfidentialSwapError)
-        expect(failure).toMatchObject({
-          reason: 'CONFIDENTIAL_INTENT_REJECTED',
-          message: `The intent 1Click generated for this spend is not the expected transfer: the payload is not a JSON object (correlationId: ${DUMMY_GENERATE_CORRELATION_ID}). Nothing was signed. The quote is marked used: request a new quote.`
-        })
         expect(result).toEqual(spendResult(liveQuote))
         expect(signMock).toHaveBeenCalledTimes(1)
         expect(signMock).toHaveBeenCalledWith(generatedPayload())

@@ -130,7 +130,7 @@ import { errorMessage, findOptional, impliedSwapType } from './utils.js'
  * @internal
  * @typedef {Object} IntentLimits
  * @property {number} maxLifetimeMs - The longest allowed time from now to the intent deadline, in ms ('maxIntentLifetimeMs').
- * @property {readonly ConfidentialVerifyingContract[]} verifyingContracts - The allowed verifying contracts ('verifyingContracts').
+ * @property {readonly ConfidentialVerifyingContract[]} verifyingContracts - The contracts a spend intent may name as its verifying contract ('confidentialBalance.verifyingContracts', default: 'intents.near' and 'intents.far').
  */
 
 /**

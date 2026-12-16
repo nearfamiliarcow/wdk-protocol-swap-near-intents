@@ -248,8 +248,11 @@ export const DUMMY_INTENT_NONCE = Buffer.concat([
   Buffer.from(Array.from({ length: NONCE_LENGTH - VERSIONED_NONCE_HEADER.length }, (_, index) => index))
 ]).toString('base64')
 
-/** The deadline of the intents generate-intent answers with: 5 minutes after NOW. */
-export const DUMMY_INTENT_DEADLINE = '2026-12-16T12:05:00.000Z'
+/** How long the intents generate-intent answers with stay valid: 5 minutes, within the module's 10-minute cap. */
+const INTENT_LIFETIME_MS = 300_000
+
+/** The deadline of the intents generate-intent answers with: NOW + 5 minutes. */
+export const DUMMY_INTENT_DEADLINE = new Date(NOW + INTENT_LIFETIME_MS).toISOString()
 
 let spendAddressCounter = 0
 

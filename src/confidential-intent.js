@@ -46,7 +46,7 @@ import { asRecord, isRecord } from './utils.js'
  * @property {number} quoteDeadlineMs - The quote deadline (ms since epoch): the intent deadline must not be after it.
  * @property {number} nowMs - The current time (ms since epoch): the intent deadline must be after it.
  * @property {number} maxLifetimeMs - The longest allowed time from now to the intent deadline, in ms.
- * @property {readonly ConfidentialVerifyingContract[]} verifyingContracts - The allowed verifying contracts.
+ * @property {readonly ConfidentialVerifyingContract[]} verifyingContracts - The contracts the payload's 'verifying_contract' must be one of; any other is refused.
  */
 
 // A signed intent stays valid until its deadline, also after a refusal or a timeout, so the

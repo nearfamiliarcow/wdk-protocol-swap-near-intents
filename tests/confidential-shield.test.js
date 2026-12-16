@@ -348,6 +348,8 @@ describe('NearIntentsSwidgeProtocol', () => {
         [`${baseUrl}/v0/tokens`, fetchInit('GET', headers)],
         [`${baseUrl}/v0/quote`, fetchInit('POST', { body: SHIELD_REQUEST, ...headers })]
       )
+      expect(quoteTransferMock).toHaveBeenCalledTimes(1)
+      expect(quoteTransferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: EVM.address, amount: 5_000_000n })
     })
 
     test('should keep the session of each base url apart, and use each with its own instances', async () => {
@@ -367,6 +369,9 @@ describe('NearIntentsSwidgeProtocol', () => {
         [`${OTHER.baseUrl}/v0/tokens`, fetchInit('GET')],
         [`${OTHER.baseUrl}/v0/quote`, fetchInit('POST', { body: SHIELD_REQUEST, bearer: 'dummy-other-access-token' })]
       )
+      expect(quoteTransferMock).toHaveBeenCalledTimes(2)
+      expect(quoteTransferMock).toHaveBeenNthCalledWith(1, { token: BASE_USDC, recipient: EVM.address, amount: 5_000_000n })
+      expect(quoteTransferMock).toHaveBeenNthCalledWith(2, { token: BASE_USDC, recipient: EVM.address, amount: 5_000_000n })
     })
 
     test('should not send a session that expires within 30 seconds, and drop it', async () => {

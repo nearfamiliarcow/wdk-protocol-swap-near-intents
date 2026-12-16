@@ -217,8 +217,7 @@ function ownerIdDigits (accountId) {
 
 /**
  * Tells whether a 0x id carries an EIP-55 checksum, that is whether its letters are in mixed
- * case. An id in one letter case, or with no letters, carries none. Whether the checksum is valid
- * is checked by parseOwnerId.
+ * case. An id in one letter case, or with no letters, carries none.
  *
  * @internal
  * @param {string} value - A '0x' id of 40 hex characters.
