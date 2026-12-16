@@ -29,8 +29,8 @@ import { base58, base64, hex } from '@scure/base'
 import {
   DEFAULT_BASE_URL,
   DUMMY_API_KEY,
-  DUMMY_OTHER_API_KEY,
-  DUMMY_OTHER_PROXY_URL,
+  OTHER_API_KEY,
+  OTHER_PROXY_URL,
   DUMMY_PROXY_URL,
   NOW,
   PolicyViolationError,
@@ -635,11 +635,11 @@ describe('NearIntentsSwidgeProtocol', () => {
     })
 
     test.each([
-      ['another base url', {}, { baseUrl: DUMMY_OTHER_PROXY_URL }],
-      ['another base url and the same API key', { apiKey: DUMMY_API_KEY }, { apiKey: DUMMY_API_KEY, baseUrl: DUMMY_OTHER_PROXY_URL }],
+      ['another base url', {}, { baseUrl: OTHER_PROXY_URL }],
+      ['another base url and the same API key', { apiKey: DUMMY_API_KEY }, { apiKey: DUMMY_API_KEY, baseUrl: OTHER_PROXY_URL }],
       ['an API key, where the sign-in had none', {}, { apiKey: DUMMY_API_KEY }],
       ['no API key, where the sign-in had one', { apiKey: DUMMY_API_KEY }, {}],
-      ['another API key', { apiKey: DUMMY_API_KEY }, { apiKey: DUMMY_OTHER_API_KEY }]
+      ['another API key', { apiKey: DUMMY_API_KEY }, { apiKey: OTHER_API_KEY }]
     ])('should not give the session to a protocol of the same account with %s, with zero requests', async (_, signInConfig, readConfig) => {
       const account = evmAccount()
       await createProtocol(account, signInConfig).authenticateConfidentialBalance()
@@ -665,15 +665,15 @@ describe('NearIntentsSwidgeProtocol', () => {
     test('should keep the API key and any fingerprint of it out of the serialised protocol and of errors', async () => {
       const account = evmAccount()
       await createProtocol(account, { apiKey: DUMMY_API_KEY }).authenticateConfidentialBalance()
-      const protocol = createProtocol(account, { baseUrl: DUMMY_OTHER_PROXY_URL, apiKey: DUMMY_API_KEY })
+      const protocol = createProtocol(account, { baseUrl: OTHER_PROXY_URL, apiKey: DUMMY_API_KEY })
 
       const error = await protocol.getConfidentialBalances().catch(caught => caught)
 
       // The refusal itself is tested above ('another base url and the same API key').
       expect(JSON.stringify(error)).toBe('{"name":"ConfidentialSwapError","reason":"CONFIDENTIAL_SESSION_REQUIRED"}')
       expect(JSON.stringify(protocol)).toBe('{"_account":{"disposed":false},' +
-        `"_config":{"retryDelayMs":0,"baseUrl":"${DUMMY_OTHER_PROXY_URL}"},` +
-        `"_client":{"baseUrl":"${DUMMY_OTHER_PROXY_URL}","timeoutMs":15000,"retries":2,"retryDelayMs":0},` +
+        `"_config":{"retryDelayMs":0,"baseUrl":"${OTHER_PROXY_URL}"},` +
+        `"_client":{"baseUrl":"${OTHER_PROXY_URL}","timeoutMs":15000,"retries":2,"retryDelayMs":0},` +
         '"_referral":"tether-wdk","_authenticated":true,"_feeCaps":{},' +
         `"_quoteSigningPublicKey":"${DEFAULT_QUOTE_SIGNING_PUBLIC_KEY}","_sourceChainCache":{}}`)
     })
@@ -953,7 +953,7 @@ describe('NearIntentsSwidgeProtocol', () => {
     })
 
     test('should drop the sessions of every base url and API key, from a protocol with yet another one', async () => {
-      const OTHER = { baseUrl: DUMMY_OTHER_PROXY_URL }
+      const OTHER = { baseUrl: OTHER_PROXY_URL }
       const account = evmAccount()
       await createProtocol(account).authenticateConfidentialBalance()
       await createProtocol(account, OTHER).authenticateConfidentialBalance()

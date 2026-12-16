@@ -509,7 +509,7 @@ export default class OneClickClient {
    * @throws {OneClickRequestError} If 1Click rejects the request as invalid (HTTP 400 or 422).
    * @throws {OneClickApiError} If the request fails with an error.
    * @throws {OneClickApiError} If the response has no access token.
-   * @throws {OneClickApiError} If the response has no lifetime ('expiresIn'), or one outside 60 to 86400 seconds.
+   * @throws {OneClickApiError} If the response has no lifetime ('expiresIn'), one that is not a number, or one outside 60 to 86400 seconds.
    */
   async authenticate (signedData) {
     const path = '/v0/auth/authenticate'
