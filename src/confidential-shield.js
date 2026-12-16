@@ -23,7 +23,7 @@ import { ReadOnlyAccountRequiredError, ValueError } from '@tetherto/wdk-wallet/p
 
 import { ConfidentialSwapError, ConfidentialSwapErrorReason } from './errors.js'
 import { getOwner, getSigningStandard, hasSigningStandard } from './confidential-signers.js'
-import { asRecord, correlationIdOf, isRecord } from './utils.js'
+import { asRecord, correlationIdOf } from './utils.js'
 
 /** @typedef {import('@tetherto/wdk-wallet').IWalletAccountReadOnly} IWalletAccountReadOnly */
 
@@ -149,8 +149,6 @@ export async function getShieldRecipient (account, recipient, method) {
  * @returns {ConfidentialSwapError | undefined} The mapped error, with the request details and the original as 'cause', or undefined if the error is not about authentication.
  */
 export function mapShieldRejection (error, sentSession) {
-  if (!isRecord(error)) return undefined
-
   const source = asRecord(error)
   const message = typeof source.apiMessage === 'string' ? source.apiMessage : ''
   const status = typeof source.status === 'number' ? source.status : undefined
