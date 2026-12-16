@@ -23,6 +23,8 @@ Branch `shield/s2` (NEAR Confidential Balance slice 2, shield, 2026-12-16): the 
 
 Branch `shield/s3` (NEAR Confidential Balance slice 3, spend: withdraw and private swap, 2026-12-16): the six skills were rerun on every file the slice changed; 0 new findings after the fixes listed in "NEAR Confidential Balance slice 3" below. M18 stays Cannot comply.
 
+Branch `shield/s5` (NEAR Confidential Balance red-team fixes, 2026-12-16): the six skills were run on every file the branch changed until each showed 0 findings (ten passes); see "NEAR Confidential Balance red-team fixes" below. M18 stays Cannot comply.
+
 Known upstream issue, being fixed by 1Click: quotes with Bitcoin on either side fail the 1Click signature check. The module keeps the check fail-closed and has no Bitcoin exception. This is not counted as a module violation.
 
 ## wdk-review-module
@@ -215,6 +217,27 @@ Coverage on shield/s4 (`npm run test:coverage`): 99.38% lines, 97.51% branches (
 
 Safety rules of the slices, each tested: the signed amount is the quote's `amountIn` and the receiver its deposit address for every variant (an exact-out intent for the requested output, and a private send intent paying the recipient directly, are refused with nothing signed); exact-out never signs when the balance read is below the quoted input; owner id recipients are checked before any request; `toIntentsBalance` makes zero requests; no live call (synthetic echoes signed with the test key).
 
+## NEAR Confidential Balance red-team fixes (branch shield/s5)
+
+Scope: the fixes of `../shielding-redteam.md` F1 to F12 (see `PLAN-AUDIT.md`, "NEAR Confidential Balance red-team fixes", for each finding and its commit). Files checked: `git diff shield/s4..HEAD -- src types tests examples index.js`: `src/confidential-intent.js`, `confidential-spend.js`, `confidential-signers.js`, `confidential-session.js`, `confidential-balance.js`, `one-click-client.js`, `intents-nonce.js`, `errors.js`, `near-intents-swidge-protocol.js` (`_spendOwner`, `_spend`, `_runSpend`, `_requestQuote`, session methods, typedefs, JSDoc), `index.js`, `types/index.d.ts`, `types/src/near-intents-swidge-protocol.d.ts`, `types/src/errors.d.ts`, `tests/confidential-spend.test.js`, `confidential-balance.test.js`, `confidential-shield.test.js`, `tests/support.js`, `tests/fixtures/confidential/hostile-payloads.json`, `tests/types/usage.ts`, `tests/bare/packed-flow.js`, `examples/private-send.js`. Method: each skill run by an independent reviewer over the diff (reading the skill in full), fixes, then reruns of every skill that still had findings, and two final runs of all six together, until each showed 0.
+
+| Skill | Pass 1 | Later passes (findings per pass) | Fixed in | Now |
+|---|---|---|---|---|
+| wdk-review-module | 1 (M3: a non-array `verifyingContracts` gives a TypeError, not ValueError) | 1 (pass 2: the check of contract names re-validates the literal-union type), then 0 at passes 3, 5, 6, 7, 8 | not changed for pass 1 (see below); pass 2 item fixed in `fixes from the WDK skill recheck` | 0 FAIL. M3, M4, M7, M14, M15, M17 PASS. M18 stays Cannot comply. |
+| wdk-review-errors | 1 (E1: same item as module pass 1) | 1 (pass 2, same as module), then 0 at passes 3, 5, 6, 7, 8 | as module | 0. New throws: `ValueError` (recipient, config), `SwidgeError` `SPEND_IN_PROGRESS`, `ConfidentialSwapError` `CONFIDENTIAL_INTENT_REJECTED`, `OneClickApiError` `INVALID_RESPONSE`, all declared and each with `@throws`. |
+| wdk-review-dts | 0 | 0 at passes 5, 6, 7, 8, 9 | | 0. New public: `ConfidentialVerifyingContract`, `maxIntentLifetimeMs`, `verifyingContracts`, `allowUnchecksummedRecipient`, `SPEND_IN_PROGRESS`; internal helpers have no declarations. |
+| wdk-review-jsdocs | 15 (R17 merged `@throws` x4, R32 rationale and live-test labels x6, R12/R13 types, R25 inline object, R4 template form, R28 wording, R18 missing `@see`) | 7, 3, 1, 1, 0, 2, 2, 1, 0 | `fixes from the WDK skill run` to `fix from the ninth WDK skill pass` | 0 (pass 10). |
+| wdk-review-tests | 10 (R2 count-only `sign` checks, R5 missing messages, R6 partial results, R11 missing variants, a test-side EIP-55 helper) | 4, 2, 2, 2, 1, 1, 0 | `fixes from the WDK skill run` to `fixes from the seventh WDK skill pass` | 0 (pass 8). Every new `@throws` tested through the public API with class, reason and exact message. |
+| code-of-conduct | 11 (C001 duplicated checks and magic numbers, C004 loose types, a flag-argument `dropSession`, T001, T003, T004) | 9, 5, 0, 0, 1, 0, 0 | `fixes from the WDK skill run` to `fixes from the sixth WDK skill pass` | 0 (pass 8). P001 noted as before. |
+
+Reviewer disagreement resolved by an existing rule: passes 1 of wdk-review-module (M3) and wdk-review-errors (E1) asked for an `Array.isArray` guard on `confidentialBalance.verifyingContracts`. Not done: code-of-conduct C005 ("Runtime null/type guards on already-typed parameters are redundant; do not write them") and the repo's recorded decision (CHANGELOG "No runtime checks of argument types any more", AGENTS "No runtime guards on typed arguments (WDK C005)"). The pass 2 reviewer of both skills agreed it is not a finding under C005 and wdk-review-errors E3. For the same reason the check that the list names only the two known contracts was removed (the type `ConfidentialVerifyingContract[]` guarantees it); only the empty list, which the type allows, throws `ValueError`.
+
+Existing tests changed because a red-team rule contradicts them are listed in `PLAN-AUDIT.md`. The skill passes also touched two pre-existing tests: the balance test "should send the API key along with the Bearer token" now uses the shared `DUMMY_API_KEY`, and the spend test helpers `signIn` and `signedInOwner` take the configuration of the session scope.
+
+Coverage on shield/s5 (`npm run test:coverage`): 99.41% lines, 97.64% branches (thresholds 99 / 94). `npm test`: 1231 passed (1107 at shield/s4, net 124 added; the existing tests changed for new rules are listed in `PLAN-AUDIT.md`, none deleted). `npm run lint`, `npm run check:types`, `npm run test:bare` and `npm run test:bare-packed` pass.
+
+Safety rules of the fixes, each tested: no payload with a repeated key, a `\u` escape, bytes around the object, a loose deadline, a deadline beyond the cap, an unversioned nonce, a memo or a verifying contract outside the setting is ever signed (`sign` not called, the request sequence ends at generate-intent); a private send never goes to a burn id, nor to a `0x` id without a checksum unless the caller allows it, before any request; a session token never goes to a base url or API key other than the one that opened it; a sign-in with a lifetime outside 1 minute to 24 hours keeps no session; "not executed" is reported only on 1Click's documented refusal; a second concurrent spend of an owner makes no request. No live call.
+
 ## Cannot comply
 
 These rules cannot be met without breaking a hard safety rule. The safety rule is kept; each item goes to Tether as a question.
@@ -239,4 +262,5 @@ Nothing else is left as FAIL. Open with Tether, not violations: P002 consensus o
 - shield/s2: a shield is one quote and one send with the same balance checks; `createShieldDeposit` sends nothing; Bitcoin stays fail-closed (see "NEAR Confidential Balance slice 2").
 - shield/s3: a spend reads the balance fresh before its one live quote, marks the deposit address used before generate-intent, signs only a payload the verifier passed, and calls generate-intent and submit-intent once each; a submission without a clear refusal is `INTENT_OUTCOME_UNKNOWN` with `id` (see "NEAR Confidential Balance slice 3").
 - shield/s4: spend variants keep the intent check (signed amount = `amountIn`, receiver = deposit address); exact-out checks the balance against the quoted input before generate-intent; a mix of amount options and a recipient that is not an owner id are refused before any request; moving to the public NEAR Intents balance is refused (see "NEAR Confidential Balance slices 4, 5 and 6").
+- shield/s5: the red-team fixes keep the signature fail-closed (the intent check refuses more, never less), one quote one send, the API key private (its fingerprint never leaves the client module), and no POST retried; the session token is scoped to its base url and API key (see "NEAR Confidential Balance red-team fixes").
 - No network in unit tests; no push.

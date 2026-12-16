@@ -440,6 +440,8 @@ Brief: Tyler's s5 brief, from `../shielding-redteam.md` (F1 to F12, ranked fix l
 | F11 session expiry from the server number (low) | fixed | `93bb541` | `src/one-click-client.js:authenticate` (60 to 86400 s) | 59, 86401, `1e400`, a string refused, no session kept; 60 and 86400 accepted |
 | F12 concurrent spends (low) | fixed (fail fast) | `96a66be` | `src/confidential-spend.js:withSpendLock`, `P:_spend`, `P:_runSpend`; reason `SPEND_IN_PROGRESS` | same owner refused with zero requests (also another account object), released after success and failure, another owner not blocked |
 
+Docs: `1e92aad`. Follow-up commits from the WDK skill passes (`b765028`, `d57c082`, `9c9bb25`, `570c4c7`, `343519c`, `b1c2a6a`, `fb3b2f2`, `b1c4467`, `913be47`, then the REVIEW-WDK commit): JSDoc, tests and small refactors. Behaviour changes in them: the not-an-owner-id check of a spend recipient moved from `checkSpendOptions` into `checkSendRecipient` (still before any request, now after the owner check); `dropSession` split from `dropAllSessions`; the F5 runtime check of contract names removed (C005, see the readings below). No rule was loosened otherwise.
+
 Plan points that were unclear, and the safer reading taken:
 
 - F1 scanner: `JSON.parse` still checks the syntax first; the scanner then reads the raw text for keys and escapes. A repeated key is refused even when both copies are equal. Keys are compared after decoding, so a key and its escaped form also count as repeated (escapes are refused anyway since F10).
