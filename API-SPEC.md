@@ -500,8 +500,9 @@ Base fields (`SwidgeCommonOptions`, `SwidgeExactInOptions`, `SwidgeExactOutOptio
 | `fromChain` | `string \| number` | The source chain (default: the `fromChain` configuration, else detected from the account). |
 | `swapType` | `NearIntentsSwapType` | `'FLEX_INPUT'` needs `fromTokenAmount`; `'EXACT_INPUT'` and `'EXACT_OUTPUT'` must match the amount option (default: the `swapType` configuration with `fromTokenAmount`, `'EXACT_OUTPUT'` with `toTokenAmount`). |
 | `confidential` | `boolean` | `true` for a confidential (`'basic'`) swap, `false` for a public one (default: the `confidential` configuration). |
-| `toConfidentialBalance` | `boolean` | `true` to deliver the output into the bound account's NEAR Confidential Balance instead of an address on `toChain`: a shield (section 11.8), or with `fromConfidentialBalance` a private swap (section 11.10). Needs `apiKey` or `baseUrl`, an exact-in amount, and a `recipient` that is unset or the owner id (default: `false`). |
-| `fromConfidentialBalance` | `boolean` | `true` to spend from the bound account's NEAR Confidential Balance with a signed intent instead of a chain send (section 11.10). `fromToken` is the 1Click asset id the balance holds. Without `toConfidentialBalance` it is a withdraw to `recipient` on `toChain` (both required). Needs `apiKey` or `baseUrl` and `fromTokenAmount`; `fromChain` and `refundAddress` do not apply (default: `false`). |
+| `toConfidentialBalance` | `boolean` | `true` to deliver the output into a NEAR Confidential Balance instead of an address on `toChain`: a shield into the bound account's balance (section 11.8; exact-in, `recipient` unset or the owner id), or with `fromConfidentialBalance` a private swap inside the balance (section 11.10) or a private send to another owner id (section 11.13). Needs `apiKey` or `baseUrl` (default: `false`). |
+| `fromConfidentialBalance` | `boolean` | `true` to spend from the bound account's NEAR Confidential Balance with a signed intent instead of a chain send (section 11.10). `fromToken` is the 1Click asset id the balance holds. Without `toConfidentialBalance` it is a withdraw to `recipient` on `toChain` (both required). Exact-in, exact-out, or on `swidge` the whole balance of `fromToken` with `useMaxAmount` (section 11.12); not `FLEX_INPUT`. Needs `apiKey` or `baseUrl`; `fromChain` and `refundAddress` do not apply (default: `false`). |
+| `toIntentsBalance` | `boolean` | Not supported: `true` throws `ValueError` before any request (section 11.14). |
 
 ### 5.4 `MaxSwidgeAmountOptions`
 
@@ -1133,32 +1134,32 @@ What is public: the deposit on the source chain (sender, amount, time), and the 
 ### 11.9 Limitations
 
 - Experimental: not yet run against live 1Click. The payload, nonce and signature formats follow the 1Click OpenAPI and the NEAR Intents SDK; live tests will confirm them.
-- Spends in this release: withdraw (`DESTINATION_CHAIN`) and private swap into the own balance, `EXACT_INPUT` only. Not yet: a private send to another owner (needs the owner id checks of a later release), exact-out and max. spends, and moving the balance to the public NEAR Intents balance (`INTENTS`). Shielding into another owner's balance is not supported.
+- Spends in this release: withdraw (`DESTINATION_CHAIN`), private swap into the own balance and private send to another owner id (`CONFIDENTIAL_INTENTS`), exact-in, exact-out, and on `swidge` a max. spend. Not supported: `FLEX_INPUT` spends, a max. spend on `quoteSwidge`, a swap into another owner's balance (a private send keeps the token), moving the balance to the public NEAR Intents balance (`INTENTS`, section 11.14), and shielding into another owner's balance.
 - Spend: no live spend has run yet. The intent shape the verifier accepts is the one the near.com app checks before it signs; the verifying contract is accepted as `intents.near` or `intents.far` until 1Click confirms which one it uses. A spend quote with a deposit memo is refused.
 - Shield: the need for the session token on a shield quote, and the assets 1Click shields, are not confirmed. A refused asset is `OneClickRequestError`.
 - Gasless and gas-free variants of the EVM, Solana and Tron wallets are not tested as owners. A wrapper class must keep the `WalletAccountEvm`, `WalletAccountSolana` or `WalletAccountTron` name prefix.
 - Confidential, not anonymous: the owner id is the account's public address, and the transfers into and out of the balance are public on their chains.
 
-### 11.10 Spend: withdraw and private swap
+### 11.10 Spend: withdraw, private swap and private send
 
 A spend takes funds out of the bound account's NEAR Confidential Balance. It is a 1Click quote whose deposit comes from the balance, executed as an intent the account signs, not as a chain transaction.
 
-| | Withdraw | Private swap |
-|---|---|---|
-| Call | `swidge({ fromConfidentialBalance: true, fromToken, toToken, toChain, recipient, fromTokenAmount })` | `swidge({ fromConfidentialBalance: true, toConfidentialBalance: true, fromToken, toToken, fromTokenAmount })` |
-| Quote | `depositType` and `refundType` `CONFIDENTIAL_INTENTS`, `refundTo` the owner id, `recipientType` `DESTINATION_CHAIN`, `recipient` the given address (checked on `toChain`) | the same, with `recipientType` `CONFIDENTIAL_INTENTS` and the owner id as `recipient` |
-| Tokens | `fromToken`: the 1Click asset id the balance holds. `toToken`: resolved on `toChain` | `toToken`: a 1Click asset id, or a token on `toChain` if set; not the same asset as `fromToken` |
+| | Withdraw | Private swap | Private send (11.13) |
+|---|---|---|---|
+| Call | `swidge({ fromConfidentialBalance: true, fromToken, toToken, toChain, recipient, fromTokenAmount })` | `swidge({ fromConfidentialBalance: true, toConfidentialBalance: true, fromToken, toToken, fromTokenAmount })` | `swidge({ fromConfidentialBalance: true, toConfidentialBalance: true, fromToken, toToken: fromToken, recipient: <owner id>, fromTokenAmount })` |
+| Quote | `depositType` and `refundType` `CONFIDENTIAL_INTENTS`, `refundTo` the owner id, `recipientType` `DESTINATION_CHAIN`, `recipient` the given address (checked on `toChain`) | the same, with `recipientType` `CONFIDENTIAL_INTENTS` and the owner id as `recipient` | the same, with `recipientType` `CONFIDENTIAL_INTENTS` and the other owner id as `recipient` |
+| Tokens | `fromToken`: the 1Click asset id the balance holds. `toToken`: resolved on `toChain` | `toToken`: a 1Click asset id, or a token on `toChain` if set; not the same asset as `fromToken` | `toToken`: the same asset as `fromToken` |
 
-Common: `swapType` `EXACT_INPUT`, `confidentiality` `'basic'`, `apiKey` or `baseUrl` required, refused with a `quoteProvider` and keyless (before any request). `toTokenAmount`, `useMaxAmount`, `FLEX_INPUT`, `confidential: false`, `fromChain` and `refundAddress` throw `ValueError`. A private swap's `recipient` must be unset or the owner id. The echo check covers `depositType`, `refundType`, `refundTo`, `recipientType` and `recipient` like every echoed field.
+Common: `confidentiality` `'basic'`, `apiKey` or `baseUrl` required, refused with a `quoteProvider` and keyless (before any request). The amount is `fromTokenAmount` (`EXACT_INPUT`), `toTokenAmount` (`EXACT_OUTPUT`) or, on `swidge` only, `useMaxAmount` (section 11.12). `FLEX_INPUT`, a `swapType` that does not match the amount option, `confidential: false`, `fromChain`, `refundAddress` and `toIntentsBalance: true` throw `ValueError`. A spend into a balance with a `recipient` that is not an owner id throws `ValueError` before any request. The echo check covers `swapType`, `amount`, `depositType`, `refundType`, `refundTo`, `recipientType` and `recipient` like every echoed field.
 
-`quoteSwidge` with these options is a dry preview: no session needed (the token is sent when the account has a valid one), no balance read, nothing signed, no network fee.
+`quoteSwidge` with these options is a dry preview: no session needed (the token is sent when the account has a valid one), no balance read, nothing signed, no network fee. Because it reads no balance, it refuses `useMaxAmount` (`ValueError`): quote the amount `getConfidentialBalances()` returns instead.
 
 `swidge`, in order, each request once:
 
 1. Option, setup and owner checks; the account must be able to sign and not be disposed. Fee caps of the call are validated.
-2. The token list; the quote request is built.
-3. A fresh balance read (`GET /v0/account/balances`) with the account's session (with `cacheSession: false`, a new sign-in). If the balance holds less than `fromTokenAmount` of `fromToken`: `SwidgeError` `INSUFFICIENT_TOKEN_BALANCE`, no quote.
-4. One live quote (`POST /v0/quote`) with the read's token as Bearer, verified (signature, echo, amounts). The deposit address must be a NEAR account id; a quote with a deposit memo is refused (`QuoteVerificationError` `INVALID_RESPONSE`). Deadline and age (`QuoteExpiredError`), `minAmountOut` and fee caps are checked. There is no network fee item: the account pays none, so a `maxNetworkFeeBps` cap passes.
+2. The token list; tokens and recipient are resolved.
+3. A fresh balance read (`GET /v0/account/balances`) with the account's session (with `cacheSession: false`, a new sign-in). Exact-in: if the balance holds less than `fromTokenAmount` of `fromToken`, `SwidgeError` `INSUFFICIENT_TOKEN_BALANCE`, no quote. Exact-out and max.: if it holds none of `fromToken`, the same error, no quote. A max. spend takes the amount held as `fromTokenAmount`. The quote request is built.
+4. One live quote (`POST /v0/quote`) with the read's token as Bearer, verified (signature, echo, amounts). The deposit address must be a NEAR account id; a quote with a deposit memo is refused (`QuoteVerificationError` `INVALID_RESPONSE`). Deadline and age (`QuoteExpiredError`) and `minAmountOut` are checked. Exact-out: if the balance read of step 3 holds less than the quote's `amountIn`, `SwidgeError` `INSUFFICIENT_TOKEN_BALANCE`, nothing signed. Then the fee caps. There is no network fee item: the account pays none, so a `maxNetworkFeeBps` cap passes.
 5. The deposit address is marked used for this process (`QuoteAlreadyUsedError` if it already was). From here, the quote is never used again, whatever happens next.
 6. `POST /v0/generate-intent` `{ type: 'swap_transfer', standard, signerId: <owner id>, depositAddress }`.
 7. The payload check of 11.11. Any deviation: `ConfidentialSwapError` `CONFIDENTIAL_INTENT_REJECTED`, nothing signed.
@@ -1198,6 +1199,63 @@ The payload string must decode to a JSON object with exactly the fields `deadlin
 
 Any failure throws `ConfidentialSwapError` `CONFIDENTIAL_INTENT_REJECTED` with the rule in the message and the generation's `correlationId`; `account.sign` is not called. The payload is never re-serialised: the string that passed the check is the string the account signs and the string that is submitted (1Click rejects any byte difference). The nonce's inner layout is not checked: 1Click and the intents contract own it, and a wrong nonce is a refused intent, not a different transfer.
 
+### 11.12 Exact-out, max. and min. output of a spend
+
+Each variant was added only because the intent check of 11.11 still binds the signature to the verified quote: the signed amount must equal the quote's `amountIn`, and the receiver must equal the quote's deposit address. Neither rule depends on the swap type.
+
+| Variant | Option | What changes | Why it is safe |
+|---|---|---|---|
+| Exact-out | `toTokenAmount` (`swapType` `EXACT_OUTPUT`, optional) | The quote request has `swapType: 'EXACT_OUTPUT'` and `amount` the output. The quote's `amountIn` is the input the balance pays. | The quote check already requires `amountOut >= amount` and `minAmountIn <= amountIn` for exact-out quotes. The signed transfer is exactly `amountIn`. If 1Click needs less, the rest is refunded to `refundTo` with `refundType` `CONFIDENTIAL_INTENTS`: back into the balance, not to a chain. The balance must hold some of `fromToken` before the live quote and at least `amountIn` after it, else nothing is signed. |
+| Max. | `useMaxAmount: true`, `swidge` only | The input is the amount of `fromToken` in the fresh balance read, as an exact-in spend. There is no gas to keep back: a spend pays no network fee. | It is an exact-in spend of an amount the module read just before. If the balance moves before the intent executes, the intents contract refuses the transfer; nothing else can be spent. `quoteSwidge` refuses it because it never reads the balance (it needs no session). |
+| Min. output | `minAmountOut` | Nothing in the request. The quote's `minAmountOut` must be at least the option, for withdraws, private swaps and private sends, on `quoteSwidge` and on `swidge` before the intent is generated (`SwidgeError` `COULD_NOT_MET_THRESHOLD`). | A local check of the verified quote; nothing is signed when it fails. |
+
+`FLEX_INPUT` stays refused: with a flexible input the transfer 1Click generates might not be the quote's `amountIn`, and the module signs only an exact amount.
+
+### 11.13 Private send to another owner
+
+`swidge({ fromConfidentialBalance: true, toConfidentialBalance: true, fromToken, toToken, recipient, fromTokenAmount })` with `recipient` another owner id moves `fromToken` from the bound account's NEAR Confidential Balance into the balance of that owner id. It is the private swap of 11.10 with another recipient: the same quote type (`CONFIDENTIAL_INTENTS` to `CONFIDENTIAL_INTENTS`), the same intent check, the same signature and submission.
+
+Recipient rules, checked before any request (`ValueError` otherwise):
+
+| Recipient | Accepted form |
+|---|---|
+| EVM owner (erc191) | `0x` and 40 hex characters. Lower case, upper case, or mixed case with a valid EIP-55 checksum. Sent in lower case. |
+| Tron owner (tip191) | `0x` and the 20 address bytes as 40 hex characters (what the Tron owner's `getConfidentialAccountId()` returns), with the same case rule. A Tron `T...` address is refused. |
+| Solana owner (raw_ed25519) | 64 lowercase hex characters (the public key). A Solana base58 address is refused. |
+| Anything else | Refused: a NEAR account name, a wrong length, a wrong EIP-55 checksum. |
+
+The module cannot tell an EVM owner id from a Tron owner id (same form), and it does not ask 1Click whether the id has ever authenticated. The id is the recipient's own: get it from the recipient's `getConfidentialAccountId()`.
+
+- Same asset: `toToken` must be `fromToken`. A swap into another owner's balance is refused (`ValueError`): 1Click classifies a confidential transfer by the same asset on both sides, and a swap to another owner is not a flow this module was built for.
+- Self send: `recipient` equal to the owner id (any accepted case) is a private swap and needs another token; the same asset into the own balance is refused as a no-op (`ValueError`).
+- Exact-out and `minAmountOut` work as in 11.12; `useMaxAmount` on `swidge` sends the whole balance of the token.
+
+What a private send reveals:
+
+- The amounts and timing of every shield are public (11.8). A private send hides only the move inside the balance.
+- It is only as private as 1Click: 1Click and the operators of the private shard see the sender, the recipient, the token and the amount.
+- The recipient must already control the NEAR Confidential Balance of that owner id: it is the account whose wallet signs for that id (EVM, Tron or Solana key). Funds sent to an id nobody controls cannot be spent, and the module cannot detect that.
+
+### 11.14 Public NEAR Intents balance: not supported
+
+Moving funds from a NEAR Confidential Balance into a public NEAR Intents balance (1Click `recipientType` `INTENTS`) is not offered. The option `toIntentsBalance: true` on `quoteSwidge` or `swidge` (for any swidge, not only spends) throws `ValueError` before any request.
+
+Why: the NEAR Intents Agent API refuses moves from a confidential balance back to the public balance (`public_balance_exit_only`), and whether 1Click keeps the `CONFIDENTIAL_INTENTS` to `INTENTS` route for partners is an open question to 1Click. Until 1Click confirms it, the module offers no flow that could stop working or strand funds in a balance the user does not expect. Withdraw to an address on a chain instead (11.10).
+
+### 11.15 Bridge style: USDT from chain A to chain B
+
+Two ways, both through `swidge`:
+
+| | Option A: confidential swap | Option B: through the NEAR Confidential Balance |
+|---|---|---|
+| Calls | One: `swidge({ fromToken, toToken, toChain, recipient, fromTokenAmount, confidential: true })` from the account on chain A. | Two: a shield on chain A (`toConfidentialBalance: true`, 11.8), later a withdraw (`fromConfidentialBalance: true`, `toChain`, `recipient`, 11.10). |
+| Setup | `apiKey` or `baseUrl` (keyless is public only). | `apiKey` or `baseUrl`, an EVM, Solana or Tron owner account, and a session (`authenticateConfidentialBalance()`) for the withdraw. |
+| Signatures | The deposit transaction only. | The shield deposit, the sign-in message, and the intent of the withdraw. |
+| What is public | The deposit on chain A and the payout on chain B, close in time and amount. | The shield deposit and the payout, each at its own time and amount; the shield names the owner id on `intents.near`. |
+| Costs | The fees the quote shows. | The fees each of the two quotes shows. |
+
+Option A is the default recommendation: one call, one quote, no session and no intent signature. Option B is for a user who wants the time gap: the funds wait in the balance, and the withdraw can go out later, in other amounts, to another chain. In exchange the user pays the fees of two quotes, signs a sign-in message and an intent with the owner account, and exposes the owner id in the shield. Neither option hides the deposit or the payout.
+
 ## 12. Rationale (non-normative)
 
 - Swidge base class: every third-party routed provider in Tether's module list is a swidge module, and swidge covers swaps and bridges with one quote and status model.
@@ -1214,4 +1272,7 @@ Any failure throws `ConfidentialSwapError` `CONFIDENTIAL_INTENT_REJECTED` with t
 - Shield refused with a `quoteProvider`: the provider receives only the request body, so it cannot carry the session token without handing the token to the integrator's backend.
 - Spend as a swidge option: a withdraw or private swap moves funds and returns a `SwidgeResult` whose `id` is the deposit address, so status, waiting and the base error contract work unchanged; only the execution step (a signed intent instead of a send) differs.
 - Spend balance short as `SwidgeError` `INSUFFICIENT_TOKEN_BALANCE`: the base swidge contract already declares it, so callers written against `SwidgeProtocol` handle it; a new `ConfidentialSwapError` reason would hide a balance error behind a provider error.
+- Spend variants bound to the intent check: exact-out, max. and min. output were added only because they keep the two rules that make signing safe (signed amount = the quote's `amountIn`, receiver = the quote's deposit address); `FLEX_INPUT` would loosen the amount rule, so it stays refused.
+- Private send recipients checked locally: an owner id is a bare hex string with no chain context, so a typo or a chain address in the wrong form would send funds to an id nobody controls. The module accepts only the owner id forms of the supported families, checks EIP-55 when the case is mixed, and keeps the token as is.
+- `INTENTS` recipient refused: 1Click has not confirmed the route stays, and a related NEAR Intents API already refuses it; an option that throws keeps the refusal explicit instead of silent.
 - Unknown submission outcomes: only the three 1Click messages that say the signature was not accepted count as a refusal. Everything else after the signature is reported as possibly executed, because a signed intent that reached 1Click can settle, and reporting it as failed could lead to a second spend.
