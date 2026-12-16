@@ -445,7 +445,7 @@ Docs: `1e92aad`. Follow-up commits from the WDK skill passes (`b765028`, `d57c08
 Plan points that were unclear, and the safer reading taken:
 
 - F1 scanner: `JSON.parse` still checks the syntax first; the scanner then reads the raw text for keys and escapes. A repeated key is refused even when both copies are equal. Keys are compared after decoding, so a key and its escaped form also count as repeated (escapes are refused anyway since F10).
-- F2 checksum: an id with no letters has no checksum either, so it needs the option too. The owner's own id is exempt (a private swap). `getConfidentialAccountId()` keeps returning lowercase (public API unchanged), so a recipient who shares that value needs the option or must give the EIP-55 form; docs say so. Accepting a Tron `T...` address (it has a base58check checksum) as a recipient would remove that friction for Tron owners; not done here (it changes the refused-format rule of S5), left for Tyler. Burn patterns: a `0x` id below `0x10000` (zero, precompiles, `0x...dEaD`), `0xdead` plus zeros, one repeated hex digit; Solana: all-zero and one repeated digit (the brief named only all-zero; a repeated digit is not a usable key either).
+- F2 checksum: an id with no letters has no checksum either, so it needs the option too. The owner's own id is exempt (a private swap). `getConfidentialAccountId()` keeps returning lowercase (public API unchanged), so a recipient who shares that value needs the option or must give the EIP-55 form; docs say so. Accepting a Tron `T...` address (it has a base58check checksum) as a recipient would remove that friction for Tron owners; not done here (it changes the refused-format rule of S5), left for Tyler. Done in s6 (see below). Burn patterns: a `0x` id below `0x10000` (zero, precompiles, `0x...dEaD`), `0xdead` plus zeros, one repeated hex digit; Solana: all-zero and one repeated digit (the brief named only all-zero; a repeated digit is not a usable key either).
 - F3 fingerprint: SHA-256 of a module prefix plus the key, not an HMAC with a per-process random key: the fingerprint never leaves the process, the key is high entropy, and the balance tests mock `randomBytes`. Only the 401 of a scope drops that scope; dispose and `clearConfidentialSession()` drop every scope.
 - F4: the cap is checked after the quote deadline rule, so a deadline past both reports the quote deadline. Range 1 to 3600000 ms, like `sessionDeadlineMs`.
 - F5: `verifyingContracts` is typed as a list of the two known contracts, so for typed callers the setting can narrow but never widen the check. A runtime check of the names was added first and then removed in the skill run: the type already guarantees it, and WDK C005 forbids re-validating a typed parameter (the repo's recorded decision). An empty list, which the type allows, throws `ValueError`. A plain JS caller who writes another contract name only loosens their own setting.
@@ -476,6 +476,47 @@ Waits for a live test (never against mainnet funds for F1):
 - F6: the exact HTTP statuses and messages of submit-intent for a bad signature, a used nonce and an expired deadline.
 - F8: the layout of a real generated nonce (salt, deadline field).
 - F9: whether 1Click ever sends a memo on a spend intent, and whether it uses it.
+
+## NEAR Confidential Balance s6: ready for the mainnet tests (branch shield/s6, 2026-12-16)
+
+Brief: `../shielding-s6-brief.md`. Branch from shield/s5; main untouched. Skill results: `REVIEW-WDK.md`, "NEAR Confidential Balance s6".
+
+| Brief step | Status | Where | Tests |
+|---|---|---|---|
+| 1 Private send to a Tron `T...` address | done | `src/confidential-signers.js:parseOwnerId` (a valid `isTronAddress` is read as its `0x` owner id, the same derivation as the Tron owner's `getOwner`), `hasOwnerIdChecksum` (a `T...` address counts as checksummed, base58check); `src/confidential-spend.js:checkSendRecipient` (message); JSDoc, `types/`, README "Private send", API-SPEC 11.13, CHANGELOG, AGENTS | `confidential-spend.test.js` > private send: quote and swidge to `TRON.address` send `TRON.accountId` without `allowUnchecksummedRecipient`; a Tron owner's own `T...` address is its own id (same asset refused as a no-op); the Tron zero address is a burn id (quote and swidge, zero requests); a `T...` address with a wrong checksum is not an owner id (replaces the old "Tron base58 address" refusal case) |
+| 2 Mainnet harness L1 to L9 | done, outside the repo | `../mainnet-harness/shield/` (not committed here): `run.mjs`, `cases/L1` to `L9`, `config.json`, `install.mjs` (npm pack, tarball install), `lib/` (gates, guards, results), README "NEAR Confidential Balance tests" | `../mainnet-harness/shield/selftest/` |
+| 3 Harness self test without network | written, NOT RUN yet: running scripts in the harness folder needed an approval the build session did not have. The harness files pass `standard`. Run `node --test shield/selftest/` from `../mainnet-harness` after `npm run test:bare-packed` here | `../mainnet-harness/shield/selftest/shield.test.mjs`, fakes adapted from `tests/bare/packed-flow.js` | every L test dry and live against fakes, stop rule, gates, secret scan |
+| 4 Live-only checklist | done | below | |
+
+L numbering: the brief's order is used (L1 sign-in, L2 dry shield quote, L3 shield, L4 withdraw, L5 private swap, L6 exact-out, L7 private send, L8 `createShieldDeposit`, L9 Tron or Solana sign-in). `../shielding-build-plan.md` section 5 numbers the same tests differently (its L2 shield is L3 here, its L3 private swap is L5, its L4 withdraw is L4 here and stays the gate, its L5 Tron `createShieldDeposit` is L8 here on Arbitrum, its L6 and L7 are L7 and L9, its L8 Core run and L9 BTC dry quotes have no L test here). Older refs in this file to "L3" for the verifying contract mean the first live spend, now L4.
+
+### Live-only checklist, mapped to the L tests
+
+Tick each item from the results files Tyler sends back (`../mainnet-harness/shield/results/`). "Observed" names the results field.
+
+- [ ] L1: erc191 sign-in works with our partner key; empty balance; `X-API-Key` on the auth and balance requests is harmless (slice 1 open points). Observed: `session.secondsToExpiry`, `balance.entries`.
+- [ ] L2, L3: Q2, does a shield quote need the session (Bearer)? Observed: `Q2 shield quote without a session` (L2), `Q2 live shield quote carried the session` (L3).
+- [ ] L3, L8: first real shield quotes and credits (slice 2 open points); Q6 for USDT0 on Arbitrum. Observed: `balance asset id after a USDT0 shield`, `matches config tokens.balanceUsdt`, credited amount.
+- [ ] L4 (the gate): a withdraw completes; `GET /v0/status?depositAddress=` tracks a spend to completion (slice 3). Observed: `finalStatus`, payout tx hash.
+- [ ] L4: F5 and Q1, which verifying contract 1Click uses. Then pin `DEFAULT_VERIFYING_CONTRACTS` (code change). Observed: `intent.verifyingContract (Q1, F5)`.
+- [ ] L4: F4, 1Click's real intent deadline; decide whether the 10-minute `maxIntentLifetimeMs` default stays. Observed: `intent.deadline (F4)`, `intent.secondsToDeadline (F4)`.
+- [ ] L4: F8, the layout of a real generated nonce. Observed: `intent.nonceHeader (F8)` (magic, version, salt).
+- [ ] L4 to L7: F9, does 1Click send a memo on a spend intent. Observed: `intent.memo (F9)` (any memo is refused before signing, so a memo shows as a failed test).
+- [ ] L4: the generate-intent payload shape for a CONFIDENTIAL_INTENTS source (slice 3: field order, treasury token id). Observed: `intent.topLevelKeys`, `intent.kind`, `intent.tokens`.
+- [ ] L4: the spend deposit address is a NEAR account id, with no memo (slice 3). Observed: `spend deposit address (a NEAR account id?)`.
+- [ ] L4 to L7: Q2 for spends, the Bearer on the live spend quote is accepted. Observed: `Q2 live spend quote carried the session`.
+- [ ] L4 to L7: F6, submit-intent statuses and messages. Observed: `submitIntent.httpStatus (F6)`, `submitIntent.message (F6)`. Only a failure shows the refusal codes; the L tests never send a bad signature on purpose, so the codes for a bad signature, a used nonce and an expired deadline stay open unless a test fails that way.
+- [ ] L5: a private swap inside the balance (C_I to C_I, same owner).
+- [ ] L6: an exact-out spend signs `amountIn` and refunds the unused input into the balance (slice 4). Observed: `exact-out: balance went down by`, `exact-out: quoted input (signed)`, `exact-out: unused input refunded into the balance`.
+- [ ] L7: C_I to C_I to another owner id is accepted, and generate-intent returns the same `imt:` transfer to the deposit address (slice 4). With `secondOwnerId` unset the recipient is an EVM owner. A Solana owner id or a Tron `T...` address as recipient is covered only if Tyler sets `secondOwnerId` to one (then the harness cannot read that balance itself).
+- [ ] L8: `createShieldDeposit` paid by another account credits the owner.
+- [ ] L9: raw_ed25519 (Solana) or tip191 (Tron) sign-in and balance read. Spends by these owners are not in the L tests.
+- [ ] Not in L1 to L9: F1 (does the contract or the private shard refuse duplicate keys: testnet only, never mainnet funds), F2 (can 1Click tell whether an owner id ever signed in: a question for 1Click), F3 (is the session token bound to the partner key: needs a second key), F4 second half (can a refused or timed-out intent still execute later: needs a deliberate failure), Q3 BTC, Q5 C_I to INTENTS, app fees on confidential quotes (the harness sends none), the credited asset of an Ethereum USDT shield (bridge option B example), the 401 wording for a revoked token.
+
+### Run notes
+
+- The harness loads the module from the packed tarball: `install.mjs` runs `npm pack` in this repo (the tarball goes to `../mainnet-harness/shield/pkg`, so this tree stays clean) and installs it there; every results file names the tarball, its sha256 and the commit. The self test can also use the packed install `npm run test:bare-packed` leaves in `tmp/` (git-ignored).
+- Live runs are gated three ways: `--live` plus `NEAR_INTENTS_MAINNET_TEST=1`, prerequisites in `results/state.json` (nothing after L4 runs until L4 passed), and caps from `config.json` (code ceilings 10 per test and 50 in total; shipped config 16.5 of 25).
 
 ## Out of scope for code
 

@@ -238,6 +238,23 @@ Coverage on shield/s5 (`npm run test:coverage`): 99.41% lines, 97.64% branches (
 
 Safety rules of the fixes, each tested: no payload with a repeated key, a `\u` escape, bytes around the object, a loose deadline, a deadline beyond the cap, an unversioned nonce, a memo or a verifying contract outside the setting is ever signed (`sign` not called, the request sequence ends at generate-intent); a private send never goes to a burn id, nor to a `0x` id without a checksum unless the caller allows it, before any request; a session token never goes to a base url or API key other than the one that opened it; a sign-in with a lifetime outside 1 minute to 24 hours keeps no session; "not executed" is reported only on 1Click's documented refusal; a second concurrent spend of an owner makes no request. No live call.
 
+## NEAR Confidential Balance s6 (branch shield/s6)
+
+Scope: a private send accepts a Tron `T...` address as the recipient (read as its `0x` owner id, counted as checksummed). Files checked: `git diff shield/s5..HEAD -- src types tests`: `src/confidential-signers.js` (`parseOwnerId`, `hasOwnerIdChecksum`, new `tronOwnerId`), `src/confidential-spend.js` (`checkSendRecipient`), `src/near-intents-swidge-protocol.js` and `types/src/near-intents-swidge-protocol.d.ts` (`@throws` text), `tests/confidential-spend.test.js`. The mainnet harness is outside the repository and was not reviewed with the skills. Method: all six skills run by one independent reviewer over the diff (reading each skill in full), fixes, then a recheck by the same reviewer.
+
+| Skill | Pass 1 | Fixed in | Recheck | Now |
+|---|---|---|---|---|
+| wdk-review-module | 0 | | 0 | 0 FAIL. M3, M14, M17 PASS; M18 stays Cannot comply. |
+| wdk-review-errors | 0 | | 0 | 0. No new throw; a `T...` decode error cannot occur (`isTronAddress` checks it first, E3). |
+| wdk-review-dts | 0 | | 0 | 0. Changed texts mirrored by hand; no new public type. |
+| wdk-review-jsdocs | 2 (R28 `@returns` tautology on `tronOwnerId`; R32 recipient format prose on the `toConfidentialBalance` typedef) | `fixes from the WDK skill run` | 0 | 0. The accepted recipient forms are stated on the `quoteSwidge` and `swidge` `@throws`. |
+| wdk-review-tests | 1 (R3 a separate Tron zero address test repeating the burn id table) | `fixes from the WDK skill run` | 0 | 0. The Tron zero address is a row of the shared burn id table (quote and swidge). |
+| code-of-conduct | 1 (C001 the burn message copied, same site) | `fixes from the WDK skill run` | 0 | 0. P001 noted as before. |
+
+Totals: pass 1 found 4, the recheck found 0; now 0 new (M18 stays Cannot comply).
+
+Coverage on shield/s6 (`npm run test:coverage`): 99.42% lines, 97.64% branches (thresholds 99 / 94). `npm test`: 1236 passed (1231 at shield/s5; 5 added; the "Tron base58 address" not-an-owner-id case now uses a `T...` address with a wrong checksum). `npm run lint`, `npm run check:types`, `npm run test:bare` and `npm run test:bare-packed` pass.
+
 ## Cannot comply
 
 These rules cannot be met without breaking a hard safety rule. The safety rule is kept; each item goes to Tether as a question.
@@ -263,4 +280,5 @@ Nothing else is left as FAIL. Open with Tether, not violations: P002 consensus o
 - shield/s3: a spend reads the balance fresh before its one live quote, marks the deposit address used before generate-intent, signs only a payload the verifier passed, and calls generate-intent and submit-intent once each; a submission without a clear refusal is `INTENT_OUTCOME_UNKNOWN` with `id` (see "NEAR Confidential Balance slice 3").
 - shield/s4: spend variants keep the intent check (signed amount = `amountIn`, receiver = deposit address); exact-out checks the balance against the quoted input before generate-intent; a mix of amount options and a recipient that is not an owner id are refused before any request; moving to the public NEAR Intents balance is refused (see "NEAR Confidential Balance slices 4, 5 and 6").
 - shield/s5: the red-team fixes keep the signature fail-closed (the intent check refuses more, never less), one quote one send, the API key private (its fingerprint never leaves the client module), and no POST retried; the session token is scoped to its base url and API key (see "NEAR Confidential Balance red-team fixes").
+- shield/s6: a Tron `T...` recipient is accepted only with a valid base58check checksum, and the burn id check runs on the decoded owner id (the Tron zero address is refused); the signed intent still goes to the quote's deposit address.
 - No network in unit tests; no push.
