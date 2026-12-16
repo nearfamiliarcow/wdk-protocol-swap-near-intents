@@ -1,0 +1,1314 @@
+// Copyright 2026 Defuse Labs
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// NEAR Confidential Balance, slice 3: spend from the balance (withdraw and private swap). 1Click
+// is the fetch router of support.js; quotes are synthetic echoes signed with the test key, and
+// generate-intent answers with the payload near.com accepts, built from each test's live quote.
+// The owners are dummy accounts that sign with throwaway keys made here; every signature is
+// checked independently with @noble/curves. No network, nothing is sent anywhere.
+
+import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals'
+
+import { ed25519 } from '@noble/curves/ed25519.js'
+import { secp256k1 } from '@noble/curves/secp256k1.js'
+import { sha256 } from '@noble/hashes/sha2.js'
+import { keccak_256 as keccak256 } from '@noble/hashes/sha3.js'
+import { base58, base58check, hex } from '@scure/base'
+
+import NearIntentsSwidgeProtocol, {
+  AccountRequiredError,
+  ConfidentialSwapError,
+  DisposalError,
+  InvalidTokenError,
+  MaximumFeeExceededError,
+  OneClickApiError,
+  OneClickRequestError,
+  ProviderError,
+  QuoteAlreadyUsedError,
+  QuoteExpiredError,
+  QuoteVerificationError,
+  ReadOnlyAccountRequiredError,
+  SwidgeError,
+  ValueError
+} from '../index.js'
+
+import {
+  ARB_USDC,
+  ARB_USDC_ASSET,
+  CONFIDENTIAL_TREASURY,
+  DUMMY_API_KEY,
+  DUMMY_INTENT_NONCE,
+  DUMMY_PROXY_URL,
+  DUMMY_QUOTE_DEADLINE,
+  EVM_ADDRESS,
+  NOW,
+  PolicyViolationError,
+  REQUEST_DEADLINE,
+  TEST_SIGNING_PUBLIC_KEY,
+  fetchInit,
+  generateIntentResponse,
+  jsonResponse,
+  loadFixture,
+  nextSpendDepositAddress,
+  postedBodies,
+  quoteRequestBody,
+  quoteResponse,
+  routeFetch,
+  spendPayload,
+  statusResponse,
+  useFixedClock
+} from './support.js'
+
+const fetchMock = jest.fn()
+
+const getAddressMock = jest.fn()
+const getBalanceMock = jest.fn()
+const getTokenBalanceMock = jest.fn()
+const quoteTransferMock = jest.fn()
+const sendTransactionMock = jest.fn()
+const transferMock = jest.fn()
+const signMock = jest.fn()
+const quoteProviderMock = jest.fn()
+
+const WALLET_MOCKS = [getAddressMock, getBalanceMock, getTokenBalanceMock, quoteTransferMock, sendTransactionMock, transferMock, signMock, quoteProviderMock]
+
+// Dummy wallet accounts: the module detects the family from the class name.
+
+class DummyWalletAccountReadOnly {
+  constructor () {
+    this.disposed = false
+  }
+
+  getAddress () { return getAddressMock() }
+  getBalance () { return getBalanceMock() }
+  getTokenBalance (token) { return getTokenBalanceMock(token) }
+  quoteTransfer (options) { return quoteTransferMock(options) }
+}
+
+class DummyWalletAccount extends DummyWalletAccountReadOnly {
+  sendTransaction (tx) { return sendTransactionMock(tx) }
+  transfer (options) { return transferMock(options) }
+  sign (message) { return signMock(message) }
+}
+
+class WalletAccountEvm extends DummyWalletAccount {}
+class WalletAccountSolana extends DummyWalletAccount {}
+class WalletAccountTron extends DummyWalletAccount {}
+class WalletAccountBtc extends DummyWalletAccount {}
+class WalletAccountReadOnlyEvm extends DummyWalletAccountReadOnly {}
+
+const utf8 = (text) => new TextEncoder().encode(text)
+
+/** The keccak256 hash of an EIP-191 style message with the 'Ethereum' or 'TRON' prefix. */
+function prefixedHash (prefix, text) {
+  const message = utf8(text)
+  return keccak256(new Uint8Array([...utf8(`\x19${prefix} Signed Message:\n${message.length}`), ...message]))
+}
+
+/** Signs like wdk-wallet-evm and wdk-wallet-tron: 0x r s v, with v 27 or 28. */
+function signRecoverable (prefix, key, text) {
+  const recovered = secp256k1.sign(prefixedHash(prefix, text), key, { prehash: false, format: 'recovered' })
+  return `0x${hex.encode(recovered.subarray(1))}${(recovered[0] + 27).toString(16)}`
+}
+
+/** Recovers the 0x address of a 'secp256k1:' MultiPayload signature over an EIP-191 style message. */
+function recoverSigner (prefix, payload, signature) {
+  const bytes = base58.decode(signature.slice('secp256k1:'.length))
+  const recovered = new Uint8Array([bytes[64], ...bytes.subarray(0, 64)])
+  const publicKey = secp256k1.Point.fromBytes(secp256k1.recoverPublicKey(recovered, prefixedHash(prefix, payload), { prehash: false })).toBytes(false)
+  return `0x${hex.encode(keccak256(publicKey.subarray(1)).subarray(12))}`
+}
+
+/** Converts a wallet's 0x r s v signature to the 1Click format: base58 of r, s and v - 27. */
+function toMultiPayloadSignature (walletSignature) {
+  const bytes = hex.decode(walletSignature.slice(2))
+  bytes[64] -= 27
+  return `secp256k1:${base58.encode(bytes)}`
+}
+
+// The throwaway keys of the three owner families, made here.
+
+const EVM_KEY = sha256(utf8('dummy-evm-key'))
+const EVM_ID = `0x${hex.encode(keccak256(secp256k1.getPublicKey(EVM_KEY, false).subarray(1)).subarray(12))}`
+
+const SOLANA_SEED = sha256(utf8('dummy-solana-key'))
+const SOLANA_PUBLIC_KEY = ed25519.getPublicKey(SOLANA_SEED)
+
+const TRON_KEY = sha256(utf8('dummy-tron-key'))
+const TRON_BYTES = new Uint8Array([0x41, ...keccak256(secp256k1.getPublicKey(TRON_KEY, false).subarray(1)).subarray(12)])
+
+const EVM = {
+  Account: WalletAccountEvm,
+  address: EVM_ID.toUpperCase().replace('0X', '0x'),
+  accountId: EVM_ID,
+  standard: 'erc191',
+  sign: (text) => signRecoverable('Ethereum', EVM_KEY, text),
+  signedBy: (payload, signedData) => recoverSigner('Ethereum', payload, signedData.signature)
+}
+
+const SOLANA = {
+  Account: WalletAccountSolana,
+  address: base58.encode(SOLANA_PUBLIC_KEY),
+  accountId: hex.encode(SOLANA_PUBLIC_KEY),
+  standard: 'raw_ed25519',
+  sign: (text) => hex.encode(ed25519.sign(utf8(text), SOLANA_SEED)),
+  signedBy: (payload, signedData) => ed25519.verify(base58.decode(signedData.signature.slice('ed25519:'.length)), utf8(payload), base58.decode(signedData.public_key.slice('ed25519:'.length)))
+    ? hex.encode(base58.decode(signedData.public_key.slice('ed25519:'.length)))
+    : 'dummy-invalid-signature'
+}
+
+const TRON = {
+  Account: WalletAccountTron,
+  address: base58check(sha256).encode(TRON_BYTES),
+  accountId: `0x${hex.encode(TRON_BYTES.subarray(1))}`,
+  standard: 'tip191',
+  sign: (text) => signRecoverable('TRON', TRON_KEY, text),
+  signedBy: (payload, signedData) => recoverSigner('TRON', payload, signedData.signature)
+}
+
+const DUMMY_ACCESS_TOKEN = loadFixture('confidential/auth-response.json').accessToken
+const SUBMITTED = loadFixture('confidential/submit-intent.json')
+
+/** The assets of the NEAR Confidential Balance fixture: 5 USDT on NEAR and 1.25 USDC on Arbitrum. */
+const NEAR_USDT_ASSET = 'nep141:usdt.tether-token.near'
+const NEAR_USDC_ASSET = 'nep141:17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6ad2011e36133a1'
+
+/** The recorded Base USDC to Arbitrum USDC quotes the router echoes (amounts and withdrawal fee). */
+const LIVE_QUOTE = loadFixture('quote-live-base-usdc-arb-usdc.json')
+const DRY_QUOTE = loadFixture('quote-dry-base-usdc-arb-usdc.json')
+
+const GENERATE_CORRELATION_ID = 'dummy-generate-correlation-id'
+
+/** A withdraw of 2 USDT from the balance to USDC at another EVM wallet on Arbitrum. */
+const WITHDRAW = { fromConfidentialBalance: true, fromToken: NEAR_USDT_ASSET, toToken: ARB_USDC, toChain: 'arbitrum', fromTokenAmount: 2_000_000n, recipient: EVM_ADDRESS }
+
+/** A private swap of 2 USDT to USDC on NEAR, inside the balance. */
+const PRIVATE_SWAP = { fromConfidentialBalance: true, toConfidentialBalance: true, fromToken: NEAR_USDT_ASSET, toToken: NEAR_USDC_ASSET, fromTokenAmount: 2_000_000n }
+
+/** The quote request of WITHDRAW, for the EVM owner. */
+function withdrawRequest (overrides = {}) {
+  return quoteRequestBody({
+    originAsset: NEAR_USDT_ASSET,
+    depositType: 'CONFIDENTIAL_INTENTS',
+    destinationAsset: ARB_USDC_ASSET,
+    amount: '2000000',
+    refundTo: EVM.accountId,
+    refundType: 'CONFIDENTIAL_INTENTS',
+    recipient: EVM_ADDRESS,
+    recipientType: 'DESTINATION_CHAIN',
+    ...overrides
+  })
+}
+
+/** The quote request of PRIVATE_SWAP, for the EVM owner. */
+function privateSwapRequest (overrides = {}) {
+  return withdrawRequest({ destinationAsset: NEAR_USDC_ASSET, recipient: EVM.accountId, recipientType: 'CONFIDENTIAL_INTENTS', ...overrides })
+}
+
+const URL_OF = {
+  tokens: `${DUMMY_PROXY_URL}/v0/tokens`,
+  quote: `${DUMMY_PROXY_URL}/v0/quote`,
+  balances: `${DUMMY_PROXY_URL}/v0/account/balances`,
+  generate: `${DUMMY_PROXY_URL}/v0/generate-intent`,
+  submit: `${DUMMY_PROXY_URL}/v0/submit-intent`
+}
+
+const PROTOCOL_FEE = { type: 'protocol', amount: 5_300n, token: ARB_USDC_ASSET, chain: 'arb', included: true, description: '1Click withdrawal fee.' }
+
+/** DUMMY_QUOTE_DEADLINE and REQUEST_DEADLINE in unix seconds. */
+const QUOTE_EXPIRY = 1_797_426_000
+const REQUEST_EXPIRY = 1_797_424_200
+
+/** The live quote the router answered last, and the owner the generated intents are for. */
+let liveQuote
+let owner
+
+/** Answers quotes with echoes; a live quote gets a fresh NEAR implicit deposit address and is kept. */
+function spendQuote (request) {
+  const response = quoteResponse(request, { depositAddress: request.dry ? undefined : nextSpendDepositAddress() })
+  if (!request.dry) liveQuote = response
+  return response
+}
+
+/** Routes 1Click with spend defaults: echo quotes, and the expected intent for the live quote. */
+function routeSpend (handlers = {}) {
+  routeFetch(fetchMock, {
+    quote: spendQuote,
+    generateIntent: () => generateIntentResponse(spendPayload(liveQuote, owner.accountId), owner.standard),
+    ...handlers
+  })
+}
+
+/**
+ * The token list cache is keyed by the fetch function, which every test shares: a zero ttl makes
+ * each protocol fetch the token list, so that every test sees the same requests.
+ */
+function createProtocol (account, config = {}) {
+  return new NearIntentsSwidgeProtocol(account, {
+    fetch: fetchMock,
+    baseUrl: DUMMY_PROXY_URL,
+    quoteSigningPublicKey: TEST_SIGNING_PUBLIC_KEY,
+    retryDelayMs: 0,
+    tokenCacheTtlMs: 0,
+    ...config
+  })
+}
+
+/** Stubs an owner account whose wallet signs with its throwaway key. */
+function ownerAccount (family = EVM, Account = family.Account) {
+  owner = family
+  getAddressMock.mockResolvedValue(family.address)
+  signMock.mockImplementation(async (text) => family.sign(text))
+  return new Account()
+}
+
+/** Opens a session for the account through a protocol of its own, then forgets those calls. */
+async function signIn (account) {
+  await createProtocol(account).authenticateConfidentialBalance()
+  fetchMock.mockClear()
+  signMock.mockClear()
+}
+
+/** An EVM owner with a session. */
+async function signedInOwner (family = EVM) {
+  const account = ownerAccount(family)
+  await signIn(account)
+  return account
+}
+
+function expectFetchCalls (...calls) {
+  expect(fetchMock).toHaveBeenCalledTimes(calls.length)
+  calls.forEach((call, index) => expect(fetchMock).toHaveBeenNthCalledWith(index + 1, ...call))
+}
+
+/** The URLs the fetch mock was called with, in order. */
+function fetchedUrls () {
+  return fetchMock.mock.calls.map(([url]) => url)
+}
+
+/** Asserts that the account's wallet did nothing but give its address (and sign, if 'signed'). */
+function expectNoChainActivity () {
+  expect(getBalanceMock).not.toHaveBeenCalled()
+  expect(getTokenBalanceMock).not.toHaveBeenCalled()
+  expect(quoteTransferMock).not.toHaveBeenCalled()
+  expect(sendTransactionMock).not.toHaveBeenCalled()
+  expect(transferMock).not.toHaveBeenCalled()
+}
+
+async function expectRejection (promise, ErrorClass, fields) {
+  await expect(promise).rejects.toBeInstanceOf(ErrorClass)
+  await expect(promise).rejects.toMatchObject(fields)
+}
+
+/**
+ * Awaits a rejection, then asserts its class and the fields `fieldsOf()` returns once it settled
+ * (the fields may name the live quote of the call).
+ */
+async function expectSettledRejection (promise, ErrorClass, fieldsOf) {
+  const error = await promise.then(() => undefined, caught => caught)
+  expect(error).toBeInstanceOf(ErrorClass)
+  expect(error).toMatchObject(fieldsOf())
+  return error
+}
+
+/** Asserts a rejection made before any request: the error class, reason and message, zero requests, nothing signed or sent. */
+async function expectRefused (promise, ErrorClass, fields) {
+  await expectRejection(promise, ErrorClass, fields)
+  expect(fetchMock).not.toHaveBeenCalled()
+  expect(signMock).not.toHaveBeenCalled()
+  expectNoChainActivity()
+}
+
+/** Serialises a value with bigints as strings, to search it for secrets. */
+function serialised (value) {
+  return JSON.stringify(value, (_, item) => typeof item === 'bigint' ? item.toString() : item)
+}
+
+beforeEach(() => {
+  useFixedClock()
+  fetchMock.mockReset()
+  for (const mock of WALLET_MOCKS) mock.mockReset()
+  liveQuote = undefined
+  owner = EVM
+  routeSpend()
+})
+
+afterEach(() => {
+  jest.useRealTimers()
+})
+
+describe('NearIntentsSwidgeProtocol', () => {
+  describe('quoteSwidge with fromConfidentialBalance', () => {
+    const DRY_WITHDRAW_QUOTE = {
+      fromTokenAmount: 2_000_000n,
+      toTokenAmount: BigInt(DRY_QUOTE.quote.amountOut),
+      toTokenAmountMin: BigInt(DRY_QUOTE.quote.minAmountOut),
+      fees: [PROTOCOL_FEE],
+      estimatedDuration: 34,
+      expiry: REQUEST_EXPIRY,
+      minAmountIn: 2_000_000n,
+      swapType: 'EXACT_INPUT',
+      confidential: true,
+      confidentiality: 'basic',
+      networkFeeMode: 'sponsored',
+      appFeesEchoed: [],
+      networkFeeEstimate: { available: false, reason: 'UNSUPPORTED' },
+      correlationId: DRY_QUOTE.correlationId
+    }
+
+    test('should quote a withdraw from the balance, with the session as Bearer and no network fee', async () => {
+      const protocol = createProtocol(await signedInOwner())
+
+      const quote = await protocol.quoteSwidge(WITHDRAW)
+
+      expectFetchCalls([URL_OF.tokens, fetchInit('GET')], [URL_OF.quote, fetchInit('POST', { body: withdrawRequest(), bearer: DUMMY_ACCESS_TOKEN })])
+      expect(quote).toEqual(DRY_WITHDRAW_QUOTE)
+      expect(signMock).not.toHaveBeenCalled()
+      expectNoChainActivity()
+    })
+
+    test('should quote a withdraw without a session, as a preview without Bearer', async () => {
+      const protocol = createProtocol(ownerAccount())
+
+      const quote = await protocol.quoteSwidge(WITHDRAW)
+
+      expectFetchCalls([URL_OF.tokens, fetchInit('GET')], [URL_OF.quote, fetchInit('POST', { body: withdrawRequest() })])
+      expect(quote).toEqual(DRY_WITHDRAW_QUOTE)
+    })
+
+    test('should quote with a read-only account', async () => {
+      const protocol = createProtocol(ownerAccount(EVM, WalletAccountReadOnlyEvm))
+
+      const quote = await protocol.quoteSwidge(WITHDRAW)
+
+      expect(postedBodies(fetchMock, '/v0/quote')).toEqual([withdrawRequest()])
+      expect(quote).toEqual(DRY_WITHDRAW_QUOTE)
+    })
+
+    test('should quote a private swap into the own balance, with the owner id as recipient', async () => {
+      const protocol = createProtocol(await signedInOwner())
+
+      const quote = await protocol.quoteSwidge(PRIVATE_SWAP)
+
+      expectFetchCalls([URL_OF.tokens, fetchInit('GET')], [URL_OF.quote, fetchInit('POST', { body: privateSwapRequest(), bearer: DUMMY_ACCESS_TOKEN })])
+      expect(quote).toEqual({ ...DRY_WITHDRAW_QUOTE, fees: [{ ...PROTOCOL_FEE, token: NEAR_USDC_ASSET, chain: 'near' }] })
+    })
+
+    test("should resolve the private swap's 'toToken' on 'toChain' when it is set", async () => {
+      const protocol = createProtocol(await signedInOwner())
+
+      await protocol.quoteSwidge({ ...PRIVATE_SWAP, toToken: ARB_USDC, toChain: 'arbitrum', recipient: EVM.address })
+
+      expect(postedBodies(fetchMock, '/v0/quote')).toEqual([privateSwapRequest({ destinationAsset: ARB_USDC_ASSET })])
+    })
+
+    test.each([
+      ['a Solana owner (hex of the public key)', SOLANA],
+      ['a Tron owner (0x and the 20 address bytes)', TRON]
+    ])('should refund into the balance of %s', async (_, family) => {
+      const protocol = createProtocol(ownerAccount(family))
+
+      await protocol.quoteSwidge(WITHDRAW)
+
+      expect(postedBodies(fetchMock, '/v0/quote')).toEqual([withdrawRequest({ refundTo: family.accountId })])
+    })
+
+    test('should send the configured app fees and quote waiting time with a spend', async () => {
+      const APP_FEES = [{ recipient: 'dummy-fees.near', fee: 10 }]
+      const protocol = createProtocol(ownerAccount(), { appFees: APP_FEES, quoteWaitingTimeMs: 2_000 })
+
+      const quote = await protocol.quoteSwidge(WITHDRAW)
+
+      expect(postedBodies(fetchMock, '/v0/quote')).toEqual([withdrawRequest({ appFees: APP_FEES, quoteWaitingTimeMs: 2_000 })])
+      expect(quote.appFeesEchoed).toEqual(APP_FEES)
+      expect(quote.fees).toEqual([PROTOCOL_FEE, { type: 'affiliate', amount: 2_000n, token: NEAR_USDT_ASSET, chain: 'near', included: true, description: 'App fee of 10 bps for dummy-fees.near.' }])
+    })
+
+    test.each([
+      ['depositType', { depositType: 'ORIGIN_CHAIN' }, "the quote's depositType 'ORIGIN_CHAIN' is not the requested 'CONFIDENTIAL_INTENTS'"],
+      ['refundType', { refundType: 'ORIGIN_CHAIN' }, "the quote's refundType 'ORIGIN_CHAIN' is not the requested 'CONFIDENTIAL_INTENTS'"],
+      ['refundTo', { refundTo: EVM_ADDRESS }, `the quote's refundTo '${EVM_ADDRESS}' is not the requested '${EVM_ID}'`],
+      ['recipientType', { recipientType: 'CONFIDENTIAL_INTENTS' }, "the quote's recipientType 'CONFIDENTIAL_INTENTS' is not the requested 'DESTINATION_CHAIN'"]
+    ])('should refuse a quote whose echoed %s differs (QUOTE_MISMATCH)', async (_, quoteRequest, problem) => {
+      routeSpend({ quote: (request) => quoteResponse(request, { quoteRequest }) })
+      const protocol = createProtocol(ownerAccount())
+
+      await expectRejection(protocol.quoteSwidge(WITHDRAW), QuoteVerificationError, {
+        reason: 'QUOTE_MISMATCH',
+        message: `Unusable 1Click quote: ${problem}. (correlationId: ${DRY_QUOTE.correlationId}) Nothing was sent.`
+      })
+    })
+
+    test("should throw a ConfidentialSwapError 'CONFIDENTIAL_SESSION_REQUIRED' if 1Click demands user authentication", async () => {
+      routeSpend({ quote: () => jsonResponse({ message: 'User authentication is required for confidential intent quotes' }, 401) })
+      const protocol = createProtocol(ownerAccount())
+
+      await expectRejection(protocol.quoteSwidge(WITHDRAW), ConfidentialSwapError, {
+        reason: 'CONFIDENTIAL_SESSION_REQUIRED',
+        status: 401,
+        message: '1Click requires a session for this account: call authenticateConfidentialBalance() first, then quote again (User authentication is required for confidential intent quotes). Nothing was sent.'
+      })
+    })
+
+    test("should throw a SwidgeError 'COULD_NOT_MET_THRESHOLD' if the quoted min. output is below 'minAmountOut'", async () => {
+      const protocol = createProtocol(ownerAccount())
+
+      await expectRejection(protocol.quoteSwidge({ ...WITHDRAW, minAmountOut: 5_000_000n }), SwidgeError, {
+        reason: 'COULD_NOT_MET_THRESHOLD',
+        message: "The quoted minimum output 4944241 is below the 'minAmountOut' option 5000000."
+      })
+    })
+
+    test('should throw a ReadOnlyAccountRequiredError without an account, before any request', async () => {
+      const protocol = createProtocol(undefined)
+
+      await expectRefused(protocol.quoteSwidge(WITHDRAW), ReadOnlyAccountRequiredError, {
+        message: 'quoteSwidge() requires a wallet account to spend from its NEAR Confidential Balance.'
+      })
+    })
+
+    test("should throw a ConfidentialSwapError 'CONFIDENTIAL_OWNER_UNSUPPORTED' for a Bitcoin account, before any request", async () => {
+      getAddressMock.mockResolvedValue('bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq')
+      const protocol = createProtocol(new WalletAccountBtc())
+
+      await expectRefused(protocol.quoteSwidge(WITHDRAW), ConfidentialSwapError, {
+        reason: 'CONFIDENTIAL_OWNER_UNSUPPORTED',
+        message: 'This account has no NEAR Confidential Balance: only EVM, Solana and Tron accounts can own one. Nothing was sent.'
+      })
+    })
+
+    test("should throw a ConfidentialSwapError 'CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED' with a quote provider, before any request", async () => {
+      const protocol = createProtocol(ownerAccount(), { baseUrl: undefined, quoteProvider: quoteProviderMock })
+
+      await expectRefused(protocol.quoteSwidge(WITHDRAW), ConfidentialSwapError, {
+        reason: 'CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED',
+        message: "quoteSwidge() cannot spend from a NEAR Confidential Balance with a 'quoteProvider': the session token is never handed to it. Configure 'apiKey' or a 'baseUrl' proxy instead. Nothing was sent."
+      })
+      expect(quoteProviderMock).not.toHaveBeenCalled()
+    })
+
+    test("should throw a ConfidentialSwapError 'CONFIDENTIAL_AUTHENTICATION_REQUIRED' keyless, before any request", async () => {
+      const protocol = createProtocol(ownerAccount(), { baseUrl: undefined })
+
+      await expectRefused(protocol.quoteSwidge(WITHDRAW), ConfidentialSwapError, {
+        reason: 'CONFIDENTIAL_AUTHENTICATION_REQUIRED',
+        message: "quoteSwidge() needs a 1Click partner key to spend from a NEAR Confidential Balance: configure 'apiKey', or a 'baseUrl' proxy that adds one. Nothing was sent."
+      })
+    })
+
+    test.each([
+      ["'toTokenAmount'", { fromTokenAmount: undefined, toTokenAmount: 2_000_000n }, "A spend from a NEAR Confidential Balance is exact-in: use 'fromTokenAmount', not 'toTokenAmount' or 'useMaxAmount'."],
+      ["'useMaxAmount'", { fromTokenAmount: undefined, useMaxAmount: true }, "A spend from a NEAR Confidential Balance is exact-in: use 'fromTokenAmount', not 'toTokenAmount' or 'useMaxAmount'."],
+      ['the FLEX_INPUT swap type', { swapType: 'FLEX_INPUT' }, "A spend from a NEAR Confidential Balance supports only the swap type 'EXACT_INPUT', not 'FLEX_INPUT'."],
+      ["'confidential: false'", { confidential: false }, "A spend from a NEAR Confidential Balance is always confidential: remove 'confidential: false'."],
+      ["'fromChain'", { fromChain: 'arbitrum' }, "A spend from a NEAR Confidential Balance has the balance as its source and refunds into it: remove 'fromChain' and 'refundAddress'."],
+      ["'refundAddress'", { refundAddress: EVM_ADDRESS }, "A spend from a NEAR Confidential Balance has the balance as its source and refunds into it: remove 'fromChain' and 'refundAddress'."],
+      ["a withdraw without 'toChain'", { toChain: undefined }, "A withdraw from a NEAR Confidential Balance needs 'toChain' and 'recipient': the chain and the address that receive the output."],
+      ["a withdraw without 'recipient'", { recipient: undefined }, "A withdraw from a NEAR Confidential Balance needs 'toChain' and 'recipient': the chain and the address that receive the output."],
+      ["a blank 'recipient'", { recipient: ' ' }, "The 'recipient' option must not be empty."]
+    ])('should throw a ValueError for %s, before any request', async (_, overrides, message) => {
+      const protocol = createProtocol(ownerAccount())
+
+      await expectRefused(protocol.quoteSwidge({ ...WITHDRAW, ...overrides }), ValueError, { message })
+    })
+
+    test.each([
+      ["a 'fromToken' that is a contract address", { ...WITHDRAW, fromToken: ARB_USDC },"The 'fromToken' option of a spend from a NEAR Confidential Balance must be a 1Click asset id as getConfidentialBalances() returns it, e.g. 'nep141:usdt.tether-token.near'."],
+      ["a malformed 'fromToken' asset id", { ...WITHDRAW, fromToken: 'nep141:' },"The 'fromToken' option of a spend from a NEAR Confidential Balance must be a 1Click asset id as getConfidentialBalances() returns it, e.g. 'nep141:usdt.tether-token.near'."],
+      ["a private swap 'toToken' that is a contract address, without 'toChain'", { ...PRIVATE_SWAP, toToken: ARB_USDC }, "The 'toToken' option of a spend from a NEAR Confidential Balance must be a 1Click asset id as getConfidentialBalances() returns it, e.g. 'nep141:usdt.tether-token.near', or set 'toChain'."],
+      ['a withdraw recipient that is not an address on the destination chain', { ...WITHDRAW, recipient: 'dummy-not-an-address' }, "The recipient 'dummy-not-an-address' is not a valid address on 'arb'."],
+      ['a private swap to another owner', { ...PRIVATE_SWAP, recipient: EVM_ADDRESS }, `A private swap delivers into the account's own NEAR Confidential Balance ('${EVM_ID}'); sending to another owner is not supported yet: remove the 'recipient' option '${EVM_ADDRESS}'.`],
+      ['a private swap into the same asset', { ...PRIVATE_SWAP, toToken: NEAR_USDT_ASSET }, 'A private swap needs another token: the source and destination are the same asset in the same NEAR Confidential Balance.']
+    ])('should throw a ValueError for %s, before the quote', async (_, options, message) => {
+      const protocol = createProtocol(ownerAccount())
+
+      await expectRejection(protocol.quoteSwidge(options), ValueError, { message })
+      expect(fetchedUrls()).toEqual([URL_OF.tokens])
+    })
+
+    test('should throw an InvalidTokenError for an asset 1Click does not list, before the quote', async () => {
+      const protocol = createProtocol(ownerAccount())
+
+      await expectRejection(protocol.quoteSwidge({ ...WITHDRAW, fromToken: 'nep141:dummy-unlisted.near' }), InvalidTokenError, {
+        message: "1Click lists no asset 'nep141:dummy-unlisted.near'."
+      })
+      expect(fetchedUrls()).toEqual([URL_OF.tokens])
+    })
+  })
+
+  describe('swidge with fromConfidentialBalance', () => {
+    /** The result of a spend of 2 USDT whose live quote is `quote`. */
+    function spendResult (quote, overrides = {}) {
+      return {
+        id: quote.quote.depositAddress,
+        hash: undefined,
+        hashType: 'intent',
+        fees: [PROTOCOL_FEE],
+        transactions: [],
+        fromTokenAmount: 2_000_000n,
+        toTokenAmount: BigInt(LIVE_QUOTE.quote.amountOut),
+        toTokenAmountMin: BigInt(LIVE_QUOTE.quote.minAmountOut),
+        depositAddress: quote.quote.depositAddress,
+        depositMemo: undefined,
+        swapType: 'EXACT_INPUT',
+        minAmountIn: 2_000_000n,
+        confidential: true,
+        confidentiality: 'basic',
+        networkFeeMode: 'sponsored',
+        appFeesEchoed: [],
+        depositSubmitted: true,
+        depositSubmitError: undefined,
+        correlationId: SUBMITTED.correlationId,
+        quoteSignature: quote.signature,
+        quoteResponse: quote,
+        expiry: QUOTE_EXPIRY,
+        estimatedDuration: 34,
+        requoted: false,
+        initialFromTokenAmount: undefined,
+        intentHash: SUBMITTED.intentHash,
+        ...overrides
+      }
+    }
+
+    /** The generate-intent request for the live quote and the owner. */
+    function generateRequest (family = EVM) {
+      return { type: 'swap_transfer', standard: family.standard, signerId: family.accountId, depositAddress: liveQuote.quote.depositAddress }
+    }
+
+    /** The payload string generate-intent returned. */
+    function generatedPayload () {
+      return JSON.stringify(spendPayload(liveQuote, owner.accountId))
+    }
+
+    test('should withdraw: read the balance, quote, then generate, verify, sign and submit the intent once each', async () => {
+      const protocol = createProtocol(await signedInOwner())
+
+      const result = await protocol.swidge(WITHDRAW)
+
+      const payload = generatedPayload()
+      expect(signMock).toHaveBeenCalledTimes(1)
+      expect(signMock).toHaveBeenCalledWith(payload)
+      const signature = toMultiPayloadSignature(await signMock.mock.results[0].value)
+      expectFetchCalls(
+        [URL_OF.tokens, fetchInit('GET')],
+        [URL_OF.balances, fetchInit('GET', { bearer: DUMMY_ACCESS_TOKEN })],
+        [URL_OF.quote, fetchInit('POST', { body: withdrawRequest({ dry: false }), bearer: DUMMY_ACCESS_TOKEN })],
+        [URL_OF.generate, fetchInit('POST', { body: generateRequest() })],
+        [URL_OF.submit, fetchInit('POST', { body: { type: 'swap_transfer', signedData: { standard: 'erc191', payload, signature } } })]
+      )
+      expect(recoverSigner('Ethereum', payload, signature)).toBe(EVM.accountId)
+      expect(result).toEqual(spendResult(liveQuote))
+      expectNoChainActivity()
+    })
+
+    test('should swap privately inside the balance', async () => {
+      const protocol = createProtocol(await signedInOwner())
+
+      const result = await protocol.swidge(PRIVATE_SWAP)
+
+      expect(postedBodies(fetchMock, '/v0/quote')).toEqual([privateSwapRequest({ dry: false })])
+      expect(postedBodies(fetchMock, '/v0/submit-intent')).toEqual([{
+        type: 'swap_transfer',
+        signedData: { standard: 'erc191', payload: generatedPayload(), signature: toMultiPayloadSignature(await signMock.mock.results[0].value) }
+      }])
+      expect(result).toEqual(spendResult(liveQuote, { fees: [{ ...PROTOCOL_FEE, token: NEAR_USDC_ASSET, chain: 'near' }] }))
+    })
+
+    test.each([
+      ['an EVM owner (erc191)', EVM],
+      ['a Solana owner (raw_ed25519, with its public key)', SOLANA],
+      ['a Tron owner (tip191)', TRON]
+    ])('should generate the intent for and sign it with %s', async (_, family) => {
+      const protocol = createProtocol(await signedInOwner(family))
+
+      await protocol.swidge(WITHDRAW)
+
+      expect(postedBodies(fetchMock, '/v0/generate-intent')).toEqual([generateRequest(family)])
+      const [{ signedData }] = postedBodies(fetchMock, '/v0/submit-intent')
+      expect(signedData.payload).toBe(generatedPayload())
+      expect(signedData.standard).toBe(family.standard)
+      expect(family.signedBy(signedData.payload, signedData)).toBe(family.accountId)
+    })
+
+    test('should send the Solana public key with a raw_ed25519 intent', async () => {
+      const protocol = createProtocol(await signedInOwner(SOLANA))
+
+      await protocol.swidge(WITHDRAW)
+
+      const [{ signedData }] = postedBodies(fetchMock, '/v0/submit-intent')
+      expect(signedData).toEqual({
+        standard: 'raw_ed25519',
+        payload: generatedPayload(),
+        public_key: `ed25519:${SOLANA.address}`,
+        signature: `ed25519:${base58.encode(hex.decode(await signMock.mock.results[0].value))}`
+      })
+    })
+
+    test("should send 'X-API-Key' and no Bearer on generate-intent and submit-intent", async () => {
+      const protocol = createProtocol(await signedInOwner(), { apiKey: DUMMY_API_KEY })
+
+      await protocol.swidge(WITHDRAW)
+
+      expect(fetchMock.mock.calls.map(([url, init]) => [url, init.headers])).toEqual([
+        [URL_OF.tokens, { Accept: 'application/json', 'X-API-Key': DUMMY_API_KEY }],
+        [URL_OF.balances, { Accept: 'application/json', 'X-API-Key': DUMMY_API_KEY, Authorization: `Bearer ${DUMMY_ACCESS_TOKEN}` }],
+        [URL_OF.quote, { Accept: 'application/json', 'Content-Type': 'application/json', 'X-API-Key': DUMMY_API_KEY, Authorization: `Bearer ${DUMMY_ACCESS_TOKEN}` }],
+        [URL_OF.generate, { Accept: 'application/json', 'Content-Type': 'application/json', 'X-API-Key': DUMMY_API_KEY }],
+        [URL_OF.submit, { Accept: 'application/json', 'Content-Type': 'application/json', 'X-API-Key': DUMMY_API_KEY }]
+      ])
+    })
+
+    test.each([
+      ["'intents.near' as the verifying contract", { verifying_contract: 'intents.near' }],
+      ["'intents.far' as the verifying contract", { verifying_contract: 'intents.far' }],
+      ['a deadline equal to the quote deadline', { deadline: DUMMY_QUOTE_DEADLINE }],
+      ['a deadline one second from now', { deadline: '2026-12-16T12:00:01.000Z' }],
+      ['a transfer with a memo', { memo: 'dummy-memo' }]
+    ])('should sign an intent with %s', async (_, overrides) => {
+      const intentOf = (quote) => {
+        const payload = spendPayload(quote, EVM.accountId)
+        const { memo, ...fields } = overrides
+        if (memo !== undefined) payload.intents[0].memo = memo
+        return { ...payload, ...fields }
+      }
+      routeSpend({ generateIntent: () => generateIntentResponse(intentOf(liveQuote)) })
+      const protocol = createProtocol(await signedInOwner())
+
+      const result = await protocol.swidge(WITHDRAW)
+
+      const payload = JSON.stringify(intentOf(liveQuote))
+      expect(signMock).toHaveBeenCalledWith(payload)
+      expect(postedBodies(fetchMock, '/v0/submit-intent')[0].signedData.payload).toBe(payload)
+      expect(result.intentHash).toBe(SUBMITTED.intentHash)
+    })
+
+    test('should sign the exact payload string, with its spacing and key order unchanged', async () => {
+      const spaced = (quote) => {
+        const transfer = `{ "tokens": { "imt:${CONFIDENTIAL_TREASURY}:${NEAR_USDT_ASSET}": "2000000" }, "receiver_id": "${quote.quote.depositAddress}", "intent": "transfer" }`
+        return `{ "verifying_contract": "intents.far", "signer_id": "${EVM.accountId}", "nonce": "${DUMMY_INTENT_NONCE}", "intents": [ ${transfer} ], "deadline": "${DUMMY_QUOTE_DEADLINE}" }`
+      }
+      routeSpend({ generateIntent: () => generateIntentResponse(spaced(liveQuote)) })
+      const protocol = createProtocol(await signedInOwner())
+
+      await protocol.swidge(WITHDRAW)
+
+      expect(signMock).toHaveBeenCalledWith(spaced(liveQuote))
+      expect(postedBodies(fetchMock, '/v0/submit-intent')[0].signedData.payload).toBe(spaced(liveQuote))
+    })
+
+    test('should fall back to the correlation ids of the generation and the quote if 1Click returns none', async () => {
+      routeSpend({
+        generateIntent: () => ({ intent: { standard: 'erc191', payload: generatedPayload() } }),
+        submitIntent: () => ({ intentHash: SUBMITTED.intentHash })
+      })
+      const protocol = createProtocol(await signedInOwner())
+
+      const result = await protocol.swidge(WITHDRAW)
+
+      expect(result.correlationId).toBe(LIVE_QUOTE.correlationId)
+    })
+
+    test('should use the correlation id of the generation if the submission returns none', async () => {
+      routeSpend({ submitIntent: () => ({ intentHash: SUBMITTED.intentHash }) })
+      const protocol = createProtocol(await signedInOwner())
+
+      const result = await protocol.swidge(WITHDRAW)
+
+      expect(result.correlationId).toBe(GENERATE_CORRELATION_ID)
+    })
+
+    test("should spend with a 'maxNetworkFeeBps' of 0: a spend has no network fee", async () => {
+      const protocol = createProtocol(await signedInOwner())
+
+      const result = await protocol.swidge(WITHDRAW, { maxNetworkFeeBps: 0 })
+
+      expect(result).toEqual(spendResult(liveQuote))
+    })
+
+    test('should report the status of a spend by its id', async () => {
+      routeSpend({ status: () => statusResponse('PROCESSING') })
+      const protocol = createProtocol(await signedInOwner())
+      const result = await protocol.swidge(WITHDRAW)
+      fetchMock.mockClear()
+
+      const status = await protocol.getSwidgeStatus(result.id)
+
+      expect(fetchMock).toHaveBeenNthCalledWith(1, `${DUMMY_PROXY_URL}/v0/status?depositAddress=${result.id}`, fetchInit('GET'))
+      expect(status.status).toBe('pending')
+    })
+
+    test('should keep the access token and the signature out of the result and the serialised protocol', async () => {
+      const protocol = createProtocol(await signedInOwner())
+
+      const result = await protocol.swidge(WITHDRAW)
+
+      const { signature } = postedBodies(fetchMock, '/v0/submit-intent')[0].signedData
+      for (const text of [serialised(result), JSON.stringify(protocol)]) {
+        expect(text.includes(DUMMY_ACCESS_TOKEN)).toBe(false)
+        expect(text.includes(signature)).toBe(false)
+      }
+    })
+
+    describe('the payload verifier', () => {
+      const OTHER_ID = '0x1111111111111111111111111111111111111111'
+
+      /** Builds the expected transfer, changed by `edit(payload, quote)`. */
+      const changed = (edit) => (quote) => {
+        const payload = spendPayload(quote, EVM.accountId)
+        return edit(payload, quote) ?? payload
+      }
+
+      const TOKEN = `imt:${CONFIDENTIAL_TREASURY}:${NEAR_USDT_ASSET}`
+
+      test.each([
+        ['not valid JSON', () => '{"intents":', () => 'the payload is not valid JSON'],
+        ['a JSON array, not an object', () => '[]', () => 'the payload is not a JSON object'],
+        ['an unexpected payload field', changed(payload => { payload.referral = 'dummy' }), () => 'the payload fields are (deadline, intents, nonce, referral, signer_id, verifying_contract), not (deadline, intents, nonce, signer_id, verifying_contract)'],
+        ['a missing payload field', changed(payload => { delete payload.nonce }), () => 'the payload fields are (deadline, intents, signer_id, verifying_contract), not (deadline, intents, nonce, signer_id, verifying_contract)'],
+        ['another signer', changed(payload => { payload.signer_id = OTHER_ID }), () => `the signer '${OTHER_ID}' is not this account's owner id '${EVM.accountId}'`],
+        ['another verifying contract', changed(payload => { payload.verifying_contract = 'dummy-evil.near' }), () => "the verifying contract 'dummy-evil.near' is not 'intents.near' or 'intents.far'"],
+        ['a deadline that is not a date', changed(payload => { payload.deadline = 'dummy-not-a-date' }), () => 'the deadline is not a valid date'],
+        ['a deadline as a number', changed(payload => { payload.deadline = 1_797_426_000_000 }), () => 'the deadline is not a valid date'],
+        ['a deadline in the past', changed(payload => { payload.deadline = '2026-12-16T11:59:59.000Z' }), () => 'the deadline 2026-12-16T11:59:59.000Z has passed'],
+        ['a deadline of now', changed(payload => { payload.deadline = '2026-12-16T12:00:00.000Z' }), () => 'the deadline 2026-12-16T12:00:00.000Z has passed'],
+        ['a deadline after the quote deadline', changed(payload => { payload.deadline = '2026-12-16T13:00:00.001Z' }), () => 'the deadline 2026-12-16T13:00:00.001Z is after the quote deadline 2026-12-16T13:00:00.000Z'],
+        ['a nonce of 31 bytes', changed(payload => { payload.nonce = Buffer.alloc(31, 1).toString('base64') }), () => 'the nonce is not 32 bytes as base64'],
+        ['a nonce that is not base64', changed(payload => { payload.nonce = '!dummy-not-base64!' }), () => 'the nonce is not 32 bytes as base64'],
+        ['a nonce that is not a string', changed(payload => { payload.nonce = 7 }), () => 'the nonce is not 32 bytes as base64'],
+        ['two intents', changed(payload => { payload.intents.push(payload.intents[0]) }), () => 'the payload must hold exactly one intent, not 2'],
+        ['no intent', changed(payload => { payload.intents = [] }), () => 'the payload must hold exactly one intent, not 0'],
+        ['intents that are not a list', changed(payload => { payload.intents = payload.intents[0] }), () => 'the payload must hold exactly one intent, not none'],
+        ['an intent that is not an object', changed(payload => { payload.intents = ['transfer'] }), () => 'the intent is not an object'],
+        ['an intent other than a transfer', changed(payload => { payload.intents[0].intent = 'token_diff' }), () => "the intent is 'token_diff', not 'transfer'"],
+        ['an unexpected transfer field', changed(payload => { payload.intents[0].msg = 'dummy-call' }), () => 'the transfer has unexpected fields (msg)'],
+        ['a memo that is not a string', changed(payload => { payload.intents[0].memo = 7 }), () => 'the transfer memo is not a string'],
+        ['another receiver', changed(payload => { payload.intents[0].receiver_id = 'dummy-other.near' }), (quote) => `the receiver 'dummy-other.near' is not the quote's deposit address '${quote.quote.depositAddress}'`],
+        ['a second token', changed(payload => { payload.intents[0].tokens[`imt:${CONFIDENTIAL_TREASURY}:${NEAR_USDC_ASSET}`] = '1' }), () => `the transfer must move exactly one token, '${TOKEN}'`],
+        ['no token', changed(payload => { payload.intents[0].tokens = {} }), () => `the transfer must move exactly one token, '${TOKEN}'`],
+        ['tokens that are a list', changed(payload => { payload.intents[0].tokens = [[TOKEN, '2000000']] }), () => `the transfer must move exactly one token, '${TOKEN}'`],
+        ['the public token instead of the imt token', changed(payload => { payload.intents[0].tokens = { [NEAR_USDT_ASSET]: '2000000' } }), () => `the transfer must move exactly one token, '${TOKEN}'`],
+        ['another treasury', changed(payload => { payload.intents[0].tokens = { [`imt:${'0'.repeat(64)}:${NEAR_USDT_ASSET}`]: '2000000' } }), () => `the transfer must move exactly one token, '${TOKEN}'`],
+        ['another asset', changed(payload => { payload.intents[0].tokens = { [`imt:${CONFIDENTIAL_TREASURY}:${NEAR_USDC_ASSET}`]: '2000000' } }), () => `the transfer must move exactly one token, '${TOKEN}'`],
+        ['another amount', changed(payload => { payload.intents[0].tokens[TOKEN] = '2000001' }), () => "the transfer amount '2000001' is not the quoted input '2000000'"],
+        ['the amount as a number', changed(payload => { payload.intents[0].tokens[TOKEN] = 2000000 }), () => "the transfer amount '2000000' is not the quoted input '2000000'"]
+      ])('should refuse a payload with %s, and sign nothing', async (_, build, problem) => {
+        routeSpend({ generateIntent: () => generateIntentResponse(build(liveQuote)) })
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectSettledRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, () => ({
+          reason: 'CONFIDENTIAL_INTENT_REJECTED',
+          correlationId: GENERATE_CORRELATION_ID,
+          message: `The intent 1Click generated for this spend is not the expected transfer: ${problem(liveQuote)} (correlationId: ${GENERATE_CORRELATION_ID}). Nothing was signed. The quote is marked used: request a new quote.`
+        }))
+        expect(signMock).not.toHaveBeenCalled()
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate])
+      })
+
+      test('should refuse an intent for another signing standard, and sign nothing', async () => {
+        routeSpend({ generateIntent: () => generateIntentResponse(spendPayload(liveQuote, EVM.accountId), 'nep413') })
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, {
+          reason: 'CONFIDENTIAL_INTENT_REJECTED',
+          message: `The intent 1Click generated for this spend is not the expected transfer: the signing standard is 'nep413', not 'erc191' (correlationId: ${GENERATE_CORRELATION_ID}). Nothing was signed. The quote is marked used: request a new quote.`
+        })
+        expect(signMock).not.toHaveBeenCalled()
+      })
+
+      test('should refuse without a correlation id if 1Click returned none', async () => {
+        routeSpend({ generateIntent: () => ({ intent: { standard: 'erc191', payload: '[]' } }) })
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, {
+          reason: 'CONFIDENTIAL_INTENT_REJECTED',
+          correlationId: undefined,
+          message: 'The intent 1Click generated for this spend is not the expected transfer: the payload is not a JSON object. Nothing was signed. The quote is marked used: request a new quote.'
+        })
+      })
+
+      test('should keep the deposit address of a refused intent marked used', async () => {
+        const DUMMY_DEPOSIT_ADDRESS = nextSpendDepositAddress()
+        routeSpend({
+          quote: (request) => (liveQuote = quoteResponse(request, { depositAddress: DUMMY_DEPOSIT_ADDRESS })),
+          generateIntent: () => generateIntentResponse('[]')
+        })
+        const protocol = createProtocol(await signedInOwner())
+        await expect(protocol.swidge(WITHDRAW)).rejects.toBeInstanceOf(ConfidentialSwapError)
+
+        await expectRejection(protocol.swidge(WITHDRAW), QuoteAlreadyUsedError, {
+          reason: 'QUOTE_ALREADY_USED',
+          message: `A deposit was already sent to the 1Click deposit address '${DUMMY_DEPOSIT_ADDRESS}': one quote, one send. Nothing was sent; request a new quote.`
+        })
+        expect(postedBodies(fetchMock, '/v0/generate-intent')).toHaveLength(1)
+        expect(signMock).not.toHaveBeenCalled()
+      })
+    })
+
+    describe('the balance check', () => {
+      test("should throw a SwidgeError 'INSUFFICIENT_TOKEN_BALANCE' before the live quote if the balance is short", async () => {
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectRejection(protocol.swidge({ ...WITHDRAW, fromTokenAmount: 5_000_001n }), SwidgeError, {
+          reason: 'INSUFFICIENT_TOKEN_BALANCE',
+          message: "The NEAR Confidential Balance holds 5000000 of 'nep141:usdt.tether-token.near' (USDT), less than the 5000001 to spend. Nothing was quoted or signed."
+        })
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances])
+        expect(signMock).not.toHaveBeenCalled()
+      })
+
+      test("should throw a SwidgeError 'INSUFFICIENT_TOKEN_BALANCE' for a token the balance does not hold", async () => {
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectRejection(protocol.swidge({ ...PRIVATE_SWAP, fromToken: NEAR_USDC_ASSET, toToken: NEAR_USDT_ASSET }), SwidgeError, {
+          reason: 'INSUFFICIENT_TOKEN_BALANCE',
+          message: `The NEAR Confidential Balance holds 0 of '${NEAR_USDC_ASSET}' (USDC), less than the 2000000 to spend. Nothing was quoted or signed.`
+        })
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances])
+      })
+
+      test('should spend exactly the whole balance of a token', async () => {
+        const protocol = createProtocol(await signedInOwner())
+
+        const result = await protocol.swidge({ ...WITHDRAW, fromTokenAmount: 5_000_000n })
+
+        expect(result.fromTokenAmount).toBe(5_000_000n)
+      })
+
+      test("should throw a ConfidentialSwapError 'CONFIDENTIAL_SESSION_REQUIRED' without a session, before the balance read", async () => {
+        const protocol = createProtocol(ownerAccount())
+
+        await expectRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, {
+          reason: 'CONFIDENTIAL_SESSION_REQUIRED',
+          message: 'This account has no NEAR Confidential Balance session: call authenticateConfidentialBalance() first. Nothing was sent.'
+        })
+        expect(fetchedUrls()).toEqual([URL_OF.tokens])
+      })
+
+      test("should throw a ConfidentialSwapError 'CONFIDENTIAL_SESSION_EXPIRED' for a session that expires within 30 seconds", async () => {
+        // A fetch of its own: the token list it caches at the later time stays out of the other tests.
+        const protocol = createProtocol(await signedInOwner(), { fetch: (url, init) => fetchMock(url, init) })
+        jest.setSystemTime(NOW + 3_600_000 - 29_000)
+
+        await expectRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, {
+          reason: 'CONFIDENTIAL_SESSION_EXPIRED',
+          message: 'The NEAR Confidential Balance session of this account has expired: call authenticateConfidentialBalance() again. Nothing was sent.'
+        })
+        expect(fetchedUrls()).toEqual([URL_OF.tokens])
+      })
+
+      test("should throw a ConfidentialSwapError 'CONFIDENTIAL_SESSION_EXPIRED' if 1Click no longer accepts the session", async () => {
+        routeSpend({ balances: () => jsonResponse({ message: 'dummy-unauthorized' }, 401) })
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, {
+          reason: 'CONFIDENTIAL_SESSION_EXPIRED',
+          status: 401,
+          message: '1Click no longer accepts the NEAR Confidential Balance session of this account: call authenticateConfidentialBalance() again.'
+        })
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances])
+      })
+
+      test("should sign in for the balance read and quote with that token, with 'cacheSession' false", async () => {
+        const account = ownerAccount()
+        const protocol = createProtocol(account, { confidentialBalance: { cacheSession: false } })
+
+        const result = await protocol.swidge(WITHDRAW)
+
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, `${DUMMY_PROXY_URL}/v0/auth/authenticate`, URL_OF.balances, URL_OF.quote, URL_OF.generate, URL_OF.submit])
+        expect(fetchMock).toHaveBeenNthCalledWith(4, URL_OF.quote, fetchInit('POST', { body: withdrawRequest({ dry: false }), bearer: DUMMY_ACCESS_TOKEN }))
+        expect(signMock).toHaveBeenCalledTimes(2)
+        expect(signMock).toHaveBeenNthCalledWith(2, generatedPayload())
+        expect(result.intentHash).toBe(SUBMITTED.intentHash)
+      })
+    })
+
+    describe('the live quote checks', () => {
+      test("should throw a QuoteVerificationError 'INVALID_DEPOSIT_ADDRESS' for a deposit address that is not a NEAR account", async () => {
+        routeSpend({ quote: (request) => quoteResponse(request, { depositAddress: 'Dummy-Not-A-Near-Account!' }) })
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectRejection(protocol.swidge(WITHDRAW), QuoteVerificationError, {
+          reason: 'INVALID_DEPOSIT_ADDRESS',
+          message: `Unusable 1Click quote: the deposit address 'Dummy-Not-A-Near-Account!' is not a valid 'near' address. (correlationId: ${LIVE_QUOTE.correlationId}) Nothing was sent.`
+        })
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote])
+      })
+
+      test("should throw a QuoteVerificationError 'INVALID_RESPONSE' for a quote with a deposit memo", async () => {
+        routeSpend({ quote: (request) => quoteResponse(request, { depositAddress: nextSpendDepositAddress(), quote: { depositMemo: 'dummy-memo' } }) })
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectRejection(protocol.swidge(WITHDRAW), QuoteVerificationError, {
+          reason: 'INVALID_RESPONSE',
+          message: `Unusable 1Click quote: the spend quote has a deposit memo, which the signed transfer cannot carry. (correlationId: ${LIVE_QUOTE.correlationId}) Nothing was sent.`
+        })
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote])
+      })
+
+      test("should throw a QuoteExpiredError 'QUOTE_EXPIRED' for a live quote past its deadline", async () => {
+        routeSpend({ quote: (request) => quoteResponse(request, { depositAddress: nextSpendDepositAddress(), quote: { deadline: '2026-12-16T11:00:00.000Z' } }) })
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectRejection(protocol.swidge(WITHDRAW), QuoteExpiredError, {
+          reason: 'QUOTE_EXPIRED',
+          message: `The 1Click quote expired at 2026-12-16T11:00:00.000Z. (correlationId: ${LIVE_QUOTE.correlationId}) Nothing was sent; request a new quote.`
+        })
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote])
+      })
+
+      test("should throw a QuoteExpiredError 'QUOTE_STALE' if the quote grew stale while the intent was generated, and sign nothing", async () => {
+        routeSpend({
+          generateIntent: () => {
+            jest.setSystemTime(NOW + 121_000)
+            return generateIntentResponse(spendPayload(liveQuote, EVM.accountId))
+          }
+        })
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectRejection(protocol.swidge(WITHDRAW), QuoteExpiredError, {
+          reason: 'QUOTE_STALE',
+          message: `The 1Click quote is 121 s old, more than 'maxQuoteAgeMs' (120000 ms). (correlationId: ${LIVE_QUOTE.correlationId}) Nothing was sent; request a new quote.`
+        })
+        expect(signMock).not.toHaveBeenCalled()
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate])
+      })
+
+      test('should throw a QuoteAlreadyUsedError for a deposit address this process already used, before the intent', async () => {
+        const DUMMY_DEPOSIT_ADDRESS = nextSpendDepositAddress()
+        routeSpend({ quote: (request) => (liveQuote = quoteResponse(request, { depositAddress: DUMMY_DEPOSIT_ADDRESS })) })
+        const protocol = createProtocol(await signedInOwner())
+        await protocol.swidge(WITHDRAW)
+        fetchMock.mockClear()
+        signMock.mockClear()
+
+        await expectRejection(protocol.swidge(WITHDRAW), QuoteAlreadyUsedError, {
+          reason: 'QUOTE_ALREADY_USED',
+          message: `A deposit was already sent to the 1Click deposit address '${DUMMY_DEPOSIT_ADDRESS}': one quote, one send. Nothing was sent; request a new quote.`
+        })
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote])
+        expect(signMock).not.toHaveBeenCalled()
+      })
+
+      test("should throw a SwidgeError 'COULD_NOT_MET_THRESHOLD' before the intent if the quoted min. output is below 'minAmountOut'", async () => {
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectRejection(protocol.swidge({ ...WITHDRAW, minAmountOut: 5_000_000n }), SwidgeError, {
+          reason: 'COULD_NOT_MET_THRESHOLD',
+          message: "The quoted minimum output 4944241 is below the 'minAmountOut' option 5000000."
+        })
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote])
+      })
+
+      test("should throw a MaximumFeeExceededError before the intent if the protocol fee exceeds 'maxProtocolFeeBps'", async () => {
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectRejection(protocol.swidge(WITHDRAW, { maxProtocolFeeBps: 1 }), MaximumFeeExceededError, {
+          message: "The protocol fee (26.51 bps of the input) exceeds 'maxProtocolFeeBps' (1 bps). Nothing was sent."
+        })
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote])
+      })
+
+      test("should throw a ConfidentialSwapError 'CONFIDENTIAL_SESSION_REQUIRED' and drop the session if 1Click refuses its token on the live quote", async () => {
+        routeSpend({ quote: () => jsonResponse({ message: 'User authentication is required for confidential intent quotes' }, 401) })
+        const account = await signedInOwner()
+        const protocol = createProtocol(account)
+
+        await expectRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, {
+          reason: 'CONFIDENTIAL_SESSION_REQUIRED',
+          message: '1Click did not accept the session of this account: call authenticateConfidentialBalance() again, then quote again (User authentication is required for confidential intent quotes). Nothing was sent.'
+        })
+        await expectRejection(protocol.getConfidentialBalances(), ConfidentialSwapError, { reason: 'CONFIDENTIAL_SESSION_REQUIRED' })
+      })
+
+      test('should not retry the live quote on a server error', async () => {
+        routeSpend({ quote: () => jsonResponse({ message: 'dummy-internal-error' }, 500) })
+        const protocol = createProtocol(await signedInOwner(), { retries: 3 })
+
+        await expectRejection(protocol.swidge(WITHDRAW), OneClickApiError, {
+          reason: 'INTERNAL_SERVER_ERROR',
+          message: '1Click API POST /v0/quote failed with HTTP 500: dummy-internal-error.'
+        })
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote])
+      })
+    })
+
+    describe('the intent generation', () => {
+      test('should not retry generate-intent on a server error, and sign nothing', async () => {
+        routeSpend({ generateIntent: () => jsonResponse({ message: 'dummy-internal-error' }, 500) })
+        const protocol = createProtocol(await signedInOwner(), { retries: 3 })
+
+        await expectRejection(protocol.swidge(WITHDRAW), OneClickApiError, {
+          reason: 'INTERNAL_SERVER_ERROR',
+          message: '1Click API POST /v0/generate-intent failed with HTTP 500: dummy-internal-error.'
+        })
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate])
+        expect(signMock).not.toHaveBeenCalled()
+      })
+
+      test('should throw a OneClickRequestError if 1Click rejects the generation', async () => {
+        routeSpend({ generateIntent: () => jsonResponse({ message: 'dummy-quote-not-found' }, 400) })
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectRejection(protocol.swidge(WITHDRAW), OneClickRequestError, {
+          status: 400,
+          message: '1Click API rejected POST /v0/generate-intent (HTTP 400): dummy-quote-not-found'
+        })
+        expect(signMock).not.toHaveBeenCalled()
+      })
+
+      test.each([
+        ['no intent', { correlationId: GENERATE_CORRELATION_ID }],
+        ['a payload that is not a string', { intent: { standard: 'erc191', payload: { intents: [] } } }]
+      ])("should throw a OneClickApiError 'INVALID_RESPONSE' for a generation with %s", async (_, body) => {
+        routeSpend({ generateIntent: () => body })
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectRejection(protocol.swidge(WITHDRAW), OneClickApiError, {
+          reason: 'INVALID_RESPONSE',
+          message: '1Click API POST /v0/generate-intent returned a malformed response: expected an intent with a string standard and payload.'
+        })
+        expect(signMock).not.toHaveBeenCalled()
+      })
+    })
+
+    describe('the signature', () => {
+      test("should throw a SwidgeError 'POLICY_VIOLATION' if a wallet policy denies it, and submit nothing", async () => {
+        const protocol = createProtocol(await signedInOwner())
+        signMock.mockRejectedValue(new PolicyViolationError('dummy-policy-denied'))
+
+        await expectRejection(protocol.swidge(WITHDRAW), SwidgeError, {
+          reason: 'POLICY_VIOLATION',
+          message: 'A wallet policy denied the request to sign the NEAR Confidential Balance payload (dummy-policy-denied). Nothing was sent.'
+        })
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate])
+      })
+
+      test("should throw a ProviderError 'INTENT_SIGN_FAILED' if the wallet fails to sign, and submit nothing", async () => {
+        const protocol = createProtocol(await signedInOwner())
+        signMock.mockRejectedValue(new Error('dummy-sign-failure'))
+
+        await expectRejection(protocol.swidge(WITHDRAW), ProviderError, {
+          reason: 'INTENT_SIGN_FAILED',
+          message: 'The wallet failed to sign the NEAR Confidential Balance payload (dummy-sign-failure). Nothing was sent.'
+        })
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate])
+      })
+
+      test("should throw a ProviderError 'INTENT_SIGN_FAILED' for a signature in an unexpected format, and submit nothing", async () => {
+        const protocol = createProtocol(await signedInOwner())
+        signMock.mockResolvedValue(`0x${'11'.repeat(64)}`)
+
+        await expectRejection(protocol.swidge(WITHDRAW), ProviderError, {
+          reason: 'INTENT_SIGN_FAILED',
+          message: 'The wallet returned a signature in an unexpected format (expected 65 bytes as hex). Nothing was sent.'
+        })
+        expect(postedBodies(fetchMock, '/v0/submit-intent')).toEqual([])
+      })
+
+      test('should throw a DisposalError if the account is disposed while the intent is generated, and sign nothing', async () => {
+        const account = await signedInOwner()
+        routeSpend({
+          generateIntent: () => {
+            account.disposed = true
+            return generateIntentResponse(spendPayload(liveQuote, EVM.accountId))
+          }
+        })
+        const protocol = createProtocol(account)
+
+        await expectRejection(protocol.swidge(WITHDRAW), DisposalError, { message: 'The account has been disposed. Nothing was signed.' })
+        expect(signMock).not.toHaveBeenCalled()
+        expect(postedBodies(fetchMock, '/v0/submit-intent')).toEqual([])
+      })
+    })
+
+    describe('the submission', () => {
+      /** The details every error after the signature carries: the spend's id and deposit address. */
+      const details = () => ({ id: liveQuote.quote.depositAddress, depositAddress: liveQuote.quote.depositAddress })
+
+      const unknownMessage = (cause) => `The submission of the signed intent failed (${cause}): 1Click may have executed it. Check getSwidgeStatus('${liveQuote.quote.depositAddress}') before a new quote. The quote is marked used.`
+
+      test.each([
+        ['signature verification failed', 401],
+        ['signature verification failed', 400],
+        ['invalid nonce', 400],
+        ['timestamp validation failed', 422]
+      ])("should throw a ConfidentialSwapError 'CONFIDENTIAL_SIGNATURE_REJECTED' for '%s' (HTTP %i)", async (apiMessage, status) => {
+        routeSpend({ submitIntent: () => jsonResponse({ message: apiMessage, correlationId: 'dummy-rejected-correlation-id' }, status) })
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectSettledRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, () => ({
+          reason: 'CONFIDENTIAL_SIGNATURE_REJECTED',
+          status,
+          apiMessage,
+          correlationId: 'dummy-rejected-correlation-id',
+          path: '/v0/submit-intent',
+          ...details(),
+          message: `1Click refused the signed intent (${apiMessage}) (correlationId: dummy-rejected-correlation-id): it was not executed. The quote is marked used: request a new quote and sign again.`
+        }))
+        expect(postedBodies(fetchMock, '/v0/submit-intent')).toHaveLength(1)
+      })
+
+      test('should name no correlation id in a refusal without one', async () => {
+        routeSpend({ submitIntent: () => jsonResponse({ message: 'signature verification failed' }, 400) })
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectSettledRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, () => ({
+          reason: 'CONFIDENTIAL_SIGNATURE_REJECTED',
+          correlationId: undefined,
+          ...details(),
+          message: '1Click refused the signed intent (signature verification failed): it was not executed. The quote is marked used: request a new quote and sign again.'
+        }))
+      })
+
+      test('should redact the signature from a refusal that echoes it', async () => {
+        routeSpend({ submitIntent: (body) => jsonResponse({ message: 'signature verification failed', signature: body.signedData.signature }, 400) })
+        const protocol = createProtocol(await signedInOwner())
+
+        const error = await expectSettledRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, () => ({ reason: 'CONFIDENTIAL_SIGNATURE_REJECTED' }))
+
+        const { signature } = postedBodies(fetchMock, '/v0/submit-intent')[0].signedData
+        expect(error.body).toBe('{"message":"signature verification failed","signature":"[redacted]"}')
+        expect(serialised({ message: error.message, body: error.body, cause: error.cause.message, causeBody: error.cause.body }).includes(signature)).toBe(false)
+      })
+
+      test("should throw a ProviderError 'INTENT_OUTCOME_UNKNOWN' with the id and the original as cause on a timeout, without a retry", async () => {
+        routeSpend({ submitIntent: () => new Promise(() => {}) })
+        const protocol = createProtocol(await signedInOwner(), { timeoutMs: 20 })
+
+        const error = await expectSettledRejection(protocol.swidge(WITHDRAW), ProviderError, () => ({
+          reason: 'INTENT_OUTCOME_UNKNOWN',
+          ...details(),
+          correlationId: GENERATE_CORRELATION_ID,
+          message: unknownMessage('1Click API POST /v0/submit-intent timed out after 20 ms.')
+        }))
+
+        expect(error.cause).toBeInstanceOf(OneClickApiError)
+        expect(error.cause).toMatchObject({ reason: 'REQUEST_TIMEOUT', path: '/v0/submit-intent' })
+        expect(postedBodies(fetchMock, '/v0/submit-intent')).toHaveLength(1)
+      })
+
+      test.each([
+        ['a server error', () => jsonResponse({ message: 'dummy-internal-error' }, 500), '1Click API POST /v0/submit-intent failed with HTTP 500: dummy-internal-error.', 'INTERNAL_SERVER_ERROR'],
+        ['another refusal', () => jsonResponse({ message: 'dummy-bad-intent' }, 400), '1Click API rejected POST /v0/submit-intent (HTTP 400): dummy-bad-intent', undefined],
+        ['an answer without an intent hash', () => ({ correlationId: 'dummy-submit-correlation-id' }), '1Click API POST /v0/submit-intent returned a malformed response: expected an intent hash.', 'INVALID_RESPONSE']
+      ])("should throw a ProviderError 'INTENT_OUTCOME_UNKNOWN' for %s, without a retry", async (_, handler, cause, causeReason) => {
+        routeSpend({ submitIntent: handler })
+        const protocol = createProtocol(await signedInOwner(), { retries: 3 })
+
+        const error = await expectSettledRejection(protocol.swidge(WITHDRAW), ProviderError, () => ({
+          reason: 'INTENT_OUTCOME_UNKNOWN', ...details(), message: unknownMessage(cause)
+        }))
+
+        expect(error.cause.reason).toBe(causeReason)
+        expect(postedBodies(fetchMock, '/v0/submit-intent')).toHaveLength(1)
+      })
+
+      test("should keep the correlation id of a failed submission on an 'INTENT_OUTCOME_UNKNOWN' error", async () => {
+        routeSpend({ submitIntent: () => jsonResponse({ message: 'dummy-internal-error', correlationId: 'dummy-failed-correlation-id' }, 503) })
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectRejection(protocol.swidge(WITHDRAW), ProviderError, {
+          reason: 'INTENT_OUTCOME_UNKNOWN',
+          correlationId: 'dummy-failed-correlation-id'
+        })
+      })
+
+      test("should throw a ProviderError 'INTENT_OUTCOME_UNKNOWN' on a network error, with the signature scrubbed from the cause", async () => {
+        routeSpend({ submitIntent: (body) => { throw new TypeError(`dummy-socket-closed ${body.signedData.signature}`) } })
+        const protocol = createProtocol(await signedInOwner())
+
+        const error = await expectSettledRejection(protocol.swidge(WITHDRAW), ProviderError, () => ({
+          reason: 'INTENT_OUTCOME_UNKNOWN', ...details(), message: unknownMessage('1Click API POST /v0/submit-intent could not be reached.')
+        }))
+
+        expect(error.cause.cause.message).toBe('dummy-socket-closed [redacted]')
+      })
+
+      test('should keep the deposit address marked used after an unknown outcome', async () => {
+        const DUMMY_DEPOSIT_ADDRESS = nextSpendDepositAddress()
+        routeSpend({
+          quote: (request) => (liveQuote = quoteResponse(request, { depositAddress: DUMMY_DEPOSIT_ADDRESS })),
+          submitIntent: () => jsonResponse({ message: 'dummy-internal-error' }, 500)
+        })
+        const protocol = createProtocol(await signedInOwner())
+        await expect(protocol.swidge(WITHDRAW)).rejects.toBeInstanceOf(ProviderError)
+
+        await expectRejection(protocol.swidge(WITHDRAW), QuoteAlreadyUsedError, { reason: 'QUOTE_ALREADY_USED' })
+        expect(postedBodies(fetchMock, '/v0/submit-intent')).toHaveLength(1)
+        expect(signMock).toHaveBeenCalledTimes(1)
+      })
+    })
+
+    describe('refusals before any request', () => {
+      test('should throw an AccountRequiredError without an account', async () => {
+        const protocol = createProtocol(undefined)
+
+        await expectRefused(protocol.swidge(WITHDRAW), AccountRequiredError, {
+          message: 'swidge() with fromConfidentialBalance requires a wallet account that can sign (not read-only).'
+        })
+      })
+
+      test('should throw an AccountRequiredError with a read-only account', async () => {
+        const protocol = createProtocol(ownerAccount(EVM, WalletAccountReadOnlyEvm))
+
+        await expectRefused(protocol.swidge(WITHDRAW), AccountRequiredError, {
+          message: 'swidge() with fromConfidentialBalance requires a wallet account that can sign (not read-only).'
+        })
+      })
+
+      test('should throw a DisposalError for a disposed account', async () => {
+        const account = await signedInOwner()
+        account.disposed = true
+        const protocol = createProtocol(account)
+
+        await expectRefused(protocol.swidge(WITHDRAW), DisposalError, { message: 'The account has been disposed. Nothing was signed.' })
+      })
+
+      test("should throw a ValueError for a negative 'maxProtocolFeeBps'", async () => {
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectRefused(protocol.swidge(WITHDRAW, { maxProtocolFeeBps: -1 }), ValueError, {
+          message: "The 'maxProtocolFeeBps' option must be a non-negative number of basis points."
+        })
+      })
+
+      test("should throw a ConfidentialSwapError 'CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED' with a quote provider", async () => {
+        const protocol = createProtocol(await signedInOwner(), { baseUrl: undefined, quoteProvider: quoteProviderMock })
+
+        await expectRefused(protocol.swidge(WITHDRAW), ConfidentialSwapError, {
+          reason: 'CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED',
+          message: "swidge() cannot spend from a NEAR Confidential Balance with a 'quoteProvider': the session token is never handed to it. Configure 'apiKey' or a 'baseUrl' proxy instead. Nothing was sent."
+        })
+      })
+
+      test("should throw a ConfidentialSwapError 'CONFIDENTIAL_OWNER_UNSUPPORTED' for a Bitcoin account", async () => {
+        getAddressMock.mockResolvedValue('bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq')
+        const protocol = createProtocol(new WalletAccountBtc())
+
+        await expectRefused(protocol.swidge(WITHDRAW), ConfidentialSwapError, {
+          reason: 'CONFIDENTIAL_OWNER_UNSUPPORTED',
+          message: 'This account has no NEAR Confidential Balance: only EVM, Solana and Tron accounts can own one. Nothing was sent.'
+        })
+      })
+
+      test("should throw a ValueError for 'toTokenAmount'", async () => {
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectRefused(protocol.swidge({ ...WITHDRAW, fromTokenAmount: undefined, toTokenAmount: 2_000_000n }), ValueError, {
+          message: "A spend from a NEAR Confidential Balance is exact-in: use 'fromTokenAmount', not 'toTokenAmount' or 'useMaxAmount'."
+        })
+      })
+    })
+  })
+})
