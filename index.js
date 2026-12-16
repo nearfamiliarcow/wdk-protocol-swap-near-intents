@@ -76,6 +76,7 @@
 /** @typedef {import('./src/near-intents-swidge-protocol.js').OneClickQuoteResponse} OneClickQuoteResponse */
 /** @typedef {import('./src/near-intents-swidge-protocol.js').NearIntentsConfidentialBalanceConfig} NearIntentsConfidentialBalanceConfig */
 /** @typedef {import('./src/near-intents-swidge-protocol.js').ConfidentialSigningStandard} ConfidentialSigningStandard */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').ConfidentialVerifyingContract} ConfidentialVerifyingContract */
 /** @typedef {import('./src/near-intents-swidge-protocol.js').ConfidentialSession} ConfidentialSession */
 /** @typedef {import('./src/near-intents-swidge-protocol.js').ConfidentialBalanceEntry} ConfidentialBalanceEntry */
 /** @typedef {import('./src/near-intents-swidge-protocol.js').ShieldDepositOptions} ShieldDepositOptions */

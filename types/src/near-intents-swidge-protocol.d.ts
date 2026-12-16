@@ -219,7 +219,12 @@ export type NearIntentsConfidentialBalanceConfig = {
   cacheSession?: boolean
   /** The longest time from now to the deadline of a spend intent the account signs, in ms, an integer from 1 to 3600000; a later deadline is refused. A signed intent stays valid until its deadline, also after a refusal or a timeout (default: 600000). */
   maxIntentLifetimeMs?: number
+  /** The verifying contracts a spend intent may name, a non-empty list; any other is refused. Set one to pin it (default: ['intents.near', 'intents.far'] until 1Click confirms which one it uses). */
+  verifyingContracts?: ConfidentialVerifyingContract[]
 }
+
+/** The intents contract a NEAR Confidential Balance spend intent may name as its verifying contract: 'intents.near' or 'intents.far'. */
+export type ConfidentialVerifyingContract = 'intents.near' | 'intents.far'
 
 /** The signing standard of a NEAR Confidential Balance owner: 'erc191' (EVM accounts), 'raw_ed25519' (Solana accounts) or 'tip191' (Tron accounts). */
 export type ConfidentialSigningStandard = 'erc191' | 'raw_ed25519' | 'tip191'
@@ -556,6 +561,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'confidentialBalance.sessionDeadlineMs' is not an integer from 1 to 3600000.
    * @throws {ValueError} If 'confidentialBalance.nonceSalt' is not 8 hex characters.
    * @throws {ValueError} If 'confidentialBalance.maxIntentLifetimeMs' is not an integer from 1 to 3600000.
+   * @throws {ValueError} If 'confidentialBalance.verifyingContracts' is empty or names a contract other than 'intents.near' and 'intents.far'.
    */
   constructor (account?: undefined, config?: NearIntentsSwidgeProtocolConfig)
 
@@ -583,6 +589,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'confidentialBalance.sessionDeadlineMs' is not an integer from 1 to 3600000.
    * @throws {ValueError} If 'confidentialBalance.nonceSalt' is not 8 hex characters.
    * @throws {ValueError} If 'confidentialBalance.maxIntentLifetimeMs' is not an integer from 1 to 3600000.
+   * @throws {ValueError} If 'confidentialBalance.verifyingContracts' is empty or names a contract other than 'intents.near' and 'intents.far'.
    */
   constructor (account: IWalletAccountReadOnly, config?: NearIntentsSwidgeProtocolConfig)
 
@@ -610,6 +617,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'confidentialBalance.sessionDeadlineMs' is not an integer from 1 to 3600000.
    * @throws {ValueError} If 'confidentialBalance.nonceSalt' is not 8 hex characters.
    * @throws {ValueError} If 'confidentialBalance.maxIntentLifetimeMs' is not an integer from 1 to 3600000.
+   * @throws {ValueError} If 'confidentialBalance.verifyingContracts' is empty or names a contract other than 'intents.near' and 'intents.far'.
    */
   constructor (account: IWalletAccount, config?: NearIntentsSwidgeProtocolConfig)
 

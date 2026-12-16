@@ -50,6 +50,7 @@ export type {
   ConfidentialBalanceEntry,
   ConfidentialSession,
   ConfidentialSigningStandard,
+  ConfidentialVerifyingContract,
   DepositHashType,
   MaxSwidgeAmountOptions,
   NearIntentsActionRequired,

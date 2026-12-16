@@ -860,6 +860,29 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate])
       })
 
+      test.each([
+        ['intents.near', 'intents.far'],
+        ['intents.far', 'intents.near']
+      ])("should refuse a payload for another contract once 'verifyingContracts' pins '%s' (red-team F5), and sign nothing", async (pinned, other) => {
+        routeSpend({ generateIntent: () => generateIntentResponse(spendPayload(liveQuote, EVM.accountId, { verifying_contract: other })) })
+        const protocol = createProtocol(await signedInOwner(), { confidentialBalance: { verifyingContracts: [pinned] } })
+
+        await expectRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, {
+          reason: 'CONFIDENTIAL_INTENT_REJECTED',
+          message: `The intent 1Click generated for this spend is not the expected transfer: the verifying contract '${other}' is not '${pinned}' (correlationId: ${DUMMY_GENERATE_CORRELATION_ID}). Nothing was signed. The quote is marked used: request a new quote.`
+        })
+        expect(signMock).not.toHaveBeenCalled()
+      })
+
+      test.each(['intents.near', 'intents.far'])("should sign a payload for '%s' once 'verifyingContracts' pins it", async (pinned) => {
+        routeSpend({ generateIntent: () => generateIntentResponse(spendPayload(liveQuote, EVM.accountId, { verifying_contract: pinned })) })
+        const protocol = createProtocol(await signedInOwner(), { confidentialBalance: { verifyingContracts: [pinned] } })
+
+        await protocol.swidge(WITHDRAW)
+
+        expect(signMock).toHaveBeenCalledTimes(1)
+      })
+
       test("should refuse a deadline beyond a configured 'maxIntentLifetimeMs' (red-team F4), and sign nothing", async () => {
         routeSpend({ generateIntent: () => generateIntentResponse(spendPayload(liveQuote, EVM.accountId, { deadline: '2026-12-16T12:01:00.001Z' })) })
         const protocol = createProtocol(await signedInOwner(), { confidentialBalance: { maxIntentLifetimeMs: 60_000 } })

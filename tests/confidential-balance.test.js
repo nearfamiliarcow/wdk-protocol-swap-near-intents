@@ -930,7 +930,9 @@ describe('NearIntentsSwidgeProtocol', () => {
       ['nonceSalt is too short', { nonceSalt: 'e110f3' }, "The 'confidentialBalance.nonceSalt' option must be 8 hex characters, e.g. 'e110f317'."],
       ['maxIntentLifetimeMs is zero', { maxIntentLifetimeMs: 0 }, "The 'confidentialBalance.maxIntentLifetimeMs' option must be an integer from 1 to 3600000 (ms)."],
       ['maxIntentLifetimeMs is above 1 hour', { maxIntentLifetimeMs: 3_600_001 }, "The 'confidentialBalance.maxIntentLifetimeMs' option must be an integer from 1 to 3600000 (ms)."],
-      ['maxIntentLifetimeMs is not an integer', { maxIntentLifetimeMs: 1.5 }, "The 'confidentialBalance.maxIntentLifetimeMs' option must be an integer from 1 to 3600000 (ms)."]
+      ['maxIntentLifetimeMs is not an integer', { maxIntentLifetimeMs: 1.5 }, "The 'confidentialBalance.maxIntentLifetimeMs' option must be an integer from 1 to 3600000 (ms)."],
+      ['verifyingContracts is empty', { verifyingContracts: [] }, "The 'confidentialBalance.verifyingContracts' option must list one or both of 'intents.near' and 'intents.far'."],
+      ['verifyingContracts names another contract', { verifyingContracts: ['intents.near', 'dummy-evil.near'] }, "The 'confidentialBalance.verifyingContracts' option must list one or both of 'intents.near' and 'intents.far'."]
     ])('should throw a ValueError if %s', (_, CONFIDENTIAL_BALANCE, MESSAGE) => {
       let error
       try {

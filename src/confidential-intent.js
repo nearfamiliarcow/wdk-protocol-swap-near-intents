@@ -30,6 +30,7 @@ import { asRecord, isRecord } from './utils.js'
 
 /** @typedef {import('./one-click-client.js').OneClickGeneratedIntent} OneClickGeneratedIntent */
 /** @typedef {import('./near-intents-swidge-protocol.js').ConfidentialSigningStandard} ConfidentialSigningStandard */
+/** @typedef {import('./near-intents-swidge-protocol.js').ConfidentialVerifyingContract} ConfidentialVerifyingContract */
 
 /**
  * What the intent of a spend must be, from the verified live quote and the owner.
@@ -44,6 +45,7 @@ import { asRecord, isRecord } from './utils.js'
  * @property {number} quoteDeadlineMs - The quote deadline (ms since epoch): the intent deadline must not be after it.
  * @property {number} nowMs - The current time (ms since epoch): the intent deadline must be after it.
  * @property {number} maxLifetimeMs - The longest allowed time from now to the intent deadline, in ms.
+ * @property {ReadonlyArray<string>} verifyingContracts - The allowed verifying contracts.
  */
 
 /**
@@ -70,8 +72,15 @@ export const MAX_INTENT_LIFETIME_MS = 3_600_000
  */
 export const CONFIDENTIAL_TREASURY = '51e8f94d77b5e90dc9852ca6113771e11e8382ce69473a75e313e41665de7cbe'
 
-/** The contracts a spend intent may name as its verifying contract. */
-const VERIFYING_CONTRACTS = new Set(['intents.near', 'intents.far'])
+/**
+ * The contracts a spend intent may name as its verifying contract, unless
+ * 'confidentialBalance.verifyingContracts' narrows them. Both stay allowed until live test L3
+ * shows which one 1Click uses for confidential spends; the pin is then a change of this line.
+ *
+ * @internal
+ * @type {ReadonlyArray<ConfidentialVerifyingContract>}
+ */
+export const DEFAULT_VERIFYING_CONTRACTS = Object.freeze(['intents.near', 'intents.far'])
 
 /** The fields of the signed payload, all required. */
 const PAYLOAD_FIELDS = ['deadline', 'intents', 'nonce', 'signer_id', 'verifying_contract']
@@ -223,7 +232,8 @@ function checkTransfer (transfer, expected, correlationId) {
  * 'deadline', 'intents', 'nonce', 'signer_id' and 'verifying_contract', and:
  * - no object of the payload repeats a key, at any depth (checked on the raw string);
  * - the standard is the owner's, and 'signer_id' is the owner id;
- * - 'verifying_contract' is 'intents.near' or 'intents.far';
+ * - 'verifying_contract' is one of the allowed contracts ('intents.near' or 'intents.far' by
+ *   default, 'confidentialBalance.verifyingContracts' if set);
  * - 'deadline' is a date after now, not after the quote deadline, and at most 'maxLifetimeMs'
  *   from now (a signed intent stays valid until its deadline, so the window is short);
  * - 'nonce' is the base64 encoding of 32 bytes;
@@ -256,8 +266,9 @@ export function verifyConfidentialIntent (intent, expected) {
     throw rejected(`the signer '${String(payload.signer_id)}' is not this account's owner id '${expected.signerId}'`, correlationId)
   }
 
-  if (typeof payload.verifying_contract !== 'string' || !VERIFYING_CONTRACTS.has(payload.verifying_contract)) {
-    throw rejected(`the verifying contract '${String(payload.verifying_contract)}' is not 'intents.near' or 'intents.far'`, correlationId)
+  if (typeof payload.verifying_contract !== 'string' || !expected.verifyingContracts.includes(payload.verifying_contract)) {
+    const allowed = expected.verifyingContracts.map(contract => `'${contract}'`).join(' or ')
+    throw rejected(`the verifying contract '${String(payload.verifying_contract)}' is not ${allowed}`, correlationId)
   }
 
   const deadlineMs = typeof payload.deadline === 'string' ? Date.parse(payload.deadline) : NaN

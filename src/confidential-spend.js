@@ -124,6 +124,15 @@ import { errorMessage, findOptional, impliedSwapType } from './utils.js'
  */
 
 /**
+ * The configured limits of the intent of a spend, from the 'confidentialBalance' configuration.
+ *
+ * @internal
+ * @typedef {Object} IntentLimits
+ * @property {number} maxLifetimeMs - The longest allowed time from now to the intent deadline, in ms ('maxIntentLifetimeMs').
+ * @property {ReadonlyArray<string>} verifyingContracts - The allowed verifying contracts ('verifyingContracts').
+ */
+
+/**
  * The signed intent of a spend, as 1Click accepted it.
  *
  * @internal
@@ -476,13 +485,13 @@ export function requirePrivateBalance (entries, originToken) {
  * @param {ConfidentialOwner} owner - The owner: standard and owner id.
  * @param {OneClickQuoteResponse} response - The verified live quote.
  * @param {string} depositAddress - The quote's deposit address.
- * @param {number} maxLifetimeMs - The longest allowed time from now to the intent deadline, in ms ('confidentialBalance.maxIntentLifetimeMs').
+ * @param {IntentLimits} limits - The intent deadline cap and the allowed verifying contracts.
  * @returns {Promise<VerifiedSpendIntent>} The payload string to sign and the correlation id.
  * @throws {ConfidentialSwapError} If the intent is not exactly the expected transfer (reason CONFIDENTIAL_INTENT_REJECTED).
  * @throws {OneClickRequestError} If 1Click rejects the request (HTTP 400 or 422).
  * @throws {OneClickApiError} If the 1Click API fails, or returns no intent.
  */
-export async function generateSpendIntent (client, owner, response, depositAddress, maxLifetimeMs) {
+export async function generateSpendIntent (client, owner, response, depositAddress, { maxLifetimeMs, verifyingContracts }) {
   const intent = await client.generateIntent({ type: 'swap_transfer', standard: owner.standard, signerId: owner.accountId, depositAddress })
 
   const payload = verifyConfidentialIntent(intent, {
@@ -493,7 +502,8 @@ export async function generateSpendIntent (client, owner, response, depositAddre
     amountIn: response.quote.amountIn,
     quoteDeadlineMs: Date.parse(/** @type {string} */ (response.quote.deadline)),
     nowMs: Date.now(),
-    maxLifetimeMs
+    maxLifetimeMs,
+    verifyingContracts
   })
 
   return { payload, correlationId: intent.correlationId }
