@@ -35,10 +35,10 @@ import { OneClickApiError, OneClickRequestError, truncateBody } from './errors.j
  * @internal
  * @typedef {Object} OneClickClientConfig
  * @property {string} [baseUrl] - The 1Click API base url (default: 'https://1click.chaindefuser.com').
- * @property {string} [apiKey] - The 1Click partner key (JWT), sent as the 'X-API-Key' header. Without it, requests are keyless.
+ * @property {string} [apiKey] - The 1Click partner key (JWT), sent as the 'X-API-Key' header (default: none, keyless requests).
  * @property {FetchFunction} [fetch] - A custom fetch implementation (default: the global fetch).
  * @property {number} [timeoutMs] - The timeout of every request, in milliseconds (default: 15,000).
- * @property {number} [retries] - The max. number of retries of a failed GET request (default: 2). POST requests are never retried.
+ * @property {number} [retries] - The max. number of retries of a failed GET request (default: 2).
  * @property {number} [retryDelayMs] - The base delay of the exponential retry backoff, in milliseconds (default: 300).
  */
 
@@ -58,8 +58,29 @@ import { OneClickApiError, OneClickRequestError, truncateBody } from './errors.j
  */
 
 /**
+ * A transaction listed in the swap details of a 1Click status.
+ *
+ * @internal
+ * @typedef {Object} OneClickTransactionDetails
+ * @property {string} hash - The transaction hash.
+ * @property {string} [explorerUrl] - The block explorer url of the transaction.
+ */
+
+/**
+ * The details of the executed swaps, withdrawals and refunds of a 1Click status: the fields the
+ * module reads.
+ *
+ * @internal
+ * @typedef {Object} OneClickSwapDetails
+ * @property {string} [depositedAmount] - The amount the deposit address received, in base units.
+ * @property {string} [refundedAmount] - The amount refunded to the refund address, in base units.
+ * @property {string} [refundReason] - The 1Click refund reason.
+ * @property {OneClickTransactionDetails[]} [originChainTxHashes] - The transactions on the source chain.
+ * @property {OneClickTransactionDetails[]} [destinationChainTxHashes] - The transactions on the destination chain.
+ */
+
+/**
  * The status of a swap, as returned by 1Click (GET /v0/status and POST /v0/deposit/submit).
- * The response is not verified.
  *
  * @internal
  * @typedef {Object} OneClickStatusResponse
@@ -67,7 +88,7 @@ import { OneClickApiError, OneClickRequestError, truncateBody } from './errors.j
  * @property {string} status - The swap status: 'KNOWN_DEPOSIT_TX', 'PENDING_DEPOSIT', 'INCOMPLETE_DEPOSIT', 'PROCESSING', 'SUCCESS', 'REFUNDED' or 'FAILED'.
  * @property {string} updatedAt - When the status last changed (ISO 8601).
  * @property {OneClickQuoteResponse} quoteResponse - The quote response of the swap's original quote.
- * @property {Record<string, unknown>} swapDetails - The details of the executed swaps, withdrawals and refunds.
+ * @property {OneClickSwapDetails} swapDetails - The details of the executed swaps, withdrawals and refunds.
  */
 
 /**
@@ -196,7 +217,8 @@ function nonNegativeInteger (value, name) {
 
 /**
  * A fetch-based client for the NEAR Intents 1Click API. Handles the base url, the
- * 'X-API-Key' header, timeouts, bounded GET retries and typed errors.
+ * 'X-API-Key' header, timeouts, bounded GET retries and typed errors. Requests without an API
+ * key are keyless; POST requests are never retried.
  *
  * The API key never appears in the object's enumerable properties, in `JSON.stringify`
  * output or in error messages.
@@ -319,7 +341,7 @@ export default class OneClickClient {
    * Requests a quote (POST /v0/quote). Never retried. The timeout is extended by the
    * request's 'quoteWaitingTimeMs'.
    *
-   * @param {OneClickQuoteRequest} request - The quote request body.
+   * @param {OneClickQuoteRequest} request - The body to send to POST /v0/quote.
    * @returns {Promise<OneClickQuoteResponse>} The quote response, as 1Click returns it (not verified).
    * @throws {OneClickRequestError} If 1Click rejects the request as invalid (HTTP 400 or 422).
    * @throws {OneClickApiError} If the request fails with an error.
@@ -360,10 +382,10 @@ export default class OneClickClient {
    * Performs a request with timeout and, for GET only, bounded retries with backoff.
    *
    * @private
-   * @param {'GET' | 'POST'} method - The HTTP method.
+   * @param {'GET' | 'POST'} method - The HTTP method of the request; only GET requests are retried.
    * @param {string} path - The API path (e.g., '/v0/quote').
    * @param {OneClickRequestOptions} [options] - The body, query and timeout of the request.
-   * @returns {Promise<unknown>} The parsed JSON body.
+   * @returns {Promise<unknown>} The parsed JSON body of the response.
    */
   async _request (method, path, options = {}) {
     const maxAttempts = method === 'GET' ? this.retries + 1 : 1
@@ -385,10 +407,10 @@ export default class OneClickClient {
    * Performs a single request attempt.
    *
    * @private
-   * @param {'GET' | 'POST'} method - The HTTP method.
+   * @param {'GET' | 'POST'} method - The HTTP method of the request.
    * @param {string} path - The API path (e.g., '/v0/quote').
    * @param {OneClickRequestOptions} options - The body, query and timeout of the request.
-   * @returns {Promise<unknown>} The parsed JSON body.
+   * @returns {Promise<unknown>} The parsed JSON body of the response.
    * @throws {OneClickApiError} If the request fails with an error.
    * @throws {OneClickRequestError} If 1Click rejects the request as invalid (HTTP 400 or 422).
    */
@@ -467,11 +489,11 @@ export default class OneClickClient {
    * Builds the error for a non-2xx response.
    *
    * @private
-   * @param {string} method - The HTTP method.
-   * @param {string} path - The API path.
+   * @param {string} method - The HTTP method of the failed request, set on the error.
+   * @param {string} path - The API path of the failed request, set on the error.
    * @param {number} status - The HTTP status of the response.
    * @param {string} text - The response body, with the API key removed.
-   * @param {string | null | undefined} retryAfter - The value of the 'Retry-After' header, if any.
+   * @param {string | null} [retryAfter] - The value of the 'Retry-After' header, if any.
    * @returns {OneClickApiError | OneClickRequestError} A request error for HTTP 400 and 422, else an API error with the reason for the status.
    */
   _httpError (method, path, status, text, retryAfter) {
@@ -515,11 +537,11 @@ export default class OneClickClient {
    * Builds the error for a malformed response.
    *
    * @private
-   * @param {string} method - The HTTP method.
-   * @param {string} path - The API path.
+   * @param {string} method - The HTTP method of the request, set on the error.
+   * @param {string} path - The API path of the request, set on the error.
    * @param {string} problem - What is wrong with the response.
    * @param {number} [status] - The HTTP status of the response.
-   * @param {string} [text] - The response body.
+   * @param {string} [text] - The response body, truncated onto the error.
    * @param {unknown} [cause] - The error raised while parsing the response, if any.
    * @returns {OneClickApiError} An API error with reason 'INVALID_RESPONSE'.
    */

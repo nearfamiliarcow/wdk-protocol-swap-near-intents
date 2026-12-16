@@ -20,7 +20,16 @@ import { isValidAssetId, looksLikeAssetId } from './addresses.js'
 
 /** @typedef {import('./one-click-client.js').default} OneClickClient */
 /** @typedef {import('./one-click-client.js').OneClickToken} OneClickToken */
+/** @typedef {import('./one-click-client.js').FetchFunction} FetchFunction */
 /** @typedef {import('./errors.js').OneClickApiError} OneClickApiError */
+
+/**
+ * The key the token list cache is kept under: the custom fetch function in use, or a shared
+ * empty object for the global fetch.
+ *
+ * @internal
+ * @typedef {FetchFunction | Record<string, never>} CacheScope
+ */
 
 /**
  * The default time to live of the cached token list, in milliseconds (10 minutes).
@@ -221,7 +230,7 @@ export class TokenSnapshot {
    *
    * @param {OneClickToken} token - The token to find on the other chain.
    * @param {string} chain - The 1Click chain id to look on.
-   * @returns {OneClickToken | undefined} The equivalent token, or undefined unless exactly one match exists.
+   * @returns {OneClickToken | undefined} The equivalent token, or undefined if there is not exactly one match.
    */
   findEquivalent (token, chain) {
     const candidates = this.tokens.filter(t => t.blockchain === chain && !t.symbol.includes('(') &&
@@ -236,17 +245,17 @@ export class TokenSnapshot {
    * @param {string} assetId - The 1Click asset id to look up.
    * @returns {OneClickToken | undefined} The token with the asset id, or undefined if it is not listed.
    */
-  getByAssetId (assetId) {
+  findByAssetId (assetId) {
     return this.byAssetId.get(assetId)
   }
 
   /**
-   * Returns the native token of a chain.
+   * Finds the native token of a chain.
    *
-   * @param {string} chain - The 1Click chain id.
+   * @param {string} chain - The 1Click chain id whose native token is looked up.
    * @returns {OneClickToken | undefined} The chain's native token, or undefined if the list has none.
    */
-  getNative (chain) {
+  findNative (chain) {
     return this.nativeByChain.get(chain)
   }
 }
@@ -264,7 +273,7 @@ export class TokenSnapshot {
  * The token list cache, by cache scope (the fetch function in use), then by base url. It holds
  * token data only, never a client or an API key.
  *
- * @type {WeakMap<object, Map<string, CacheEntry>>}
+ * @type {WeakMap<CacheScope, Map<string, CacheEntry>>}
  */
 const CACHE = new WeakMap()
 
@@ -276,7 +285,7 @@ const CACHE = new WeakMap()
  * @internal
  * @param {Object} params - The client and cache settings.
  * @param {OneClickClient} params.client - The client to fetch the token list with.
- * @param {object} params.cacheScope - The cache scope: the fetch function in use.
+ * @param {CacheScope} params.cacheScope - The cache scope: the fetch function in use.
  * @param {number} [params.ttlMs] - The time to live of the cached snapshot, in milliseconds (default: 600,000).
  * @param {() => number} [params.now] - The clock, in ms since epoch (default: Date.now).
  * @returns {Promise<TokenSnapshot>} The cached or freshly fetched snapshot.

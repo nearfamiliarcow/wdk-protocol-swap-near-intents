@@ -16,6 +16,8 @@
 
 import { ProviderError, ValueError, WdkError } from '@tetherto/wdk-wallet/protocols'
 
+/** @typedef {import('@tetherto/wdk-wallet').ProviderErrorReason} ProviderErrorReason */
+
 /**
  * The max. number of characters of a response body kept on an error.
  *
@@ -43,7 +45,7 @@ const MAX_CAUSE_DEPTH = 3
  * The options of a {@link OneClickApiError}.
  *
  * @typedef {Object} OneClickApiErrorOptions
- * @property {string} reason - The reason: a ProviderErrorReason value, or 'NOT_FOUND', 'RATE_LIMITED' or 'INVALID_RESPONSE'.
+ * @property {ProviderErrorReason | 'NOT_FOUND' | 'RATE_LIMITED' | 'INVALID_RESPONSE'} reason - The reason: a ProviderErrorReason value, or 'NOT_FOUND', 'RATE_LIMITED' or 'INVALID_RESPONSE'.
  * @property {string} method - The HTTP method of the failed request.
  * @property {string} path - The API path of the failed request, without host and query string.
  * @property {number} [status] - The HTTP status code, if a response was received.
@@ -70,7 +72,7 @@ const MAX_CAUSE_DEPTH = 3
  * The options of a {@link QuoteVerificationError}.
  *
  * @typedef {Object} QuoteVerificationErrorOptions
- * @property {string} reason - The reason, a {@link QuoteVerificationErrorReason} value.
+ * @property {QuoteVerificationErrorReason} reason - The reason, a {@link QuoteVerificationErrorReason} value.
  * @property {string} [correlationId] - The 1Click correlation id of the quote, if it had one.
  * @property {unknown} [cause] - The error that made the check fail, if any.
  */
@@ -94,7 +96,7 @@ const MAX_CAUSE_DEPTH = 3
  * The options of a {@link ConfidentialSwapError}.
  *
  * @typedef {Object} ConfidentialSwapErrorOptions
- * @property {string} reason - The reason, a {@link ConfidentialSwapErrorReason} value.
+ * @property {ConfidentialSwapErrorReason} reason - The reason, a {@link ConfidentialSwapErrorReason} value.
  * @property {unknown} [cause] - The rejection of 1Click or of the quote provider.
  */
 
@@ -106,6 +108,22 @@ const MAX_CAUSE_DEPTH = 3
  */
 
 /**
+ * A nested error, as far as the balance check reads it: its message.
+ *
+ * @internal
+ * @typedef {Object} NestedErrorShape
+ * @property {unknown} [message] - The message of the nested error, searched for balance wording.
+ */
+
+/**
+ * The 'info' of an ethers error, as far as the balance check reads it: the RPC error.
+ *
+ * @internal
+ * @typedef {Object} EthersErrorInfoShape
+ * @property {NestedErrorShape} [error] - The RPC error ethers received, if any.
+ */
+
+/**
  * An error, or a value thrown as one, as far as the balance check reads it: WDK reasons, ethers
  * codes and nested messages.
  *
@@ -113,10 +131,10 @@ const MAX_CAUSE_DEPTH = 3
  * @typedef {Object} WalletErrorShape
  * @property {unknown} [reason] - The WDK error reason, if any.
  * @property {unknown} [code] - The ethers error code, if any.
- * @property {unknown} [message] - The error message.
+ * @property {unknown} [message] - The error message, searched for balance wording.
  * @property {unknown} [shortMessage] - The short ethers message, if any.
- * @property {{ error?: { message?: unknown } }} [info] - The ethers error info, if any.
- * @property {{ message?: unknown }} [error] - A nested RPC error, if any.
+ * @property {EthersErrorInfoShape} [info] - The ethers error info, if any.
+ * @property {NestedErrorShape} [error] - A nested RPC error, if any.
  * @property {WalletErrorShape} [cause] - The error's cause, if any.
  */
 
@@ -124,7 +142,7 @@ const MAX_CAUSE_DEPTH = 3
  * Copies the details of a 1Click request onto an error.
  *
  * @param {Error} error - The error that receives the details.
- * @param {OneClickErrorDetails} details - The request details to copy.
+ * @param {OneClickErrorDetails} details - The method, path, status, correlation id, body and API message to copy.
  * @returns {void} Nothing; the details are set on the error.
  */
 function assignDetails (error, details) {
@@ -455,7 +473,7 @@ export class WaitAbortedError extends WdkError {
  * @template {Error} E
  * @param {E} target - The error to copy the details onto.
  * @param {unknown} source - The original error; only a OneClickApiError or OneClickRequestError has details to copy.
- * @returns {E} The target error.
+ * @returns {E} The target error, with the details of the source set on it.
  */
 export function copyApiDetails (target, source) {
   if (source instanceof OneClickApiError || source instanceof OneClickRequestError) {
@@ -479,11 +497,10 @@ export function truncateBody (body) {
 
 /**
  * Returns the class names of an error: its 'name' and the constructor names along its prototype
- * chain. Classes are matched by name, so that errors from a second copy of
- * `@tetherto/wdk-wallet` (or of `@tetherto/wdk-policies`) are recognised too.
+ * chain, for errors of any copy of `@tetherto/wdk-wallet` or `@tetherto/wdk-policies`.
  *
  * @internal
- * @param {unknown} error - The error.
+ * @param {unknown} error - The thrown value whose classes are listed.
  * @returns {Set<string>} The class names, empty for a value that is not an object.
  */
 export function errorClassNames (error) {

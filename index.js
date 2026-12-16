@@ -14,6 +14,11 @@
 
 /** @typedef {import('@tetherto/wdk-wallet').IWalletAccount} IWalletAccount */
 /** @typedef {import('@tetherto/wdk-wallet').IWalletAccountReadOnly} IWalletAccountReadOnly */
+/** @typedef {import('@tetherto/wdk-wallet').ProviderErrorOptions} ProviderErrorOptions */
+
+/** @typedef {import('@tetherto/wdk-wallet/protocols').SwapErrorOptions} SwapErrorOptions */
+/** @typedef {import('@tetherto/wdk-wallet/protocols').BridgeErrorOptions} BridgeErrorOptions */
+/** @typedef {import('@tetherto/wdk-wallet/protocols').SwidgeErrorOptions} SwidgeErrorOptions */
 
 /** @typedef {import('@tetherto/wdk-wallet/protocols').SwapOptions} SwapOptions */
 /** @typedef {import('@tetherto/wdk-wallet/protocols').SwapResult} SwapResult */

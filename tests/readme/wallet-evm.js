@@ -34,16 +34,18 @@ export const created = []
  * A wdk-wallet-evm account stand-in. The class name drives the account family detection; as in
  * wdk-wallet-evm, the chain id comes from the account's provider.
  */
-export class WalletAccountEvm {
-  _provider = { getNetwork: getNetworkMock }
+const provider = { getNetwork () { return getNetworkMock() } }
 
-  getAddress = getAddressMock
-  getBalance = getBalanceMock
-  getTokenBalance = getTokenBalanceMock
-  quoteSendTransaction = quoteSendTransactionMock
-  quoteTransfer = quoteTransferMock
-  sendTransaction = sendTransactionMock
-  transfer = transferMock
+export class WalletAccountEvm {
+  get _provider () { return provider }
+
+  getAddress () { return getAddressMock() }
+  getBalance () { return getBalanceMock() }
+  getTokenBalance (token) { return getTokenBalanceMock(token) }
+  quoteSendTransaction (tx) { return quoteSendTransactionMock(tx) }
+  quoteTransfer (options) { return quoteTransferMock(options) }
+  sendTransaction (tx) { return sendTransactionMock(tx) }
+  transfer (options) { return transferMock(options) }
 }
 
 export default class WalletManagerEvm {

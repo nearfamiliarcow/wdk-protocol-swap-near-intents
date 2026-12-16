@@ -70,7 +70,7 @@ export function isIntegerString (value) {
 /**
  * Tells whether a value of untrusted data is a non-null object.
  *
- * @param {unknown} value - The value.
+ * @param {unknown} value - A value of a quote response or of a thrown error.
  * @returns {boolean} True if the value is a non-null object.
  */
 function isRecord (value) {
@@ -80,7 +80,7 @@ function isRecord (value) {
 /**
  * Returns a value of untrusted data as a record, or an empty record.
  *
- * @param {unknown} value - The value.
+ * @param {unknown} value - A value of a quote response or of a thrown error, whose fields are read.
  * @returns {Record<string, unknown>} The value if it is a non-null object, else an empty object.
  */
 function asRecord (value) {
@@ -91,9 +91,9 @@ function asRecord (value) {
  * Builds a verification error about a quote response.
  *
  * @internal
- * @param {string} problem - What is wrong.
- * @param {string} reason - The error reason.
- * @param {unknown} response - The quote response.
+ * @param {string} problem - What is wrong with the quote, put into the message.
+ * @param {QuoteVerificationErrorReason} reason - The reason of the error.
+ * @param {unknown} response - The quote response, as received; its correlation id, if a string, is put on the error.
  * @param {string} [hint] - An optional explanation, starting with a space, put at the end (default: none).
  * @returns {QuoteVerificationError} The error, with the response's correlation id.
  */
@@ -108,8 +108,8 @@ export function quoteError (problem, reason, response, hint = '') {
  * or a '(DEPRECATED)' 1Click asset.
  *
  * @internal
- * @param {OneClickQuoteRequest} request - The quote request.
- * @param {TokenSnapshot | undefined} snapshot - The token list snapshot, if known.
+ * @param {OneClickQuoteRequest} request - The quote request, whose origin and destination assets are checked.
+ * @param {TokenSnapshot} [snapshot] - The token list snapshot, if known.
  * @returns {string} The hint, starting with a space, or ''.
  */
 export function signatureFailureHint (request, snapshot) {
@@ -122,7 +122,7 @@ export function signatureFailureHint (request, snapshot) {
   for (const id of assets) {
     const token = snapshot?.byAssetId.get(id)
     if (!snapshot || !token || !token.symbol.toUpperCase().includes('DEPRECATED')) continue
-    const replacement = isNativeToken(token) ? snapshot.getNative(token.blockchain) : snapshot.findEquivalent(token, token.blockchain)
+    const replacement = isNativeToken(token) ? snapshot.findNative(token.blockchain) : snapshot.findEquivalent(token, token.blockchain)
     const suggestion = replacement && replacement.assetId !== id ? ` Use the current asset '${replacement.assetId}' instead.` : ''
     return ` The asset '${id}' is marked deprecated by 1Click, and quotes for deprecated assets fail signature verification.${suggestion}`
   }
@@ -136,7 +136,7 @@ export function signatureFailureHint (request, snapshot) {
  * keyless only, half of it (rounded down or up).
  *
  * @internal
- * @param {AppFee[] | undefined} requested - The requested app fees.
+ * @param {AppFee[] | undefined} requested - The app fees of the quote request, if any.
  * @param {unknown} echoed - The app fees in the quote's echoed request.
  * @param {boolean} authenticated - True if the quote was requested on an authenticated path.
  * @returns {boolean} True if the echo is acceptable.
@@ -172,13 +172,13 @@ export function echoedAppFees (response) {
  * check is never used (fail closed).
  *
  * @internal
- * @param {OneClickQuoteRequest} request - The quote request.
+ * @param {OneClickQuoteRequest} request - The quote request the response must echo.
  * @param {unknown} response - The quote response, as received.
- * @param {Object} options - The verification options.
+ * @param {Object} options - The signing key, the authentication state and the token list used to verify the response.
  * @param {string} options.publicKey - The 1Click quote signing public key.
  * @param {boolean} options.authenticated - True if the quote was requested on an authenticated path.
  * @param {TokenSnapshot} [options.snapshot] - The token list snapshot, for a hint on signature failures.
- * @returns {OneClickQuoteResponse} The verified response.
+ * @returns {OneClickQuoteResponse} The response, unchanged, once every check passed.
  * @throws {QuoteVerificationError} If the response is malformed (INVALID_RESPONSE), its signature is invalid (INVALID_SIGNATURE), or it does not match the request (QUOTE_MISMATCH).
  */
 export function verifyQuoteResponse (request, response, { publicKey, authenticated, snapshot }) {
@@ -269,7 +269,7 @@ export function verifyQuoteResponse (request, response, { publicKey, authenticat
  *
  * @internal
  * @param {unknown} error - The error of the API or the quote provider.
- * @param {OneClickQuoteRequest} request - The quote request.
+ * @param {OneClickQuoteRequest} request - The quote request, whose confidentiality and swap type decide the mapping.
  * @returns {ConfidentialSwapError | undefined} The mapped error, or undefined if the error is not about confidentiality.
  */
 export function mapConfidentialRejection (error, request) {
@@ -304,8 +304,8 @@ export function mapConfidentialRejection (error, request) {
  * Maps a 1Click quote rejection (HTTP 400 or 422) to an error with a clear message.
  *
  * @internal
- * @param {OneClickRequestError} error - The rejection.
- * @param {OneClickQuoteRequest} request - The quote request.
+ * @param {OneClickRequestError} error - The rejection of the quote request, with the 1Click message.
+ * @param {OneClickQuoteRequest} request - The rejected quote request, whose app fees and addresses are named in the message.
  * @param {QuotePair} pair - The chains and tokens of the request.
  * @returns {OneClickRequestError} The error with a clear message, with the rejection as 'cause'.
  */

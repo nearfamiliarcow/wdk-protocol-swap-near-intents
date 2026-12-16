@@ -20,6 +20,8 @@ import { getAccountFeeProfile, sameToken } from './account-types.js'
 import { isIntegerString } from './quote-verification.js'
 import { isNativeToken } from './token-registry.js'
 
+/** @typedef {import('@tetherto/wdk-wallet').IWalletAccountReadOnly} IWalletAccountReadOnly */
+
 /** @typedef {import('@tetherto/wdk-wallet/protocols').SwidgeFee} SwidgeFee */
 
 /** @typedef {import('./account-types.js').AccountFeeProfile} AccountFeeProfile */
@@ -69,9 +71,9 @@ const BPS_PRECISION = 10_000n
  * Finds a token of the source chain by contract address in the token list.
  *
  * @internal
- * @param {{ sourceChain: string, snapshot: TokenSnapshot }} context - The source chain and the token list snapshot.
+ * @param {Pick<FeeContext, 'sourceChain' | 'snapshot'>} context - The source chain and the token list snapshot.
  * @param {string} address - A token contract address on the source chain.
- * @returns {OneClickToken | undefined} The 1Click token, or undefined if 1Click does not list it.
+ * @returns {OneClickToken | undefined} The 1Click token with the address, or undefined if 1Click does not list it.
  */
 export function findSourceToken (context, address) {
   try {
@@ -85,7 +87,7 @@ export function findSourceToken (context, address) {
  * Returns the symbol of a token of the source chain, for messages.
  *
  * @internal
- * @param {{ sourceChain: string, snapshot: TokenSnapshot }} context - The source chain and the token list snapshot.
+ * @param {Pick<FeeContext, 'sourceChain' | 'snapshot'>} context - The source chain and the token list snapshot.
  * @param {string} address - A token contract address on the source chain.
  * @returns {string} The token's symbol, or its address if 1Click does not list it.
  */
@@ -98,8 +100,8 @@ export function tokenSymbol (context, address) {
  * account (the source token itself or a separate fee token), or a sponsor.
  *
  * @internal
- * @param {object | undefined} account - The bound wallet account, if any.
- * @param {{ originToken: OneClickToken }} context - The source token.
+ * @param {IWalletAccountReadOnly | undefined} account - The bound wallet account, if any.
+ * @param {Pick<FeeContext, 'originToken'>} context - The source token of the deposit.
  * @returns {FeeSource} Where the fee is paid from.
  */
 export function feeSource (account, context) {
@@ -122,12 +124,12 @@ export function feeSource (account, context) {
  * withdrawal fee and each app fee as requested.
  *
  * @internal
- * @param {object | undefined} account - The bound wallet account, if any.
+ * @param {IWalletAccountReadOnly | undefined} account - The bound wallet account, if any.
  * @param {FeeContext} context - The chains and tokens of the quote.
- * @param {OneClickQuoteResponse} response - The verified quote response.
+ * @param {OneClickQuoteResponse} response - The verified quote response, with the withdrawal fee and the input amount.
  * @param {bigint | undefined} networkFee - The network fee estimate, if known.
- * @param {AppFee[] | undefined} appFees - The configured app fees, if any.
- * @returns {SwidgeFee[]} The fees.
+ * @param {AppFee[]} [appFees] - The configured app fees, if any.
+ * @returns {SwidgeFee[]} The itemised fees: network, protocol and affiliate entries.
  */
 export function buildFees (account, context, response, networkFee, appFees) {
   /** @type {SwidgeFee[]} */
@@ -135,7 +137,7 @@ export function buildFees (account, context, response, networkFee, appFees) {
 
   if (networkFee !== undefined) {
     const { profile, inSource, feeToken } = feeSource(account, context)
-    const nativeAsset = context.snapshot.getNative(context.sourceChain)?.assetId ?? 'native'
+    const nativeAsset = context.snapshot.findNative(context.sourceChain)?.assetId ?? 'native'
 
     let token = nativeAsset
     let description = 'Estimated network fee of the deposit.'
@@ -183,9 +185,9 @@ export function buildFees (account, context, response, networkFee, appFees) {
  * are converted with the 1Click USD prices.
  *
  * @internal
- * @param {SwidgeFee} fee - The fee.
+ * @param {SwidgeFee} fee - The fee to convert, with its amount and token.
  * @param {FeeContext} context - The chains and tokens of the quote.
- * @param {bigint} amountIn - The input amount.
+ * @param {bigint} amountIn - The input amount the fee is a share of, in base units.
  * @returns {number | undefined} The fee in bps of the input, or undefined if it cannot be priced.
  */
 export function feeBps (fee, context, amountIn) {
@@ -195,7 +197,7 @@ export function feeBps (fee, context, amountIn) {
     return Number(fee.amount * BPS_PER_UNIT * BPS_PRECISION / amountIn) / Number(BPS_PRECISION)
   }
 
-  const feeToken = context.snapshot.getByAssetId(fee.token)
+  const feeToken = context.snapshot.findByAssetId(fee.token)
   const inPrice = context.originToken.price
   const feePrice = feeToken?.price
 
@@ -213,10 +215,10 @@ export function feeBps (fee, context, amountIn) {
  * 1Click USD prices; if a price is missing, the cap fails closed.
  *
  * @internal
- * @param {FeeCaps} caps - The fee caps.
- * @param {SwidgeFee[]} fees - The fees.
+ * @param {FeeCaps} caps - The max. network and protocol fees, in bps of the input; an unset cap is not checked.
+ * @param {SwidgeFee[]} fees - The itemised fees of the quote to check.
  * @param {FeeContext} context - The chains and tokens of the quote.
- * @param {bigint} amountIn - The input amount.
+ * @param {bigint} amountIn - The input amount the caps are relative to, in base units.
  * @throws {MaximumFeeExceededError} If a capped fee exceeds its cap.
  * @throws {MaximumFeeExceededError} If a capped fee cannot be priced.
  */

@@ -33,6 +33,7 @@ import { base58 } from '@scure/base'
 /**
  * An object with a custom JSON representation, such as a Date.
  *
+ * @internal
  * @typedef {Object} JsonSerializable
  * @property {() => unknown} toJSON - Returns the value to serialise in place of the object.
  */
@@ -43,7 +44,7 @@ const ED25519_PREFIX = 'ed25519:'
  * The public key 1Click signs quotes with, as built into the 1Click TypeScript SDK
  * ('ed25519:' followed by the base58 key). The default key of verifyQuoteSignature.
  *
- * @type {string}
+ * @type {'ed25519:reYaWhvwu8Jzo3WUM3zhn6VrhuMEF4eADL17qtRVifc'}
  */
 export const DEFAULT_QUOTE_SIGNING_PUBLIC_KEY = 'ed25519:reYaWhvwu8Jzo3WUM3zhn6VrhuMEF4eADL17qtRVifc'
 
@@ -53,7 +54,7 @@ export const DEFAULT_QUOTE_SIGNING_PUBLIC_KEY = 'ed25519:reYaWhvwu8Jzo3WUM3zhn6V
  * array holes become null, and objects with a toJSON method are serialised as its result.
  *
  * @internal
- * @param {unknown} value - The value to serialise.
+ * @param {unknown} value - The value to serialise, such as the signed fields of a quote.
  * @returns {string | undefined} The canonical JSON, or undefined if the value is undefined or a function.
  */
 export function canonicalJson (value) {
@@ -80,7 +81,7 @@ export function canonicalJson (value) {
 /**
  * Maps falsy values to undefined, like the SDK's `x ? x : undefined`.
  *
- * @param {unknown} value - The value to map.
+ * @param {unknown} value - A field of the quote response that is signed only when it is truthy.
  * @returns {unknown} The value, or undefined if it is falsy.
  */
 function orUndefined (value) {
@@ -98,7 +99,7 @@ function orUndefined (value) {
 /**
  * Picks the signed subset of the echoed quote request, as the 1Click SDK builds it.
  *
- * @param {OneClickQuoteResponse} response - The quote response.
+ * @param {OneClickQuoteResponse} response - The quote response whose echoed request is read.
  * @returns {Record<string, unknown>} The signed request fields.
  */
 function buildSignedQuoteRequest (response) {
@@ -128,7 +129,7 @@ function buildSignedQuoteRequest (response) {
  * Picks the signed subset of the quote, as the 1Click SDK builds it. Live quotes also sign the
  * deposit fields; dry quotes sign only the amounts.
  *
- * @param {OneClickQuoteResponse} response - The quote response.
+ * @param {OneClickQuoteResponse} response - The quote response whose quote is read.
  * @returns {Record<string, unknown>} The signed quote fields.
  */
 function buildSignedQuote (response) {
@@ -163,7 +164,7 @@ function buildSignedQuote (response) {
  * signed request fields, the signed quote fields and the timestamp)).
  *
  * @internal
- * @param {OneClickQuoteResponse} response - The quote response.
+ * @param {OneClickQuoteResponse} response - The quote response to hash.
  * @returns {string} The base58 quote hash that the signature covers.
  */
 export function quoteHash (response) {
@@ -207,7 +208,7 @@ export function isValidPublicKey (key) {
  * @example
  * // 'response' is the parsed JSON body of a 1Click POST /v0/quote response.
  * if (!verifyQuoteSignature(response)) throw new Error('The quote is not signed by 1Click.')
- * @param {OneClickQuoteResponse} response - The 1Click quote response to verify, as received.
+ * @param {unknown} response - The 1Click quote response (a OneClickQuoteResponse) to verify, as received: raw parsed JSON is accepted.
  * @param {string} [publicKey] - The 1Click quote signing public key, 'ed25519:<base58>' or bare base58 (default: DEFAULT_QUOTE_SIGNING_PUBLIC_KEY).
  * @returns {boolean} True if the signature is valid for the response and key, false otherwise.
  * @see https://docs.near-intents.org/integration/distribution-channels/1click-api/verify-quote-signature

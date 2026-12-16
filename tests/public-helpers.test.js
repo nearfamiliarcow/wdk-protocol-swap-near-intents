@@ -221,6 +221,16 @@ describe('verifyQuoteSignature', () => {
   })
 
   test.each([
+    ['null', null],
+    ['undefined', undefined],
+    ['a string', 'dummy-quote-response'],
+    ['a number', 42],
+    ['an array', []]
+  ])('should return false for a response that is %s', (_, response) => {
+    expect(verifyQuoteSignature(response)).toBe(false)
+  })
+
+  test.each([
     ['not base58', 'ed25519:dummy-not-a-key'],
     ['of the wrong length', 'ed25519:abc'],
     ['empty', '']

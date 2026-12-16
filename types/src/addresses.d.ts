@@ -13,13 +13,17 @@
 // limitations under the License.
 
 /**
- * Tells whether an address has a valid format for a 1Click chain: EVM, Solana, Tron, TON,
- * Aptos, NEAR and Bitcoin addresses get a dedicated check (alphabet, length, checksum), other
- * chains a generic one (1 to 128 printable characters). An empty address, or one with leading or
- * trailing whitespace, is not valid. A format check only: 1Click validates addresses again.
+ * Tells whether an address is in a valid format for a 1Click chain. This is a format check only
+ * (length, alphabet, and checksum where the format has one); it does not check that the address
+ * exists on chain. EVM, Solana, Tron, TON, Aptos, NEAR and Bitcoin addresses get a dedicated
+ * check; any other chain gets a generic one (1-128 printable ASCII characters, no whitespace).
+ * An empty address or one with leading or trailing whitespace is never valid.
  *
- * @param chain - The 1Click chain id, e.g. 'eth', 'sol' or 'btc'.
+ * @example
+ * isValidAddress('eth', '0x742d35Cc6634C0532925a3b844Bc454e4438f44e') // true
+ * isValidAddress('sol', '0x742d35Cc6634C0532925a3b844Bc454e4438f44e') // false
+ * @param chain - The 1Click chain id the address belongs to (e.g. 'eth', 'arb', 'sol', 'btc', 'near').
  * @param address - The address to check.
- * @returns True if the address has a valid format for the chain.
+ * @returns True if the address has a valid format for the chain, false otherwise.
  */
 export function isValidAddress (chain: string, address: string): boolean

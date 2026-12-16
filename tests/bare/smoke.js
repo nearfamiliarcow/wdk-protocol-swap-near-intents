@@ -28,8 +28,10 @@ const NOW = Date.parse('2026-12-16T12:00:00.000Z')
 
 const ADDRESS = '0x4838B106FCe9647Bdf1E7877BF73cE8B0BAD5f97'
 const DUMMY_DEPOSIT_ADDRESS = '0xA3A80568DA19B015BAdC94C4Bb2c67e821D7f6d7'
-const DUMMY_TX_HASH = '0x3c9e1b4f7a8d5c2e0b9f4a1d3c7e6b5a4f3d2c1b0a9e8d7c6b5a4f3e2d6d2f0a'
+const DUMMY_TX_HASH = '0x8b1f3e2a97c04d6f5e18a3b7c29d40e6f1a57b83c6d204e9f7a1b05c38e6d924'
 const DUMMY_FEE = 1000n
+const DUMMY_BALANCE = 10n ** 18n
+const DUMMY_TOKEN_BALANCE = 10n ** 12n
 const BASE_USDC = '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913'
 const BASE_USDC_ASSET = `nep141:base-${BASE_USDC}.omft.near`
 const ARB_USDC = '0xaf88d065e77c8cc2239327c5edb3a432268e5831'
@@ -78,7 +80,7 @@ const calls = []
 async function fakeFetch (url, init = {}) {
   const { pathname } = new URL(url)
   const body = init.body ? JSON.parse(init.body) : undefined
-  calls.push(`${init.method ?? 'GET'} ${pathname}`)
+  calls.push({ method: init.method ?? 'GET', url, headers: init.headers, body })
 
   let result = { message: 'dummy-not-found' }
   let status = 200
@@ -90,19 +92,22 @@ async function fakeFetch (url, init = {}) {
   return { status, headers: { get: () => null }, text: async () => JSON.stringify(result) }
 }
 
+/** The calls the module made to the account, in order: [method, ...args]. */
+const accountCalls = []
+
+/** A dummy EVM account on Base (chain id 8453) that records every call. */
 class WalletAccountEvm {
   constructor () {
-    this._provider = { getNetwork: async () => ({ chainId: 8453n }) }
-    this.sent = []
+    this._provider = { getNetwork: async () => { accountCalls.push(['getNetwork']); return { chainId: 8453n } } }
   }
 
-  async getAddress () { return ADDRESS }
-  async getBalance () { return 10n ** 18n }
-  async getTokenBalance () { return 10n ** 12n }
-  async quoteTransfer () { return { fee: DUMMY_FEE } }
-  async quoteSendTransaction () { return { fee: DUMMY_FEE } }
-  async sendTransaction () { throw new Error('unexpected native send') }
-  async transfer (options) { this.sent.push(options); return { hash: DUMMY_TX_HASH, fee: DUMMY_FEE } }
+  async getAddress () { accountCalls.push(['getAddress']); return ADDRESS }
+  async getBalance () { accountCalls.push(['getBalance']); return DUMMY_BALANCE }
+  async getTokenBalance (token) { accountCalls.push(['getTokenBalance', token]); return DUMMY_TOKEN_BALANCE }
+  async quoteTransfer (options) { accountCalls.push(['quoteTransfer', options]); return { fee: DUMMY_FEE } }
+  async quoteSendTransaction (tx) { accountCalls.push(['quoteSendTransaction', tx]); return { fee: DUMMY_FEE } }
+  async sendTransaction (tx) { accountCalls.push(['sendTransaction', tx]); return { hash: DUMMY_TX_HASH, fee: DUMMY_FEE } }
+  async transfer (options) { accountCalls.push(['transfer', options]); return { hash: DUMMY_TX_HASH, fee: DUMMY_FEE } }
 }
 
 /** Canonical serialisation (sorted keys, bigints and undefined values kept) for exact comparisons. */
@@ -122,6 +127,10 @@ function checkEqual (actual, expected, message) {
   const [a, e] = [serialise(actual), serialise(expected)]
   check(a === e, `${message}\n  expected: ${e}\n  actual:   ${a}`)
 }
+
+const BASE_URL = 'https://1click.chaindefuser.com'
+const GET_HEADERS = { Accept: 'application/json' }
+const POST_HEADERS = { Accept: 'application/json', 'Content-Type': 'application/json' }
 
 const NETWORK_FEE = { type: 'network', amount: DUMMY_FEE, token: 'nep141:base.omft.near', chain: 'base', included: false, description: 'Estimated network fee of the deposit.' }
 const WITHDRAW_FEE = { type: 'protocol', amount: 5_300n, token: ARB_USDC_ASSET, chain: 'arb', included: true, description: '1Click withdrawal fee.' }
@@ -211,8 +220,23 @@ async function main () {
     quoteSignature: DUMMY_LIVE_QUOTE.signature,
     transactions: [{ type: 'source', chain: 'base', hash: DUMMY_TX_HASH }]
   }, 'swidge result')
-  checkEqual(account.sent, [{ token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n }], 'deposit transfer')
-  checkEqual(calls, ['GET /v0/tokens', 'POST /v0/quote', 'POST /v0/quote', 'POST /v0/deposit/submit'], 'fake API calls')
+  checkEqual(accountCalls, [
+    ['getNetwork'],
+    ['getAddress'],
+    ['quoteTransfer', { token: BASE_USDC, recipient: ADDRESS, amount: 5_000_000n }],
+    ['getAddress'],
+    ['getTokenBalance', BASE_USDC],
+    ['quoteTransfer', { token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n }],
+    ['getTokenBalance', BASE_USDC],
+    ['getBalance'],
+    ['transfer', { token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n }]
+  ], 'account calls')
+  checkEqual(calls, [
+    { method: 'GET', url: `${BASE_URL}/v0/tokens`, headers: GET_HEADERS, body: undefined },
+    { method: 'POST', url: `${BASE_URL}/v0/quote`, headers: POST_HEADERS, body: quoteRequest() },
+    { method: 'POST', url: `${BASE_URL}/v0/quote`, headers: POST_HEADERS, body: quoteRequest({ dry: false }) },
+    { method: 'POST', url: `${BASE_URL}/v0/deposit/submit`, headers: POST_HEADERS, body: { txHash: DUMMY_TX_HASH, depositAddress: DUMMY_DEPOSIT_ADDRESS } }
+  ], 'fake API calls')
 
   console.log(`bare smoke test passed (Bare ${Bare.version}; ${calls.length} fake API calls)`) // eslint-disable-line no-undef
 }

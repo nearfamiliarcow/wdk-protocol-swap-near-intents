@@ -53,7 +53,7 @@ const MS_PER_SECOND = 1000
 /**
  * Converts an integer string of a 1Click response to a bigint.
  *
- * @param {unknown} value - The value of the response.
+ * @param {unknown} value - An amount field of the status response, expected to be an integer string.
  * @returns {bigint | undefined} The amount, or undefined if the value is not an integer string.
  */
 function toAmount (value) {
@@ -76,7 +76,7 @@ function toTransactions (hashes, chain, type) {
 /**
  * Returns an object field of untrusted data, or an empty object.
  *
- * @param {unknown} value - The field.
+ * @param {unknown} value - A field of the status response expected to hold an object.
  * @returns {Record<string, unknown>} The field if it is an object, else an empty object.
  */
 function asRecord (value) {
@@ -91,7 +91,7 @@ function asRecord (value) {
  * @param {OneClickStatusResponse} response - The status response, with a string 'status'.
  * @param {StatusTarget} target - The swidge and the chains to label its transactions with.
  * @param {number} now - The current time (ms since epoch).
- * @returns {NearIntentsSwidgeStatusResult} The swidge status.
+ * @returns {NearIntentsSwidgeStatusResult} The WDK swidge status, with the raw 1Click status and the NEAR Intents specific fields.
  */
 export function toStatusResult (response, { depositAddress, depositMemo, fromChain, toChain }, now) {
   const rawStatus = response.status
@@ -120,8 +120,8 @@ export function toStatusResult (response, { depositAddress, depositMemo, fromCha
       ...toTransactions(details.destinationChainTxHashes, toChain, 'destination')
     ],
     rawStatus,
-    updatedAt: response.updatedAt,
-    correlationId: response.correlationId,
+    updatedAt: typeof response.updatedAt === 'string' ? response.updatedAt : undefined,
+    correlationId: typeof response.correlationId === 'string' ? response.correlationId : undefined,
     swapType,
     minAmountIn,
     depositedAmount: deposited,

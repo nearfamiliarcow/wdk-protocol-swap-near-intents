@@ -39,6 +39,7 @@ import {
 } from './support.js'
 
 const fetchMock = jest.fn()
+const onStatusMock = jest.fn()
 
 /** The deposit address of the recorded status (tests/fixtures/status-pending-deposit.json). */
 const DEPOSIT_ADDRESS = '0xA3A80568DA19B015BAdC94C4Bb2c67e821D7f6d7'
@@ -107,6 +108,7 @@ function expectGetCalls (...urls) {
 describe('NearIntentsSwidgeProtocol', () => {
   beforeEach(() => {
     fetchMock.mockReset()
+    onStatusMock.mockReset()
     useFixedClock()
   })
 
@@ -742,17 +744,16 @@ describe('NearIntentsSwidgeProtocol', () => {
 
   describe('waitForCompletion', () => {
     test('should poll until a final status and pass every status to onStatus', async () => {
-      const onStatus = jest.fn()
       routeFetch(fetchMock, { status: inOrder(statusResponse('PENDING_DEPOSIT'), statusResponse('PROCESSING'), statusResponse('SUCCESS')) })
       const protocol = createProtocol()
 
-      const result = await protocol.waitForCompletion(DEPOSIT_ADDRESS, { intervalMs: 1, onStatus })
+      const result = await protocol.waitForCompletion(DEPOSIT_ADDRESS, { intervalMs: 1, onStatus: onStatusMock })
 
       expect(result).toEqual(expectedStatus({ status: 'completed', rawStatus: 'SUCCESS' }))
-      expect(onStatus).toHaveBeenCalledTimes(3)
-      expect(onStatus).toHaveBeenNthCalledWith(1, expectedStatus())
-      expect(onStatus).toHaveBeenNthCalledWith(2, expectedStatus({ rawStatus: 'PROCESSING' }))
-      expect(onStatus).toHaveBeenNthCalledWith(3, expectedStatus({ status: 'completed', rawStatus: 'SUCCESS' }))
+      expect(onStatusMock).toHaveBeenCalledTimes(3)
+      expect(onStatusMock).toHaveBeenNthCalledWith(1, expectedStatus())
+      expect(onStatusMock).toHaveBeenNthCalledWith(2, expectedStatus({ rawStatus: 'PROCESSING' }))
+      expect(onStatusMock).toHaveBeenNthCalledWith(3, expectedStatus({ status: 'completed', rawStatus: 'SUCCESS' }))
       expectGetCalls(STATUS_URL, TOKENS_URL, STATUS_URL, TOKENS_URL, STATUS_URL, TOKENS_URL)
     })
 
@@ -853,15 +854,14 @@ describe('NearIntentsSwidgeProtocol', () => {
       const DUMMY_NOT_FOUND = () => jsonResponse({ message: 'Deposit address not found' }, 404)
 
       test('should count a 404 as pending during the grace period', async () => {
-        const onStatus = jest.fn()
         routeFetch(fetchMock, { status: inOrder(DUMMY_NOT_FOUND, statusResponse('SUCCESS')) })
         const protocol = createProtocol()
 
-        const result = await protocol.waitForCompletion(DEPOSIT_ADDRESS, { intervalMs: 1, onStatus })
+        const result = await protocol.waitForCompletion(DEPOSIT_ADDRESS, { intervalMs: 1, onStatus: onStatusMock })
 
         expect(result).toEqual(expectedStatus({ status: 'completed', rawStatus: 'SUCCESS' }))
-        expect(onStatus).toHaveBeenCalledTimes(1)
-        expect(onStatus).toHaveBeenCalledWith(expectedStatus({ status: 'completed', rawStatus: 'SUCCESS' }))
+        expect(onStatusMock).toHaveBeenCalledTimes(1)
+        expect(onStatusMock).toHaveBeenCalledWith(expectedStatus({ status: 'completed', rawStatus: 'SUCCESS' }))
         expectGetCalls(STATUS_URL, STATUS_URL, TOKENS_URL)
       })
 
@@ -989,51 +989,52 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       test('should throw WaitAbortedError when the signal aborts during a sleep', async () => {
         const controller = new AbortController()
+        onStatusMock.mockImplementation(() => { setTimeout(() => controller.abort(REASON), 1) })
         routeFetch(fetchMock, { status: () => statusResponse('PROCESSING') })
         const protocol = createProtocol()
 
-        const promise = protocol.waitForCompletion(DEPOSIT_ADDRESS, {
-          intervalMs: 60_000,
-          signal: controller.signal,
-          onStatus: () => { setTimeout(() => controller.abort(REASON), 1) }
-        })
+        const promise = protocol.waitForCompletion(DEPOSIT_ADDRESS, { intervalMs: 60_000, signal: controller.signal, onStatus: onStatusMock })
 
         await expect(promise).rejects.toBeInstanceOf(WaitAbortedError)
         await expect(promise).rejects.toMatchObject({
           message: `Waiting for the swidge '${DEPOSIT_ADDRESS}' was aborted.`,
           cause: REASON
         })
+        expect(onStatusMock).toHaveBeenCalledTimes(1)
+        expect(onStatusMock).toHaveBeenCalledWith(expectedStatus({ rawStatus: 'PROCESSING' }))
         expectGetCalls(STATUS_URL, TOKENS_URL)
       })
 
       test('should throw WaitAbortedError when the signal aborts before a sleep', async () => {
         const controller = new AbortController()
+        onStatusMock.mockImplementation(() => controller.abort(REASON))
         routeFetch(fetchMock, { status: () => statusResponse('PROCESSING') })
         const protocol = createProtocol()
 
-        const promise = protocol.waitForCompletion(DEPOSIT_ADDRESS, {
-          intervalMs: 60_000,
-          signal: controller.signal,
-          onStatus: () => controller.abort(REASON)
-        })
+        const promise = protocol.waitForCompletion(DEPOSIT_ADDRESS, { intervalMs: 60_000, signal: controller.signal, onStatus: onStatusMock })
 
         await expect(promise).rejects.toBeInstanceOf(WaitAbortedError)
         await expect(promise).rejects.toMatchObject({
           message: `Waiting for the swidge '${DEPOSIT_ADDRESS}' was aborted.`,
           cause: REASON
         })
+        expect(onStatusMock).toHaveBeenCalledTimes(1)
+        expect(onStatusMock).toHaveBeenCalledWith(expectedStatus({ rawStatus: 'PROCESSING' }))
         expectGetCalls(STATUS_URL, TOKENS_URL)
       })
     })
 
     test('should throw the error of onStatus', async () => {
       const DUMMY_ERROR = new Error('dummy-listener-error')
+      onStatusMock.mockImplementation(() => { throw DUMMY_ERROR })
       routeFetch(fetchMock, { status: () => statusResponse('PROCESSING') })
       const protocol = createProtocol()
 
-      const promise = protocol.waitForCompletion(DEPOSIT_ADDRESS, { intervalMs: 1, onStatus: () => { throw DUMMY_ERROR } })
+      const promise = protocol.waitForCompletion(DEPOSIT_ADDRESS, { intervalMs: 1, onStatus: onStatusMock })
 
       await expect(promise).rejects.toBe(DUMMY_ERROR)
+      expect(onStatusMock).toHaveBeenCalledTimes(1)
+      expect(onStatusMock).toHaveBeenCalledWith(expectedStatus({ rawStatus: 'PROCESSING' }))
       expectGetCalls(STATUS_URL, TOKENS_URL)
     })
 

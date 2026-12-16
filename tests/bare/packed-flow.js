@@ -35,9 +35,11 @@ const NOW = Date.parse('2026-12-16T12:00:00.000Z')
 
 const ADDRESS = '0x4838B106FCe9647Bdf1E7877BF73cE8B0BAD5f97'
 const DUMMY_DEPOSIT_ADDRESS = '0xA3A80568DA19B015BAdC94C4Bb2c67e821D7f6d7'
-const DUMMY_TX_HASH = '0x5f2b1c4e8d7a6b3c9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b1c2d'
-const DUMMY_PAYOUT_HASH = '0x9e8d7c6b5a4f3e2d1c0b9a8f7e6d5c4b3a2f1e0d9c8b7a6f5e4d3c2b1a0f9e8d'
+const DUMMY_TX_HASH = '0x2d7e91a4c50b3f68e1d79a2c4b8f05e63a91d7c2f4086be35a1c9d70e2b84f16'
+const DUMMY_PAYOUT_HASH = '0xc41a7e05b92d38f6a1e04c7b59d23f81e6a0b74c9d52e18f3a6b07d4c91e25a8'
 const DUMMY_FEE = 1000n
+const DUMMY_BALANCE = 10n ** 18n
+const DUMMY_TOKEN_BALANCE = 10n ** 12n
 const ETH_USDT = '0xdac17f958d2ee523a2206206994597c13d831ec7'
 const ETH_USDT_ASSET = `nep141:eth-${ETH_USDT}.omft.near`
 const ARB_USDT0 = '0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9'
@@ -147,7 +149,7 @@ const calls = []
 async function fakeFetch (url, init = {}) {
   const { pathname } = new URL(url)
   const body = init.body ? JSON.parse(init.body) : undefined
-  calls.push(`${init.method ?? 'GET'} ${pathname}`)
+  calls.push({ method: init.method ?? 'GET', url, headers: init.headers, body })
 
   let result = { message: 'dummy-not-found' }
   let status = 200
@@ -160,21 +162,27 @@ async function fakeFetch (url, init = {}) {
   return { status, headers: { get: () => null }, text: async () => JSON.stringify(result) }
 }
 
-/** A dummy EVM account on Ethereum (chain id 1). */
+/** The calls the module made to the account, in order: [method, ...args]. */
+const accountCalls = []
+
+/** A dummy EVM account on Ethereum (chain id 1) that records every call. */
 class WalletAccountEvm {
   constructor () {
-    this._provider = { getNetwork: async () => ({ chainId: 1n }) }
-    this.sent = []
+    this._provider = { getNetwork: async () => { accountCalls.push(['getNetwork']); return { chainId: 1n } } }
   }
 
-  async getAddress () { return ADDRESS }
-  async getBalance () { return 10n ** 18n }
-  async getTokenBalance () { return 10n ** 12n }
-  async quoteTransfer () { return { fee: DUMMY_FEE } }
-  async quoteSendTransaction () { return { fee: DUMMY_FEE } }
-  async sendTransaction () { throw new Error('unexpected native send') }
-  async transfer (options) { this.sent.push(options); return { hash: DUMMY_TX_HASH, fee: DUMMY_FEE } }
+  async getAddress () { accountCalls.push(['getAddress']); return ADDRESS }
+  async getBalance () { accountCalls.push(['getBalance']); return DUMMY_BALANCE }
+  async getTokenBalance (token) { accountCalls.push(['getTokenBalance', token]); return DUMMY_TOKEN_BALANCE }
+  async quoteTransfer (options) { accountCalls.push(['quoteTransfer', options]); return { fee: DUMMY_FEE } }
+  async quoteSendTransaction (tx) { accountCalls.push(['quoteSendTransaction', tx]); return { fee: DUMMY_FEE } }
+  async sendTransaction (tx) { accountCalls.push(['sendTransaction', tx]); return { hash: DUMMY_TX_HASH, fee: DUMMY_FEE } }
+  async transfer (options) { accountCalls.push(['transfer', options]); return { hash: DUMMY_TX_HASH, fee: DUMMY_FEE } }
 }
+
+const BASE_URL = 'https://1click.chaindefuser.com'
+const GET_HEADERS = { Accept: 'application/json' }
+const POST_HEADERS = { Accept: 'application/json', 'Content-Type': 'application/json' }
 
 /** Canonical serialisation (sorted keys, bigints and undefined values kept) for exact comparisons. */
 function serialise (value) {
@@ -270,7 +278,17 @@ async function main () {
     quoteSignature: DUMMY_LIVE_QUOTE.signature,
     transactions: [{ type: 'source', chain: 'eth', hash: DUMMY_TX_HASH }]
   }, 'swidge result')
-  checkEqual(account.sent, [{ token: ETH_USDT, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n }], 'deposit transfer')
+  checkEqual(accountCalls, [
+    ['getNetwork'],
+    ['getAddress'],
+    ['quoteTransfer', { token: ETH_USDT, recipient: ADDRESS, amount: 5_000_000n }],
+    ['getAddress'],
+    ['getTokenBalance', ETH_USDT],
+    ['quoteTransfer', { token: ETH_USDT, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n }],
+    ['getTokenBalance', ETH_USDT],
+    ['getBalance'],
+    ['transfer', { token: ETH_USDT, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n }]
+  ], 'account calls')
 
   const status = await protocol.getSwidgeStatus(DUMMY_DEPOSIT_ADDRESS)
   // DUMMY_STATUS has no quote response: the swap details and chains are unknown.
@@ -290,7 +308,13 @@ async function main () {
     ]
   }, 'status')
 
-  checkEqual(calls, ['GET /v0/tokens', 'POST /v0/quote', 'POST /v0/quote', 'POST /v0/deposit/submit', 'GET /v0/status'], 'fake API calls')
+  checkEqual(calls, [
+    { method: 'GET', url: `${BASE_URL}/v0/tokens`, headers: GET_HEADERS, body: undefined },
+    { method: 'POST', url: `${BASE_URL}/v0/quote`, headers: POST_HEADERS, body: { ...LIVE_REQUEST, dry: true } },
+    { method: 'POST', url: `${BASE_URL}/v0/quote`, headers: POST_HEADERS, body: LIVE_REQUEST },
+    { method: 'POST', url: `${BASE_URL}/v0/deposit/submit`, headers: POST_HEADERS, body: { txHash: DUMMY_TX_HASH, depositAddress: DUMMY_DEPOSIT_ADDRESS } },
+    { method: 'GET', url: `${BASE_URL}/v0/status?depositAddress=${DUMMY_DEPOSIT_ADDRESS}`, headers: GET_HEADERS, body: undefined }
+  ], 'fake API calls')
 
   console.log(`bare packed flow passed (Bare ${Bare.version}): quote, swidge, status from the packed bare entry`) // eslint-disable-line no-undef
 }

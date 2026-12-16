@@ -618,13 +618,14 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
 
     test('should show minAmountIn and send amountIn (FLEX_INPUT)', async () => {
       const FLEX_BODY = quoteBody({ dry: false, swapType: 'FLEX_INPUT', amount: '100000000', confidentiality: 'public' })
+      const DUMMY_USDT_BALANCE = 10n ** 9n
       mockNetwork({
         quote: (request) => quoteResponse(request, { depositAddress: request.dry ? undefined : DUMMY_DEPOSIT_ADDRESS, quote: { minAmountIn: '99000000' } })
       })
       getNetworkMock.mockResolvedValue({ chainId: 1n })
       getAddressMock.mockResolvedValue(EVM_ADDRESS)
       getBalanceMock.mockResolvedValue(DUMMY_BALANCE)
-      getTokenBalanceMock.mockResolvedValue(10n ** 9n)
+      getTokenBalanceMock.mockResolvedValue(DUMMY_USDT_BALANCE)
       quoteTransferMock.mockResolvedValue({ fee: DUMMY_FEE })
       transferMock.mockResolvedValue({ hash: DUMMY_TX_HASH, fee: DUMMY_FEE })
 
@@ -833,7 +834,7 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
     test('should have no em dashes (plain style)', () => {
       const EM_DASH = String.fromCharCode(0x2014)
 
-      expect(readme.replaceAll(EM_DASH, '')).toBe(readme)
+      expect([...readme].filter(character => character === EM_DASH)).toEqual([])
     })
   })
 })

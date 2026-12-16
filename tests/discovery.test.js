@@ -42,7 +42,6 @@ const fetchMock = jest.fn()
 const otherFetchMock = jest.fn()
 
 const TOKENS_URL = `${DEFAULT_BASE_URL}/v0/tokens`
-const SUBMIT_URL = `${DEFAULT_BASE_URL}/v0/deposit/submit`
 
 const PRICE_UPDATED_AT = '2026-12-07T20:46:01.410Z'
 
@@ -109,14 +108,6 @@ class WalletAccountReadOnlyEvm {
 /** A protocol without an account; the token cache is disabled unless the config sets a ttl. */
 function createProtocol (config = {}, account = undefined) {
   return new NearIntentsSwidgeProtocol(account, { fetch: fetchMock, tokenCacheTtlMs: 0, ...config })
-}
-
-function catchError (fn) {
-  try {
-    fn()
-  } catch (error) {
-    return error
-  }
 }
 
 beforeEach(() => {
@@ -337,10 +328,10 @@ describe('NearIntentsSwidgeProtocol', () => {
       test('should send the request to an http base url', async () => {
         fetchMock.mockResolvedValue(jsonResponse([DUMMY_BASE_USDC]))
 
-        await createProtocol({ baseUrl: 'http://localhost:3000' }).getSupportedChains()
+        await createProtocol({ baseUrl: 'http://dummy-proxy.example:3000' }).getSupportedChains()
 
         expect(fetchMock).toHaveBeenCalledTimes(1)
-        expect(fetchMock).toHaveBeenCalledWith('http://localhost:3000/v0/tokens', fetchInit('GET'))
+        expect(fetchMock).toHaveBeenCalledWith('http://dummy-proxy.example:3000/v0/tokens', fetchInit('GET'))
       })
 
       test("should send the api key as the 'X-API-Key' header", async () => {
@@ -350,23 +341,6 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         expect(fetchMock).toHaveBeenCalledTimes(1)
         expect(fetchMock).toHaveBeenCalledWith(TOKENS_URL, fetchInit('GET', { apiKey: DUMMY_API_KEY }))
-      })
-
-      test("should send requests with the global fetch when no 'fetch' option is set", async () => {
-        const realFetch = globalThis.fetch
-        globalThis.fetch = fetchMock
-        fetchMock.mockResolvedValue(jsonResponse([DUMMY_BASE_USDC]))
-
-        let chains
-        try {
-          chains = await new NearIntentsSwidgeProtocol(undefined, { tokenCacheTtlMs: 0 }).getSupportedChains()
-        } finally {
-          globalThis.fetch = realFetch
-        }
-
-        expect(chains).toEqual([{ id: 'base', name: 'Base', type: 'evm', nativeToken: 'ETH', sourceSupported: true }])
-        expect(fetchMock).toHaveBeenCalledTimes(1)
-        expect(fetchMock).toHaveBeenCalledWith(TOKENS_URL, fetchInit('GET'))
       })
 
       test('should redact the api key from an error response that echoes it', async () => {
@@ -440,22 +414,28 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(fetchMock).toHaveBeenCalledWith(TOKENS_URL, fetchInit('GET'))
       })
 
-      test('should throw a REQUEST_TIMEOUT error when the runtime has no AbortSignal.timeout', async () => {
+      describe('without AbortSignal.timeout', () => {
+        // AbortSignal.timeout is real in the other tests of this file: restore it after each test.
         const realTimeout = AbortSignal.timeout
-        AbortSignal.timeout = undefined
-        fetchMock.mockImplementation(() => new Promise(() => {}))
 
-        let error
-        try {
-          error = await createProtocol({ timeoutMs: 20, retries: 0 }).getSupportedChains().catch(e => e)
-        } finally {
+        beforeEach(() => {
+          AbortSignal.timeout = undefined
+        })
+
+        afterEach(() => {
           AbortSignal.timeout = realTimeout
-        }
+        })
 
-        expect(error).toBeInstanceOf(OneClickApiError)
-        expect(error).toMatchObject({ reason: 'REQUEST_TIMEOUT', message: '1Click API GET /v0/tokens timed out after 20 ms.' })
-        expect(fetchMock).toHaveBeenCalledTimes(1)
-        expect(fetchMock).toHaveBeenCalledWith(TOKENS_URL, fetchInit('GET'))
+        test('should throw a REQUEST_TIMEOUT error when the runtime has no AbortSignal.timeout', async () => {
+          fetchMock.mockImplementation(() => new Promise(() => {}))
+
+          const error = await createProtocol({ timeoutMs: 20, retries: 0 }).getSupportedChains().catch(e => e)
+
+          expect(error).toBeInstanceOf(OneClickApiError)
+          expect(error).toMatchObject({ reason: 'REQUEST_TIMEOUT', message: '1Click API GET /v0/tokens timed out after 20 ms.' })
+          expect(fetchMock).toHaveBeenCalledTimes(1)
+          expect(fetchMock).toHaveBeenCalledWith(TOKENS_URL, fetchInit('GET'))
+        })
       })
 
       test('should retry a timed out request', async () => {
@@ -959,6 +939,7 @@ describe('NearIntentsSwidgeProtocol', () => {
     const DEPOSIT_ADDRESS = '0xA3A80568DA19B015BAdC94C4Bb2c67e821D7f6d7'
     const TX_HASH = '0x6d2f0a3c9e1b4f7a8d5c2e0b9f4a1d3c7e6b5a4f3d2c1b0a9e8d7c6b5a4f3e2d'
     const BODY = { txHash: TX_HASH, depositAddress: DEPOSIT_ADDRESS }
+    const SUBMIT_URL = `${DEFAULT_BASE_URL}/v0/deposit/submit`
 
     test("should send the api key as the 'X-API-Key' header", async () => {
       fetchMock.mockResolvedValue(jsonResponse({ status: 'KNOWN_DEPOSIT_TX' }))
@@ -979,17 +960,18 @@ describe('NearIntentsSwidgeProtocol', () => {
       expect(fetchMock).toHaveBeenCalledWith(`${DUMMY_PROXY_URL}/v0/deposit/submit`, fetchInit('POST', { body: BODY }))
     })
 
-    test.each([400, 422])('should throw a OneClickRequestError for HTTP %i', async (status) => {
-      fetchMock.mockResolvedValue(jsonResponse({ message: 'dummy-invalid-tx-hash', correlationId: 'dummy-correlation-id' }, status))
+    // HTTP 400 is covered in swidge-status.test.js.
+    test('should throw a OneClickRequestError for HTTP 422', async () => {
+      fetchMock.mockResolvedValue(jsonResponse({ message: 'dummy-invalid-tx-hash', correlationId: 'dummy-correlation-id' }, 422))
 
       const promise = createProtocol().reportDepositTransaction(DEPOSIT_ADDRESS, TX_HASH)
 
       await expect(promise).rejects.toBeInstanceOf(OneClickRequestError)
       await expect(promise).rejects.toMatchObject({
-        message: `1Click API rejected POST /v0/deposit/submit (HTTP ${status}): dummy-invalid-tx-hash (correlationId: dummy-correlation-id)`,
+        message: '1Click API rejected POST /v0/deposit/submit (HTTP 422): dummy-invalid-tx-hash (correlationId: dummy-correlation-id)',
         method: 'POST',
         path: '/v0/deposit/submit',
-        status,
+        status: 422,
         correlationId: 'dummy-correlation-id',
         body: '{"message":"dummy-invalid-tx-hash","correlationId":"dummy-correlation-id"}',
         apiMessage: 'dummy-invalid-tx-hash'
@@ -1009,23 +991,6 @@ describe('NearIntentsSwidgeProtocol', () => {
         status: 400,
         correlationId: undefined,
         apiMessage: 'dummy-first-problem; dummy-second-problem'
-      })
-      expect(fetchMock).toHaveBeenCalledTimes(1)
-      expect(fetchMock).toHaveBeenCalledWith(SUBMIT_URL, fetchInit('POST', { body: BODY }))
-    })
-
-    test('should not retry a request that failed with HTTP 503', async () => {
-      fetchMock.mockResolvedValue(jsonResponse({ message: 'dummy-unavailable' }, 503))
-
-      const promise = createProtocol({ retries: 2, retryDelayMs: 0 }).reportDepositTransaction(DEPOSIT_ADDRESS, TX_HASH)
-
-      await expect(promise).rejects.toBeInstanceOf(OneClickApiError)
-      await expect(promise).rejects.toMatchObject({
-        reason: 'INTERNAL_SERVER_ERROR',
-        message: '1Click API POST /v0/deposit/submit failed with HTTP 503: dummy-unavailable.',
-        method: 'POST',
-        path: '/v0/deposit/submit',
-        status: 503
       })
       expect(fetchMock).toHaveBeenCalledTimes(1)
       expect(fetchMock).toHaveBeenCalledWith(SUBMIT_URL, fetchInit('POST', { body: BODY }))
@@ -1059,44 +1024,6 @@ describe('NearIntentsSwidgeProtocol', () => {
       })
       expect(fetchMock).toHaveBeenCalledTimes(1)
       expect(fetchMock).toHaveBeenCalledWith(SUBMIT_URL, fetchInit('POST', { body: BODY }))
-    })
-  })
-
-  describe('constructor', () => {
-    test.each([
-      ['a malformed base url', { baseUrl: 'dummy-not-a-url' }, "The 'baseUrl' option must be a valid http(s) url."],
-      ['a non-http base url', { baseUrl: 'ftp://dummy-proxy.example' }, "The 'baseUrl' option must be a valid http(s) url."],
-      ['a base url with credentials', { baseUrl: 'https://dummy-user:dummy-password@dummy-proxy.example' }, "The 'baseUrl' option must not contain credentials."],
-      ['a base url with a user name only', { baseUrl: 'https://dummy-user@dummy-proxy.example' }, "The 'baseUrl' option must not contain credentials."],
-      ['an empty api key', { apiKey: '' }, "The 'apiKey' option must not be empty."],
-      ['a blank api key', { apiKey: '   ' }, "The 'apiKey' option must not be empty."],
-      ['a negative timeoutMs', { timeoutMs: -1 }, "The 'timeoutMs' option must be a non-negative integer."],
-      ['a fractional timeoutMs', { timeoutMs: 1.5 }, "The 'timeoutMs' option must be a non-negative integer."],
-      ['a negative retries', { retries: -1 }, "The 'retries' option must be a non-negative integer."],
-      ['a fractional retries', { retries: 1.5 }, "The 'retries' option must be a non-negative integer."],
-      ['a negative retryDelayMs', { retryDelayMs: -1 }, "The 'retryDelayMs' option must be a non-negative integer."],
-      ['a fractional retryDelayMs', { retryDelayMs: 0.5 }, "The 'retryDelayMs' option must be a non-negative integer."]
-    ])('should throw a ValueError for %s', (_, config, message) => {
-      const error = catchError(() => new NearIntentsSwidgeProtocol(undefined, { fetch: fetchMock, ...config }))
-
-      expect(error).toBeInstanceOf(ValueError)
-      expect(error).toMatchObject({ message })
-      expect(fetchMock).not.toHaveBeenCalled()
-    })
-
-    test("should throw a ValueError without a global fetch and a 'fetch' option", () => {
-      const realFetch = globalThis.fetch
-      globalThis.fetch = undefined
-
-      let error
-      try {
-        error = catchError(() => new NearIntentsSwidgeProtocol(undefined, {}))
-      } finally {
-        globalThis.fetch = realFetch
-      }
-
-      expect(error).toBeInstanceOf(ValueError)
-      expect(error).toMatchObject({ message: "No global 'fetch' is available in this runtime; pass the 'fetch' option." })
     })
   })
 })

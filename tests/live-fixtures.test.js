@@ -20,7 +20,7 @@
 
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals'
 
-import NearIntentsSwidgeProtocol, { QuoteVerificationError, verifyQuoteSignature } from '../index.js'
+import NearIntentsSwidgeProtocol, { QuoteVerificationError } from '../index.js'
 
 import { DEFAULT_BASE_URL, DUMMY_API_KEY, TOKENS, fetchInit, jsonResponse, loadFixture, useFixedClock } from './support.js'
 
@@ -356,40 +356,5 @@ describe('NearIntentsSwidgeProtocol', () => {
       })
       expectQuoteRequests(requestBodyFor(request), false)
     })
-  })
-})
-
-describe('verifyQuoteSignature', () => {
-  test.each([
-    'live-keyless-sol.json',
-    'live-keyless-ton.json',
-    'live-keyless-eth-native.json',
-    'live-keyless-op-nep245.json',
-    'live-keyless-public.json',
-    'live-keyless-fees50.json',
-    'live-keyed-public.json',
-    'live-keyed-fees50.json',
-    'live-keyed-default-omitted.json',
-    'live-keyed-basic-exact-in.json',
-    'live-keyed-basic-exact-out.json',
-    'live-keyed-basic-flex.json'
-  ])('should verify the production signature of %s', (name) => {
-    const { json } = loadFixture(name)
-
-    expect(verifyQuoteSignature(json)).toBe(true)
-  })
-
-  test.each([
-    'live-keyless-btc-small.json',
-    'live-keyless-btc-big.json',
-    'live-keyless-btc-legacy.json',
-    'live-keyless-btc.json',
-    'live-keyless-btc-to-arb.json',
-    'live-keyless-dest-btc.json',
-    'live-keyed-btc.json'
-  ])('should not verify the Bitcoin quote %s (known 1Click issue)', (name) => {
-    const { json } = loadFixture(name)
-
-    expect(verifyQuoteSignature(json)).toBe(false)
   })
 })

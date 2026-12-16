@@ -12,13 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals'
-
-import { SwidgeProtocol } from '@tetherto/wdk-wallet/protocols'
+import { beforeEach, describe, expect, jest, test } from '@jest/globals'
 
 import NearIntentsSwidgeProtocol, { ValueError } from '../index.js'
 
-import { DUMMY_API_KEY, DUMMY_PROXY_URL, TEST_SIGNING_PUBLIC_KEY, useFixedClock } from './support.js'
+import { DUMMY_API_KEY, DUMMY_PROXY_URL, TEST_SIGNING_PUBLIC_KEY } from './support.js'
 
 const fetchMock = jest.fn()
 const getAddressMock = jest.fn()
@@ -37,37 +35,40 @@ function createProtocol (account, config = {}) {
   })
 }
 
+function catchError (fn) {
+  try {
+    fn()
+  } catch (error) {
+    return error
+  }
+}
+
 describe('NearIntentsSwidgeProtocol', () => {
   beforeEach(() => {
-    useFixedClock()
     fetchMock.mockReset()
     getAddressMock.mockReset()
   })
 
-  afterEach(() => {
-    jest.useRealTimers()
-  })
-
   describe('constructor', () => {
-    test('should create a swidge protocol bound to an account', () => {
-      const protocol = createProtocol(new WalletAccountEvm())
+    // The accepted configurations have no effect until a method sends a request: the quote
+    // request bodies they produce are asserted in quote-swidge.test.js. Here, construction must
+    // neither send a request nor read the account.
+    test('should create a swidge protocol bound to an account without reading it', () => {
+      createProtocol(new WalletAccountEvm())
 
-      expect(protocol).toBeInstanceOf(SwidgeProtocol)
       expect(fetchMock).not.toHaveBeenCalled()
       expect(getAddressMock).not.toHaveBeenCalled()
     })
 
     test('should create a swidge protocol without an account', () => {
-      const protocol = createProtocol(undefined)
+      createProtocol(undefined)
 
-      expect(protocol).toBeInstanceOf(NearIntentsSwidgeProtocol)
       expect(fetchMock).not.toHaveBeenCalled()
     })
 
     test('should create a swidge protocol with the default configuration', () => {
-      const protocol = new NearIntentsSwidgeProtocol(new WalletAccountEvm())
+      new NearIntentsSwidgeProtocol(new WalletAccountEvm()) // eslint-disable-line no-new
 
-      expect(protocol).toBeInstanceOf(NearIntentsSwidgeProtocol)
       expect(getAddressMock).not.toHaveBeenCalled()
     })
 
@@ -91,16 +92,22 @@ describe('NearIntentsSwidgeProtocol', () => {
         maxAmountFeeMultiplier: 100
       }
 
-      const protocol = createProtocol(new WalletAccountEvm(), CONFIG)
+      createProtocol(new WalletAccountEvm(), CONFIG)
 
-      expect(protocol).toBeInstanceOf(NearIntentsSwidgeProtocol)
       expect(fetchMock).not.toHaveBeenCalled()
+      expect(getAddressMock).not.toHaveBeenCalled()
     })
 
     test('should not expose the api key in the serialised protocol', () => {
       const protocol = createProtocol(new WalletAccountEvm(), { apiKey: DUMMY_API_KEY })
 
-      expect(JSON.stringify(protocol).includes(DUMMY_API_KEY)).toBe(false)
+      const json = JSON.stringify(protocol)
+
+      expect(json).toBe('{"_account":{},' +
+        `"_config":{"baseUrl":"${DUMMY_PROXY_URL}","quoteSigningPublicKey":"${TEST_SIGNING_PUBLIC_KEY}","retryDelayMs":0},` +
+        `"_client":{"baseUrl":"${DUMMY_PROXY_URL}","timeoutMs":15000,"retries":2,"retryDelayMs":0},` +
+        '"_referral":"tether-wdk","_authenticated":true,' +
+        `"_quoteSigningPublicKey":"${TEST_SIGNING_PUBLIC_KEY}"}`)
     })
 
     test.each([
@@ -124,16 +131,23 @@ describe('NearIntentsSwidgeProtocol', () => {
       ['an app fee is negative', { appFees: [{ recipient: 'dummy-fees.near', fee: 10 }, { recipient: 'dummy-other.near', fee: -1 }] }, 'appFees[1].fee must be a non-negative integer (basis points).'],
       ['an app fee is not an integer', { appFees: [{ recipient: 'dummy-fees.near', fee: 1.5 }] }, 'appFees[0].fee must be a non-negative integer (basis points).'],
       ['a bigint app fee is not a safe integer', { appFees: [{ recipient: 'dummy-fees.near', fee: 2n ** 60n }] }, 'appFees[0].fee must be a non-negative integer (basis points).'],
+      ['apiKey is empty', { apiKey: '' }, "The 'apiKey' option must not be empty."],
       ['apiKey is blank', { apiKey: ' ' }, "The 'apiKey' option must not be empty."],
       ['baseUrl is not a url', { baseUrl: 'dummy-url' }, "The 'baseUrl' option must be a valid http(s) url."],
       ['baseUrl is not http(s)', { baseUrl: 'ftp://dummy-proxy.example' }, "The 'baseUrl' option must be a valid http(s) url."],
       ['baseUrl has credentials', { baseUrl: 'https://dummy-user:dummy-password@dummy-proxy.example' }, "The 'baseUrl' option must not contain credentials."],
+      ['baseUrl has a user name only', { baseUrl: 'https://dummy-user@dummy-proxy.example' }, "The 'baseUrl' option must not contain credentials."],
       ['timeoutMs is negative', { timeoutMs: -1 }, "The 'timeoutMs' option must be a non-negative integer."],
+      ['timeoutMs is not an integer', { timeoutMs: 1.5 }, "The 'timeoutMs' option must be a non-negative integer."],
+      ['retries is negative', { retries: -1 }, "The 'retries' option must be a non-negative integer."],
       ['retries is not an integer', { retries: 1.5 }, "The 'retries' option must be a non-negative integer."],
-      ['retryDelayMs is negative', { retryDelayMs: -1 }, "The 'retryDelayMs' option must be a non-negative integer."]
+      ['retryDelayMs is negative', { retryDelayMs: -1 }, "The 'retryDelayMs' option must be a non-negative integer."],
+      ['retryDelayMs is not an integer', { retryDelayMs: 0.5 }, "The 'retryDelayMs' option must be a non-negative integer."]
     ])('should throw a value error if %s', (_, CONFIG, MESSAGE) => {
-      expect(() => createProtocol(new WalletAccountEvm(), CONFIG)).toThrow(ValueError)
-      expect(() => createProtocol(new WalletAccountEvm(), CONFIG)).toThrow(MESSAGE)
+      const error = catchError(() => createProtocol(new WalletAccountEvm(), CONFIG))
+
+      expect(error).toBeInstanceOf(ValueError)
+      expect(error).toMatchObject({ message: MESSAGE })
       expect(fetchMock).not.toHaveBeenCalled()
     })
 
@@ -142,19 +156,19 @@ describe('NearIntentsSwidgeProtocol', () => {
         ['one fee', [{ recipient: 'dummy-fees.near', fee: 475 }]],
         ['several fees', [{ recipient: 'dummy-fees.near', fee: 400 }, { recipient: 'dummy-other.near', fee: 75n }]]
       ])('should accept app fees totalling 475 bps keyless (%s)', (_, APP_FEES) => {
-        const protocol = createProtocol(new WalletAccountEvm(), { baseUrl: undefined, appFees: APP_FEES })
+        createProtocol(new WalletAccountEvm(), { baseUrl: undefined, appFees: APP_FEES })
 
-        expect(protocol).toBeInstanceOf(NearIntentsSwidgeProtocol)
+        expect(fetchMock).not.toHaveBeenCalled()
       })
 
       test.each([
         ['one fee', [{ recipient: 'dummy-fees.near', fee: 476 }]],
         ['several fees', [{ recipient: 'dummy-fees.near', fee: 400 }, { recipient: 'dummy-other.near', fee: 76 }]]
       ])('should throw a value error for app fees above 475 bps keyless (%s)', (_, APP_FEES) => {
-        const create = () => createProtocol(new WalletAccountEvm(), { baseUrl: undefined, appFees: APP_FEES })
+        const error = catchError(() => createProtocol(new WalletAccountEvm(), { baseUrl: undefined, appFees: APP_FEES }))
 
-        expect(create).toThrow(ValueError)
-        expect(create).toThrow("The total of 'appFees' is 476 bps; the module allows at most 475 bps keyless.")
+        expect(error).toBeInstanceOf(ValueError)
+        expect(error).toMatchObject({ message: "The total of 'appFees' is 476 bps; the module allows at most 475 bps keyless." })
       })
 
       test.each([
@@ -162,9 +176,9 @@ describe('NearIntentsSwidgeProtocol', () => {
         ['a proxy base url', {}],
         ['a quote provider', { baseUrl: undefined, quoteProvider: async () => ({}) }]
       ])('should accept app fees totalling 500 bps with %s', (_, CONFIG) => {
-        const protocol = createProtocol(new WalletAccountEvm(), { ...CONFIG, appFees: [{ recipient: 'dummy-fees.near', fee: 500 }] })
+        createProtocol(new WalletAccountEvm(), { ...CONFIG, appFees: [{ recipient: 'dummy-fees.near', fee: 500 }] })
 
-        expect(protocol).toBeInstanceOf(NearIntentsSwidgeProtocol)
+        expect(fetchMock).not.toHaveBeenCalled()
       })
 
       test.each([
@@ -172,17 +186,17 @@ describe('NearIntentsSwidgeProtocol', () => {
         ['a proxy base url', {}],
         ['a quote provider', { baseUrl: undefined, quoteProvider: async () => ({}) }]
       ])('should throw a value error for app fees above 500 bps with %s', (_, CONFIG) => {
-        const create = () => createProtocol(new WalletAccountEvm(), { ...CONFIG, appFees: [{ recipient: 'dummy-fees.near', fee: 501 }] })
+        const error = catchError(() => createProtocol(new WalletAccountEvm(), { ...CONFIG, appFees: [{ recipient: 'dummy-fees.near', fee: 501 }] }))
 
-        expect(create).toThrow(ValueError)
-        expect(create).toThrow("The total of 'appFees' is 501 bps; the module allows at most 500 bps with a key.")
+        expect(error).toBeInstanceOf(ValueError)
+        expect(error).toMatchObject({ message: "The total of 'appFees' is 501 bps; the module allows at most 500 bps with a key." })
       })
 
       test('should count a custom fetch alone as keyless', () => {
-        const create = () => createProtocol(new WalletAccountEvm(), { baseUrl: undefined, appFees: [{ recipient: 'dummy-fees.near', fee: 500 }] })
+        const error = catchError(() => createProtocol(new WalletAccountEvm(), { baseUrl: undefined, appFees: [{ recipient: 'dummy-fees.near', fee: 500 }] }))
 
-        expect(create).toThrow(ValueError)
-        expect(create).toThrow("The total of 'appFees' is 500 bps; the module allows at most 475 bps keyless.")
+        expect(error).toBeInstanceOf(ValueError)
+        expect(error).toMatchObject({ message: "The total of 'appFees' is 500 bps; the module allows at most 475 bps keyless." })
       })
     })
   })

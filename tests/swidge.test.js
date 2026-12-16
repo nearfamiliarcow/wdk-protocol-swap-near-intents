@@ -412,12 +412,14 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST), submitCall({ txHash: DUMMY_TX_HASH, depositAddress: DUMMY_DEPOSIT_ADDRESS }))
       expect(getNetworkMock).toHaveBeenCalledTimes(1)
+      expect(getNetworkMock).toHaveBeenCalledWith()
       expect(getAddressMock).toHaveBeenCalledTimes(1)
-      expectEvmAccountReads()
+      expect(getAddressMock).toHaveBeenCalledWith()
       expect(getTokenBalanceMock).toHaveBeenCalledTimes(2)
       expect(getTokenBalanceMock).toHaveBeenNthCalledWith(1, BASE_USDC)
       expect(getTokenBalanceMock).toHaveBeenNthCalledWith(2, BASE_USDC)
       expect(getBalanceMock).toHaveBeenCalledTimes(1)
+      expect(getBalanceMock).toHaveBeenCalledWith()
       expect(quoteTransferMock).toHaveBeenCalledTimes(1)
       expect(quoteTransferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
       expect(transferMock).toHaveBeenCalledTimes(1)
@@ -1322,6 +1324,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         })
         expectEvmTokenDeposit(DUMMY_DEPOSIT_ADDRESS)
         expect(quoteTransferMock).toHaveBeenCalledTimes(1)
+        expect(quoteTransferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
         expect(postedBodies(fetchMock, '/v0/deposit/submit')).toEqual([{ txHash: DUMMY_TX_HASH, depositAddress: DUMMY_DEPOSIT_ADDRESS }])
       })
 

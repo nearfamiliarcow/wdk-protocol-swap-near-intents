@@ -19,7 +19,6 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals'
 
 import WDK from '@tetherto/wdk'
-import { SwidgeProtocol } from '@tetherto/wdk-wallet/protocols'
 
 import NearIntentsSwidgeProtocol from '../index.js'
 
@@ -68,6 +67,8 @@ class DummyWalletManagerEvm {
   dispose () {}
 }
 
+let wdk
+
 beforeEach(() => {
   fetchMock.mockReset()
   getAddressMock.mockReset()
@@ -76,21 +77,18 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  wdk.dispose()
   jest.useRealTimers()
 })
 
 describe('NearIntentsSwidgeProtocol', () => {
-  test('should be a swidge protocol of the single installed wdk-wallet copy', () => {
-    expect(Object.getPrototypeOf(NearIntentsSwidgeProtocol)).toBe(SwidgeProtocol)
-  })
-
   describe('quoteSwidge', () => {
     test("should quote through the instance that wdk core registers as 'near-intents'", async () => {
       const DUMMY_FEE = 2_000_000_000_000n
       routeFetch(fetchMock)
       getAddressMock.mockResolvedValue(EVM_ADDRESS)
       quoteTransferMock.mockResolvedValue({ fee: DUMMY_FEE })
-      const wdk = new WDK(SEED)
+      wdk = new WDK(SEED)
         .registerWallet('base', DummyWalletManagerEvm, {})
         .registerProtocol('base', 'near-intents', NearIntentsSwidgeProtocol, {
           fetch: fetchMock,
@@ -133,16 +131,13 @@ describe('NearIntentsSwidgeProtocol', () => {
       expect(getAddressMock).toHaveBeenCalledWith()
       expect(quoteTransferMock).toHaveBeenCalledTimes(1)
       expect(quoteTransferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: EVM_ADDRESS, amount: 5_000_000n })
-      expect(JSON.stringify(protocol).includes(DUMMY_API_KEY)).toBe(false)
-
-      wdk.dispose()
     })
   })
 
   describe('getSupportedChains', () => {
     test('should work on an instance registered on the account', async () => {
       routeFetch(fetchMock, { tokens: () => [TOKENS[0]] })
-      const wdk = new WDK(SEED).registerWallet('base', DummyWalletManagerEvm, {})
+      wdk = new WDK(SEED).registerWallet('base', DummyWalletManagerEvm, {})
       const account = await wdk.getAccount('base', 0)
       account.registerProtocol('near-intents', NearIntentsSwidgeProtocol, { fetch: fetchMock, tokenCacheTtlMs: 0 })
 
@@ -151,30 +146,6 @@ describe('NearIntentsSwidgeProtocol', () => {
       expect(chains).toEqual([{ id: 'near', name: 'NEAR', type: 'near', nativeToken: 'NEAR', sourceSupported: false }])
       expect(fetchMock).toHaveBeenCalledTimes(1)
       expect(fetchMock).toHaveBeenCalledWith(`${DEFAULT_BASE_URL}/v0/tokens`, fetchInit('GET'))
-
-      wdk.dispose()
-    })
-  })
-
-  describe('swap', () => {
-    test('should not be returned by the swap protocol getter of wdk core', async () => {
-      const wdk = new WDK(SEED)
-        .registerWallet('base', DummyWalletManagerEvm, {})
-        .registerProtocol('base', 'near-intents', NearIntentsSwidgeProtocol, { fetch: fetchMock })
-      const account = await wdk.getAccount('base', 0)
-
-      let error
-      try {
-        account.getSwapProtocol('near-intents')
-      } catch (e) {
-        error = e
-      }
-
-      expect(error).toBeInstanceOf(Error)
-      expect(error.message).toBe("No swap protocol registered for label: near-intents.")
-      expect(fetchMock).not.toHaveBeenCalled()
-
-      wdk.dispose()
     })
   })
 })

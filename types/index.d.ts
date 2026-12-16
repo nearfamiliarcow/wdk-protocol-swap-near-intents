@@ -16,14 +16,17 @@
 
 export { default } from './src/near-intents-swidge-protocol.js'
 
-export type { IWalletAccount, IWalletAccountReadOnly } from '@tetherto/wdk-wallet'
+export type { IWalletAccount, IWalletAccountReadOnly, ProviderErrorOptions } from '@tetherto/wdk-wallet'
 
 export type {
+  BridgeErrorOptions,
   BridgeOptions,
   BridgeResult,
+  SwapErrorOptions,
   SwapOptions,
   SwapResult,
   SwidgeCommonOptions,
+  SwidgeErrorOptions,
   SwidgeExactInOptions,
   SwidgeExactOutOptions,
   SwidgeFee,

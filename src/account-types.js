@@ -29,17 +29,21 @@
 //   Fees in the transferred token; TRC-20 transfers only; `hash` is the gas-free provider's
 //   transfer id.
 
+/** @typedef {import('@tetherto/wdk-wallet').IWalletAccountReadOnly} IWalletAccountReadOnly */
+
 /** @typedef {import('./near-intents-swidge-protocol.js').NetworkFeeMode} NetworkFeeMode */
+/** @typedef {import('./near-intents-swidge-protocol.js').DepositHashType} DepositHashType */
 
 /**
  * How a wallet account pays network fees and what its returned transaction hash identifies.
  *
+ * @internal
  * @typedef {Object} AccountFeeProfile
  * @property {'standard' | 'evm-erc-4337' | 'solana-gasless' | 'ton-gasless' | 'tron-gasfree' | 'gasless'} kind - The detected account kind: 'standard' for a regular account, 'gasless' for a paymaster account of no specific known package.
  * @property {NetworkFeeMode} feeMode - How the account pays network fees.
  * @property {string} [feeToken] - In 'token' mode, the fee token's contract address, or 'source-token' when fees are paid in the transferred token. Undefined if the account does not expose it.
  * @property {boolean} nativeSends - False if the account cannot send the chain's native token.
- * @property {'transaction' | 'user-operation' | 'gasfree-transfer'} hashType - What the hash returned by the wallet identifies: an on-chain transaction, an ERC-4337 UserOperation, or a gas-free provider transfer.
+ * @property {DepositHashType} hashType - What the hash returned by the wallet identifies: an on-chain transaction, an ERC-4337 UserOperation, or a gas-free provider transfer.
  */
 
 /**
@@ -95,7 +99,7 @@ function paymasterToken (config) {
  * the standard profile (native fees, on-chain transaction hashes).
  *
  * @internal
- * @param {object | undefined} account - The wallet account (possibly a policy Proxy), or undefined if none is bound.
+ * @param {IWalletAccountReadOnly} [account] - The wallet account (possibly a policy Proxy), or undefined if none is bound.
  * @returns {AccountFeeProfile} The account's fee profile.
  */
 export function getAccountFeeProfile (account) {
@@ -142,7 +146,7 @@ export function getAccountFeeProfile (account) {
  *
  * @internal
  * @param {string | undefined} a - The first contract address.
- * @param {string | undefined} b - The second contract address.
+ * @param {string} [b] - The second contract address.
  * @returns {boolean} True if both are set and denote the same contract.
  */
 export function sameToken (a, b) {
