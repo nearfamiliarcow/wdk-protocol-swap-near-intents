@@ -26,6 +26,7 @@ export const quoteSendTransactionMock = jest.fn()
 export const quoteTransferMock = jest.fn()
 export const sendTransactionMock = jest.fn()
 export const transferMock = jest.fn()
+export const signMock = jest.fn()
 
 /** The wallet managers the examples created, with their configuration and account. */
 export const created = []
@@ -46,6 +47,7 @@ export class WalletAccountEvm {
   quoteTransfer (options) { return quoteTransferMock(options) }
   sendTransaction (tx) { return sendTransactionMock(tx) }
   transfer (options) { return transferMock(options) }
+  sign (message) { return signMock(message) }
 }
 
 export default class WalletManagerEvm {

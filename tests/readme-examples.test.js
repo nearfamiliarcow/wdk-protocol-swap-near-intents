@@ -20,6 +20,8 @@
 
 import { readFileSync, readdirSync } from 'fs'
 
+import { base58 } from '@scure/base'
+
 import { beforeEach, afterEach, describe, expect, jest, test } from '@jest/globals'
 
 import { MaximumFeeExceededError, ProviderError, SwidgeError, SwidgeErrorReason, ValueError } from '@tetherto/wdk-wallet/protocols'
@@ -38,6 +40,7 @@ import {
   jsonResponse,
   loadFixture,
   nextDepositAddress,
+  postedBodies,
   quoteRequestBody,
   quoteResponse,
   routeFetch,
@@ -55,6 +58,7 @@ import {
   quoteSendTransactionMock,
   quoteTransferMock,
   sendTransactionMock,
+  signMock,
   transferMock
 } from './readme/wallet-evm.js'
 
@@ -70,6 +74,7 @@ import { payInUsdt } from '../examples/pay-in-usdt.js'
 import { track } from '../examples/status.js'
 import { explain } from '../examples/errors.js'
 import { reportOnChainHash } from '../examples/gasless.js'
+import { readConfidentialBalance, showOwner } from '../examples/confidential-balance.js'
 
 const fetchMock = jest.fn()
 const logMock = jest.fn()
@@ -235,7 +240,7 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
       DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
       fetchMock.mockReset()
       logMock.mockReset()
-      for (const mock of [getNetworkMock, getAddressMock, getBalanceMock, getTokenBalanceMock, quoteSendTransactionMock, quoteTransferMock, sendTransactionMock, transferMock]) {
+      for (const mock of [getNetworkMock, getAddressMock, getBalanceMock, getTokenBalanceMock, quoteSendTransactionMock, quoteTransferMock, sendTransactionMock, transferMock, signMock]) {
         mock.mockReset()
       }
       console.log = logMock
@@ -802,6 +807,71 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
         expect(fetchMock.mock.calls).toEqual([
           [SUBMIT_URL, fetchInit('POST', { body: { txHash: DUMMY_TX_HASH, depositAddress: DUMMY_DEPOSIT_ADDRESS } })]
         ])
+      })
+    })
+
+    describe('NEAR Confidential Balance', () => {
+      // A wallet signature with r and s of 0x11 bytes and recovery byte 27, as 1Click wants it.
+      const DUMMY_SIGNATURE = `0x${'11'.repeat(64)}1b`
+      const SIGNATURE = `secp256k1:${base58.encode(new Uint8Array([...new Uint8Array(64).fill(0x11), 0]))}`
+      const DUMMY_ACCESS_TOKEN = loadFixture('confidential/auth-response.json').accessToken
+
+      test('should show the owner id without any request', async () => {
+        mockNetwork()
+        getAddressMock.mockResolvedValue(EVM_ADDRESS)
+
+        await showOwner(keyless(new WalletAccountEvm()))
+
+        expect(logMock).toHaveBeenCalledWith('NEAR Confidential Balance owner:', EVM_ADDRESS.toLowerCase())
+        expect(fetchMock).not.toHaveBeenCalled()
+      })
+
+      test('should sign in once, then read the balance', async () => {
+        mockNetwork()
+        getAddressMock.mockResolvedValue(EVM_ADDRESS)
+        signMock.mockResolvedValue(DUMMY_SIGNATURE)
+        process.env.NEAR_INTENTS_API_KEY = DUMMY_API_KEY
+        const nearIntents = await createNearIntents(SEED)
+
+        const first = await readConfidentialBalance(nearIntents)
+        const second = await readConfidentialBalance(nearIntents)
+
+        const BALANCES = [
+          { token: 'nep141:usdt.tether-token.near', amount: 5_000_000n },
+          { token: 'nep141:arb-0xaf88d065e77c8cc2239327c5edb3a432268e5831.omft.near', amount: 1_250_000n }
+        ]
+        expect(first).toEqual(BALANCES)
+        expect(second).toEqual(BALANCES)
+        expect(signMock).toHaveBeenCalledTimes(1)
+        const [{ signedData }] = postedBodies(fetchMock, '/v0/auth/authenticate')
+        const { nonce, ...payload } = JSON.parse(signedData.payload)
+        expect(payload).toEqual({ signer_id: EVM_ADDRESS.toLowerCase(), verifying_contract: 'intents.near', deadline: '2026-12-16T12:05:00.000Z', intents: [] })
+        expect(signMock).toHaveBeenCalledWith(signedData.payload)
+        expect(signedData).toEqual({ standard: 'erc191', payload: signedData.payload, signature: SIGNATURE })
+        expect(fetchMock.mock.calls.map(([url, init]) => [url, init.headers])).toEqual([
+          [`${DEFAULT_BASE_URL}/v0/auth/authenticate`, { Accept: 'application/json', 'Content-Type': 'application/json', 'X-API-Key': DUMMY_API_KEY }],
+          [`${DEFAULT_BASE_URL}/v0/account/balances`, { Accept: 'application/json', 'X-API-Key': DUMMY_API_KEY, Authorization: `Bearer ${DUMMY_ACCESS_TOKEN}` }],
+          [`${DEFAULT_BASE_URL}/v0/account/balances`, { Accept: 'application/json', 'X-API-Key': DUMMY_API_KEY, Authorization: `Bearer ${DUMMY_ACCESS_TOKEN}` }]
+        ])
+        // The nonce holds the runtime's random bytes: its layout is tested in confidential-balance.test.js.
+        expect(Buffer.from(nonce, 'base64').subarray(0, 9).toString('hex')).toBe('5628f6c600e110f317')
+      })
+
+      test('should rethrow an error that a sign-in does not fix', async () => {
+        mockNetwork({ balances: () => jsonResponse({ message: 'dummy-unavailable' }, 404) })
+        getAddressMock.mockResolvedValue(EVM_ADDRESS)
+        signMock.mockResolvedValue(DUMMY_SIGNATURE)
+        const nearIntents = keyless(new WalletAccountEvm())
+        await nearIntents.authenticateConfidentialBalance()
+
+        const promise = readConfidentialBalance(nearIntents)
+
+        await expect(promise).rejects.toBeInstanceOf(ProviderError)
+        await expect(promise).rejects.toMatchObject({
+          reason: 'NOT_FOUND',
+          message: '1Click API GET /v0/account/balances failed with HTTP 404: dummy-unavailable.'
+        })
+        expect(signMock).toHaveBeenCalledTimes(1)
       })
     })
   })

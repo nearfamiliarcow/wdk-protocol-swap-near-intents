@@ -39,11 +39,11 @@ It does not describe how the module is built. Anything not listed here is not pu
 
 | Export | Kind | Section |
 |---|---|---|
-| `default` (`NearIntentsSwidgeProtocol`) | class | 3 |
+| `default` (`NearIntentsSwidgeProtocol`) | class | 3, 11 |
 | `ConfidentialSwapError`, `OneClickApiError`, `OneClickRequestError`, `QuoteAlreadyUsedError`, `QuoteExpiredError`, `QuoteVerificationError`, `WaitAbortedError` | error classes | 6 |
 | `QuoteVerificationErrorReason`, `ConfidentialSwapErrorReason`, `NearIntentsErrorReason` | reason enums (value and type) | 6 |
 | `verifyQuoteSignature`, `DEFAULT_QUOTE_SIGNING_PUBLIC_KEY`, `isValidAddress` | helpers | 8 |
-| Module typedefs (section 5) and error option types (section 6) | types | 5, 6 |
+| Module typedefs (sections 5 and 11) and error option types (section 6) | types | 5, 6, 11 |
 | WDK classes, enums and types | re-exports | 9 |
 
 ## 3. Class `NearIntentsSwidgeProtocol`
@@ -80,8 +80,8 @@ What each account kind allows:
 | Account | Allowed |
 |---|---|
 | none | Discovery (`getSupportedChains`, `getSupportedTokens`), status (`getSwidgeStatus`, `waitForCompletion`, `reportDepositTransaction`), and `quoteSwidge` with explicit `fromChain`, `recipient` and `refundAddress`. |
-| read-only | Everything above, plus `quoteSwidge` with defaults from the account, and `getMaxSwidgeAmount`. |
-| full | Everything, including `swidge` (and the inherited `swap`, `bridge`). |
+| read-only | Everything above, plus `quoteSwidge` with defaults from the account, `getMaxSwidgeAmount` and `getConfidentialAccountId`. |
+| full | Everything, including `swidge` (and the inherited `swap`, `bridge`) and the NEAR Confidential Balance session and balance read (section 11). |
 
 The constructor makes no network request. The API key is held privately: it is not part of the protocol's configuration object, and it never appears in errors, results or `JSON.stringify` output (section 7).
 
@@ -398,6 +398,7 @@ Every option is optional. Invalid values throw `ValueError` from the constructor
 | `quoteSigningPublicKey` | `string` | `DEFAULT_QUOTE_SIGNING_PUBLIC_KEY` | The 1Click quote signing key, `'ed25519:<base58>'`. Lets integrators follow a key rotation without a release. |
 | `maxQuoteAgeMs` | `number` | `120000` (2 min) | Max. age of a live quote when its deposit is sent. A positive integer. |
 | `maxAmountFeeMultiplier` | `number` | `1.5` | The multiple of the network fee estimate a max. send keeps for gas. From 1 to 100. |
+| `confidentialBalance` | `NearIntentsConfidentialBalanceConfig` | every field at its default | The NEAR Confidential Balance session settings (section 11.3): `sessionDeadlineMs` (an integer from 1 to 3600000), `nonceSalt` (8 hex characters), `cacheSession`. |
 
 ### 4.1 Per-call options
 
@@ -672,9 +673,9 @@ All module errors extend WDK error classes, so callers can branch on the WDK par
 | `ConfidentialSwapError` | `ProviderError` | `ConfidentialSwapErrorReason` | `method?`, `path?`, `status?`, `correlationId?`, `body?`, `apiMessage?` |
 | `WaitAbortedError` | `WdkError` | none | `cause`: the signal's reason |
 
-Constructors take `(message: string, options)`; the option types `OneClickApiErrorOptions`, `OneClickRequestErrorOptions`, `QuoteVerificationErrorOptions`, `QuoteExpiredErrorOptions`, `QuoteAlreadyUsedErrorOptions`, `ConfidentialSwapErrorOptions` and `WaitAbortedErrorOptions` mirror the fields above plus an optional `cause: unknown`. `OneClickErrorDetails` is the shared shape `{ method: 'GET' | 'POST', path: '/v0/tokens' | '/v0/quote' | '/v0/status' | '/v0/deposit/submit', status?: number, correlationId?: string, body?: string, apiMessage?: string }`; the `method` and `path` fields of the error classes use the same narrow types. Callers do not normally construct these errors; they are public so that integrators (for example a `quoteProvider` test double) can.
+Constructors take `(message: string, options)`; the option types `OneClickApiErrorOptions`, `OneClickRequestErrorOptions`, `QuoteVerificationErrorOptions`, `QuoteExpiredErrorOptions`, `QuoteAlreadyUsedErrorOptions`, `ConfidentialSwapErrorOptions` and `WaitAbortedErrorOptions` mirror the fields above plus an optional `cause: unknown`. `OneClickErrorDetails` is the shared shape `{ method: 'GET' | 'POST', path: '/v0/tokens' | '/v0/quote' | '/v0/status' | '/v0/deposit/submit' | '/v0/auth/authenticate' | '/v0/account/balances', status?: number, correlationId?: string, body?: string, apiMessage?: string }`; the `method` and `path` fields of the error classes use the same narrow types. Callers do not normally construct these errors; they are public so that integrators (for example a `quoteProvider` test double) can.
 
-No error message, field or `body` ever contains the API key.
+No error message, field or `body` ever contains the API key, a NEAR Confidential Balance access token or a sign-in signature.
 
 ### 6.2 Reason enums
 
@@ -693,6 +694,10 @@ No error message, field or `body` ever contains the API key.
 |---|---|---|
 | `AUTHENTICATION_REQUIRED` | `'CONFIDENTIAL_AUTHENTICATION_REQUIRED'` | 1Click quotes confidential swaps for authenticated partners only. |
 | `FLEX_INPUT_UNSUPPORTED` | `'CONFIDENTIAL_FLEX_INPUT_UNSUPPORTED'` | 1Click rejected confidentiality for a FLEX_INPUT swap. |
+| `SESSION_REQUIRED` | `'CONFIDENTIAL_SESSION_REQUIRED'` | The account has no NEAR Confidential Balance session (section 11). |
+| `SESSION_EXPIRED` | `'CONFIDENTIAL_SESSION_EXPIRED'` | The session has expired, or 1Click answered 401 to its token. |
+| `AUTH_REJECTED` | `'CONFIDENTIAL_AUTH_REJECTED'` | 1Click refused the signed sign-in payload. |
+| `OWNER_UNSUPPORTED` | `'CONFIDENTIAL_OWNER_UNSUPPORTED'` | The account's family has no NEAR Confidential Balance signing standard. |
 
 `NearIntentsErrorReason` (read-only object and union type, keys equal values): every reason the module sets on the errors it throws or returns, besides the WDK enums and the two enums above:
 
@@ -716,6 +721,7 @@ No error message, field or `body` ever contains the API key.
 | `NOT_FOUND` | `OneClickApiError` | 1Click answered HTTP 404. |
 | `RATE_LIMITED` | `OneClickApiError` | 1Click answered HTTP 429. |
 | `INVALID_RESPONSE` | `OneClickApiError` | 1Click returned a malformed response or an unexpected HTTP status. |
+| `INTENT_SIGN_FAILED` | `ProviderError` or `SwidgeError` | The wallet failed to sign a NEAR Confidential Balance payload, or returned a signature in an unexpected format. |
 
 `SwidgeError` also uses the WDK `SwidgeErrorReason` values `INSUFFICIENT_BALANCE`, `INSUFFICIENT_TOKEN_BALANCE` and `COULD_NOT_MET_THRESHOLD` (the base library's spelling).
 
@@ -753,6 +759,10 @@ Methods with no base definition (module additions):
 | `getMaxSwidgeAmount` | `ReadOnlyAccountRequiredError`, `ValueError`, `InvalidTokenError`, `ProviderRequiredError`, `ProviderError` (incl. `OneClickApiError`), `SwidgeError`. Same families as `quoteSwidge`. |
 | `waitForCompletion` | `ValueError`, `NoSuchElementError`, `ProviderError` (incl. `OneClickApiError`), `TimeoutError`, `WaitAbortedError`. |
 | `reportDepositTransaction` | `ValueError` (incl. `OneClickRequestError`), `ProviderError` (incl. `OneClickApiError`). |
+| `getConfidentialAccountId` | `ReadOnlyAccountRequiredError`, `UnsupportedOperationError`. |
+| `authenticateConfidentialBalance` | `AccountRequiredError`, `DisposalError`, `UnsupportedOperationError`, `SwidgeError` (`POLICY_VIOLATION`), `ProviderError` (`INTENT_SIGN_FAILED`), `ConfidentialSwapError` (`CONFIDENTIAL_AUTH_REJECTED`), `OneClickApiError`. |
+| `getConfidentialBalances` | `ConfidentialSwapError` (`CONFIDENTIAL_OWNER_UNSUPPORTED`, `CONFIDENTIAL_SESSION_REQUIRED`, `CONFIDENTIAL_SESSION_EXPIRED`), `DisposalError`, `OneClickApiError`; with `cacheSession: false` also the sign-in errors of `authenticateConfidentialBalance`. |
+| `clearConfidentialSession` | none. |
 
 Arguments of the wrong type (for example `null` where a string is declared) are caller bugs and are not checked at runtime.
 
@@ -779,6 +789,8 @@ These hold in every setup (keyless, `apiKey`, `baseUrl`, `quoteProvider`, custom
 8. No silent downgrade. A refused confidential quote throws `ConfidentialSwapError`; the module never retries as public.
 9. Traceable failures after a send. Any error after the deposit send started has `id` and `depositAddress`; a failed deposit report never throws and never loses the hash.
 10. Network scope. The module talks only to the 1Click API (or `baseUrl`) and the integrator's `quoteProvider`. No telemetry, no console output.
+11. NEAR Confidential Balance secrets never exposed. The access token is sent only as `Authorization: Bearer` on `GET /v0/account/balances`; it is kept in memory per account, never on the protocol instance, and is not in results, errors, messages or `JSON.stringify` output. A sign-in signature or token echoed by 1Click is redacted. No refresh token is kept. `POST /v0/auth/authenticate` is never retried.
+12. Host account only. NEAR Confidential Balance signatures come only from the bound account's `sign(message)`, over the exact payload string the module built; the module reads no key material (section 11.1).
 
 ## 8. Exported helpers
 
@@ -824,7 +836,7 @@ Returns: `true` if the format is valid for the chain, `false` otherwise. Never t
 
 So integrators can import everything from this package, it re-exports (same classes and types as `@tetherto/wdk-wallet`):
 
-- Classes and enums from `@tetherto/wdk-wallet/protocols`: `SwidgeProtocol`, `WdkError`, `ValueError`, `ProviderError`, `ProviderRequiredError`, `AccountRequiredError`, `ReadOnlyAccountRequiredError`, `DisposalError`, `InvalidTokenError`, `MaximumFeeExceededError`, `NoSuchElementError`, `SwidgeError`, `SwapError`, `BridgeError`, `SwidgeErrorReason`, `SwapErrorReason`, `BridgeErrorReason`.
+- Classes and enums from `@tetherto/wdk-wallet/protocols`: `SwidgeProtocol`, `WdkError`, `ValueError`, `ProviderError`, `ProviderRequiredError`, `AccountRequiredError`, `ReadOnlyAccountRequiredError`, `DisposalError`, `InvalidTokenError`, `MaximumFeeExceededError`, `NoSuchElementError`, `UnsupportedOperationError`, `SwidgeError`, `SwapError`, `BridgeError`, `SwidgeErrorReason`, `SwapErrorReason`, `BridgeErrorReason`.
 - From `@tetherto/wdk-wallet`: `TimeoutError`, `ProviderErrorReason`.
 - Types from `@tetherto/wdk-wallet`: `IWalletAccount`, `IWalletAccountReadOnly`, `ProviderErrorOptions`.
 - Types from `@tetherto/wdk-wallet/protocols`: `SwidgeProtocolConfig`, `SwidgeOptions`, `SwidgeCommonOptions`, `SwidgeExactInOptions`, `SwidgeExactOutOptions`, `SwidgeQuote`, `SwidgeResult`, `SwidgeFee`, `SwidgeFeeType`, `SwidgeTransaction`, `SwidgeStatus`, `SwidgeStatusOptions`, `SwidgeStatusResult`, `SwidgeSupportedChain`, `SwidgeSupportedToken`, `SwidgeSupportedTokensOptions`, `SwidgeErrorOptions`, `SwapOptions`, `SwapResult`, `SwapErrorOptions`, `BridgeOptions`, `BridgeResult`, `BridgeErrorOptions`.
@@ -844,10 +856,154 @@ Supported range: `@tetherto/wdk-wallet` `^1.0.0-beta.28`. A single installed cop
 - A token max. send keeps no gas reserve; the native balance must cover the gas.
 - Quote age counts from the signed `timestamp`: a device clock more than about 2 minutes ahead causes `QUOTE_STALE`.
 - Address checks: EVM addresses are not EIP-55 checked; Bitcoin is mainnet only; Aptos needs the long form.
-- Not supported: limit orders, reusable deposit addresses, Confidential Intents balances, `ANY_INPUT`, NEAR Intents accounts as recipient or refund address.
+- Not supported: limit orders, reusable deposit addresses, moving funds into or out of a NEAR Confidential Balance (this release reads it; section 11.8), `ANY_INPUT`, NEAR Intents accounts as recipient or refund address.
 - Confidentiality covers settlement inside NEAR Intents only: the deposit and the payout are public on-chain transactions and can often be linked.
 
-## 11. Rationale (non-normative)
+## 11. NEAR Confidential Balance (experimental)
+
+A NEAR Confidential Balance is a balance held inside NEAR Intents for one owner, read and spent through 1Click. This release adds the owner id, the sign-in session and the balance read. Spending from the balance (private swap, withdraw, private send) and funding it (shield) are later additions to `quoteSwidge` and `swidge`; they are not part of this release.
+
+### 11.1 One host account per instance (WDK rule M8)
+
+WDK rule M8: "Signing and submission go only through the account given to the constructor. There is no seed or private key input, and no second signer."
+
+The design keeps this rule:
+
+- Each protocol instance has exactly one owner: the account it was constructed with. Its NEAR Confidential Balance is that account's balance, and 1Click knows it by an owner id derived from that account's address (11.4).
+- The only signer is that account, through `account.sign(message)`: the wallet's own message signature, the same call an app uses for "sign message". The module builds the payload string, passes it to `sign` unchanged, and only re-encodes the returned signature (hex to base58, recovery byte 27/28 to 0/1). It never reads `keyPair`, takes no seed or key, and never signs with another account.
+- There is no multi-account state: an instance never reads or signs for a second account. Another account of the same wallet gets its own instance (and its own balance) through `getSwidgeProtocol`.
+- Funding from other chains does not need a second signer. Funds arrive through a 1Click deposit address: the host app pays that address with whatever account holds the funds (for example a Bitcoin or Tron account of the same wallet), as a normal send by that account under the host's control. The module does not sign that send. The owner of the balance stays the one bound account. (The deposit-address funding call is a later addition.)
+
+So the protocol still signs only with its host account, holds no keys, and custodies one NEAR Confidential Balance per instance: the host account's.
+
+### 11.2 Methods
+
+These methods have no base `SwidgeProtocol` definition; each declares its own errors.
+
+#### `getConfidentialAccountId`
+
+```ts
+getConfidentialAccountId (): Promise<string>
+```
+
+Returns the owner id of the bound account's NEAR Confidential Balance (11.4). Works with read-only accounts. Sends no request.
+
+| Error | When |
+|---|---|
+| `ReadOnlyAccountRequiredError` | No account is bound. |
+| `UnsupportedOperationError` | The account has no signing standard: ERC-4337 smart accounts, Bitcoin, TON, Aptos and unknown accounts. |
+
+#### `authenticateConfidentialBalance`
+
+```ts
+authenticateConfidentialBalance (): Promise<ConfidentialSession>
+```
+
+Signs a sign-in payload with `account.sign(payload)` and exchanges it at `POST /v0/auth/authenticate` for a User-Session access token. Never retried. With `cacheSession` (default) the token is kept for the account (11.5); with `cacheSession: false` it is dropped at once. Returns the owner id, the signing standard and the expiry; never the token.
+
+| Error | When |
+|---|---|
+| `AccountRequiredError` | No account able to sign is bound (none, or read-only). |
+| `DisposalError` | The account has been disposed: checked before signing when the account exposes `disposed`; otherwise the wallet's own error passes through. |
+| `UnsupportedOperationError` | The account has no signing standard (as above). Nothing is signed. |
+| `SwidgeError` `POLICY_VIOLATION` | A wallet policy denied the signature; the policy error is the `cause`. |
+| `ProviderError` `INTENT_SIGN_FAILED` | The wallet failed to sign (`cause`), or returned a signature in an unexpected format (not hex, wrong length, recovery byte other than 27 or 28). |
+| `ConfidentialSwapError` `CONFIDENTIAL_AUTH_REJECTED` | 1Click refused the signed payload: HTTP 401 (`signature verification failed`) or 400/422 (for example `invalid nonce`, `timestamp validation failed`). The 1Click error is the `cause`; `status`, `apiMessage`, `correlationId` are copied. |
+| `OneClickApiError` | Network error, timeout, other HTTP status, or a response without an access token and a positive `expiresIn`. |
+
+#### `getConfidentialBalances`
+
+```ts
+getConfidentialBalances (): Promise<ConfidentialBalanceEntry[]>
+```
+
+Reads `GET /v0/account/balances` with the session token as `Authorization: Bearer <token>`, fresh on every call (never cached). Returns the entries whose `source` is `'private'`. GET requests are retried within `retries`. With `cacheSession: false`, it signs a new session for the call first.
+
+| Error | When |
+|---|---|
+| `ConfidentialSwapError` `CONFIDENTIAL_OWNER_UNSUPPORTED` | The account has no signing standard. No request. |
+| `ConfidentialSwapError` `CONFIDENTIAL_SESSION_REQUIRED` | No account is bound, or the account has no session. No request. |
+| `ConfidentialSwapError` `CONFIDENTIAL_SESSION_EXPIRED` | The session expires within 30 seconds (no request), or 1Click answered 401 to the token. The session is dropped. |
+| `DisposalError` | The account has been disposed. The session is dropped. No request. |
+| `OneClickApiError` | Network error, timeout, other HTTP status, or a malformed balance list. |
+| With `cacheSession: false` only | `AccountRequiredError`, `SwidgeError` `POLICY_VIOLATION`, `ProviderError` `INTENT_SIGN_FAILED`, `ConfidentialSwapError` `CONFIDENTIAL_AUTH_REJECTED`, as for `authenticateConfidentialBalance`. |
+
+#### `clearConfidentialSession`
+
+```ts
+clearConfidentialSession (): void
+```
+
+Drops the bound account's session, for every protocol instance of that account. Safe with no session or no account. Never throws.
+
+### 11.3 Types
+
+`NearIntentsConfidentialBalanceConfig` (the `confidentialBalance` configuration option):
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `sessionDeadlineMs` | `number` | `300000` | How long the signed sign-in payload is valid, in ms. An integer from 1 to 3600000, else `ValueError`. |
+| `nonceSalt` | `string` | `'e110f317'` | The `intents.near` salt written into the nonce, 8 hex characters (else `ValueError`). The default is the production salt. |
+| `cacheSession` | `boolean` | `true` | `true` keeps the access token per account until it expires; `false` keeps none and signs a new session for every balance read. |
+
+`ConfidentialSession`:
+
+| Field | Type | Description |
+|---|---|---|
+| `accountId` | `string` | The owner id the session was opened for. |
+| `standard` | `ConfidentialSigningStandard` | The signing standard used. |
+| `expiresAt` | `number` | Unix timestamp (seconds) at which the access token expires. |
+
+`ConfidentialBalanceEntry`:
+
+| Field | Type | Description |
+|---|---|---|
+| `token` | `string` | The 1Click asset id, for example `'nep141:usdt.tether-token.near'`. |
+| `amount` | `bigint` | The available amount, in base units. |
+
+`ConfidentialSigningStandard`: `'erc191' | 'raw_ed25519' | 'tip191'`.
+
+### 11.4 Owners
+
+| Account (WDK class) | Standard | Owner id | Signature sent to 1Click |
+|---|---|---|---|
+| `WalletAccountEvm` (and read-only) | `erc191` | the lowercase `0x` address | `secp256k1:` + base58 of r, s and the recovery byte (0 or 1) |
+| `WalletAccountSolana` (and read-only) | `raw_ed25519` | hex of the 32-byte public key (64 characters) | `ed25519:` + base58 of the 64-byte signature, plus `public_key: 'ed25519:' + address` |
+| `WalletAccountTron` (and read-only) | `tip191` | `0x` + the 20 address bytes (the `41` prefix of the base58check address dropped) | as erc191 |
+
+Refused before any request: ERC-4337 smart accounts (their `sign` is a contract signature), Bitcoin, TON, Aptos and accounts whose family is not recognised. The family comes from the wallet class name, as for the source chain.
+
+### 11.5 Session lifetime
+
+- The sign-in payload is the JSON string `{"signer_id","verifying_contract":"intents.near","deadline","nonce","intents":[]}`, with `deadline` `sessionDeadlineMs` ahead and a 32-byte versioned nonce: magic `5628f6c6`, version 0, the 4-byte salt, the deadline and the start time (u64 little endian, nanoseconds) and 7 random bytes, as base64.
+- The access token is kept in memory only, keyed by the wallet account object, so every protocol instance of that account (WDK core builds a new one on every `getSwidgeProtocol` call) shares it. It is never on the protocol instance.
+- It is dropped when it expires (30 seconds early), when 1Click answers 401, on `clearConfidentialSession()`, and on the first use after the account reports `disposed` (through `account.dispose()` or the wallet manager's `dispose()`). No refresh token is kept: after expiry the account signs in again.
+
+### 11.6 TypeScript and WDK core
+
+WDK core returns this class from `getSwidgeProtocol`, so the methods exist at runtime, but core types the result as `ISwidgeProtocol`. TypeScript callers cast:
+
+```ts
+const nearIntents = account.getSwidgeProtocol('near-intents') as NearIntentsSwidgeProtocol
+```
+
+The inherited `swap` and `bridge` map only base options into `swidge`; NEAR Confidential Balance options of later releases are reachable through `swidge` only.
+
+### 11.7 Requests
+
+| Request | Auth | Retry |
+|---|---|---|
+| `POST /v0/auth/authenticate` `{ signedData }` | none needed; `X-API-Key` is sent when `apiKey` is set | never |
+| `GET /v0/account/balances` | `Authorization: Bearer <access token>`; `X-API-Key` when `apiKey` is set | within `retries` |
+
+### 11.8 Limitations
+
+- Experimental: not yet run against live 1Click. The payload, nonce and signature formats follow the 1Click OpenAPI and the NEAR Intents SDK; live tests will confirm them.
+- Read only in this release: no shield, private swap, withdraw or private send yet.
+- Gasless and gas-free variants of the EVM, Solana and Tron wallets are not tested as owners. A wrapper class must keep the `WalletAccountEvm`, `WalletAccountSolana` or `WalletAccountTron` name prefix.
+- Confidential, not anonymous: the owner id is the account's public address, and the transfers into and out of the balance are public on their chains.
+
+## 12. Rationale (non-normative)
 
 - Swidge base class: every third-party routed provider in Tether's module list is a swidge module, and swidge covers swaps and bridges with one quote and status model.
 - Integrator-agnostic auth: no backend is required; `baseUrl` and `quoteProvider` let client apps keep the partner key off the device while signing and sending stay on the device.
@@ -857,3 +1013,5 @@ Supported range: `@tetherto/wdk-wallet` `^1.0.0-beta.28`. A single installed cop
 - Narrow per-call config: the second argument of `swidge` carries only the base fee caps, so the base contract stays intact; NEAR Intents options live in the swidge options and the constructor config.
 - Error mapping to base classes: callers written against `SwidgeProtocol` handle every error this module throws without knowing it.
 - `getMaxSwidgeAmount` and requote-once: a max. send must never silently send less than quoted, and never strand a native balance without gas.
+- NEAR Confidential Balance session keyed by account: WDK core creates a protocol instance per `getSwidgeProtocol` call, so instance state would force a new signature on every call; a `WeakMap` keyed by the account shares one session per account, keeps nothing after the account is gone, and keeps the token off every serialisable object.
+- One owner, the host account (11.1): the balance belongs to the account that signs for it, which keeps WDK rule M8 without a second signer or key input; other chains fund it through deposit addresses that the host pays itself.
