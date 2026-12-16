@@ -28,6 +28,7 @@ import { MaximumFeeExceededError, ProviderError, SwidgeError, SwidgeErrorReason,
 
 import {
   ConfidentialSwapError,
+  OneClickApiError,
   QuoteExpiredError,
   QuoteVerificationError
 } from '../index.js'
@@ -37,13 +38,16 @@ import {
   DUMMY_API_KEY,
   EVM_ADDRESS,
   fetchInit,
+  generateIntentResponse,
   jsonResponse,
   loadFixture,
   nextDepositAddress,
+  nextSpendDepositAddress,
   postedBodies,
   quoteRequestBody,
   quoteResponse,
   routeFetch,
+  spendPayload,
   statusResponse,
   useFixedClock
 } from './support.js'
@@ -76,6 +80,8 @@ import { explain } from '../examples/errors.js'
 import { reportOnChainHash } from '../examples/gasless.js'
 import { readConfidentialBalance, showOwner } from '../examples/confidential-balance.js'
 import { shieldFromTron, shieldUsdt } from '../examples/shield.js'
+import { withdrawUsdt } from '../examples/withdraw.js'
+import { swapPrivately } from '../examples/private-swap.js'
 
 const fetchMock = jest.fn()
 const logMock = jest.fn()
@@ -946,6 +952,116 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
         // The owner account only gives its address: it signs and sends nothing.
         expectAccountCalls({ getAddress: [[], []] })
         expect(signMock).not.toHaveBeenCalled()
+      })
+    })
+
+    describe('spend', () => {
+      // A wallet signature with r and s of 0x11 bytes and recovery byte 27 (the fake 1Click does not verify it).
+      const DUMMY_SIGNATURE = `0x${'11'.repeat(64)}1b`
+      const SIGNATURE = `secp256k1:${base58.encode(new Uint8Array([...new Uint8Array(64).fill(0x11), 0]))}`
+      const DUMMY_ACCESS_TOKEN = loadFixture('confidential/auth-response.json').accessToken
+      const OWNER_ID = EVM_ADDRESS.toLowerCase()
+      const RECIPIENT = '0x1111111111111111111111111111111111111111'
+      const NEAR_USDT_ASSET = 'nep141:usdt.tether-token.near'
+      const NEAR_USDC_ASSET = 'nep141:17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6ad2011e36133a1'
+      const BALANCES = [
+        { token: NEAR_USDT_ASSET, amount: 5_000_000n },
+        { token: 'nep141:arb-0xaf88d065e77c8cc2239327c5edb3a432268e5831.omft.near', amount: 1_250_000n }
+      ]
+
+      /** The live quote the fake 1Click answered last: the generated intent is built from it. */
+      let liveQuote
+
+      /** The spend quote request of the examples, for the owner. */
+      function spendBody (overrides = {}) {
+        return quoteBody({
+          originAsset: NEAR_USDT_ASSET,
+          depositType: 'CONFIDENTIAL_INTENTS',
+          amount: '2000000',
+          refundTo: OWNER_ID,
+          refundType: 'CONFIDENTIAL_INTENTS',
+          ...overrides
+        })
+      }
+
+      /** Routes 1Click for a spend: live quotes get a NEAR deposit address, and the intent is the expected transfer. */
+      function mockSpend (handlers = {}) {
+        mockNetwork({
+          quote: (request) => {
+            const response = quoteResponse(request, { depositAddress: request.dry ? undefined : nextSpendDepositAddress() })
+            if (!request.dry) liveQuote = response
+            return response
+          },
+          generateIntent: () => generateIntentResponse(spendPayload(liveQuote, OWNER_ID)),
+          status: () => swapStatus('SUCCESS'),
+          ...handlers
+        })
+        getAddressMock.mockResolvedValue(EVM_ADDRESS)
+        signMock.mockResolvedValue(DUMMY_SIGNATURE)
+        process.env.NEAR_INTENTS_API_KEY = DUMMY_API_KEY
+      }
+
+      test('should preview, then withdraw USDT to another wallet with one signed intent', async () => {
+        mockSpend()
+        const nearIntents = await createNearIntents(SEED)
+
+        const status = await withdrawUsdt(nearIntents, RECIPIENT, 2_000_000n)
+
+        expect(status.status).toBe('completed')
+        expect(logMock).toHaveBeenCalledWith('The recipient gets at least', 4_944_241n)
+        const withdraw = { destinationAsset: ARB_USDT0_ASSET, recipient: RECIPIENT }
+        expect(postedBodies(fetchMock, '/v0/quote')).toEqual([spendBody(withdraw), spendBody({ ...withdraw, dry: false })])
+        expect(fetchMock).toHaveBeenCalledWith(QUOTE_URL, fetchInit('POST', { body: spendBody({ ...withdraw, dry: false }), apiKey: DUMMY_API_KEY, bearer: DUMMY_ACCESS_TOKEN }))
+        const payload = JSON.stringify(spendPayload(liveQuote, OWNER_ID))
+        expect(postedBodies(fetchMock, '/v0/generate-intent')).toEqual([{ type: 'swap_transfer', standard: 'erc191', signerId: OWNER_ID, depositAddress: liveQuote.quote.depositAddress }])
+        expect(postedBodies(fetchMock, '/v0/submit-intent')).toEqual([{ type: 'swap_transfer', signedData: { standard: 'erc191', payload, signature: SIGNATURE } }])
+        expect(signMock).toHaveBeenCalledTimes(2) // the sign-in, then the intent
+        expect(signMock).toHaveBeenLastCalledWith(payload)
+        // No transaction from the account: only its address was read (sign-in, preview, spend).
+        expectAccountCalls({ getAddress: [[], [], []] })
+      })
+
+      test("should check the status when the submission's outcome is unknown", async () => {
+        mockSpend({ submitIntent: () => jsonResponse({ message: 'dummy-internal-error' }, 500) })
+        const nearIntents = await createNearIntents(SEED)
+
+        const status = await withdrawUsdt(nearIntents, RECIPIENT, 2_000_000n)
+
+        expect(status.status).toBe('completed')
+        // After the failed submission: the status of the spend (its chains labelled from the token list).
+        expect(fetchMock.mock.calls.slice(-3).map(([url]) => url)).toEqual([
+          `${DEFAULT_BASE_URL}/v0/submit-intent`,
+          `${DEFAULT_BASE_URL}/v0/status?depositAddress=${liveQuote.quote.depositAddress}`,
+          TOKENS_URL
+        ])
+      })
+
+      test('should rethrow any other error of the withdraw', async () => {
+        mockSpend({ generateIntent: () => jsonResponse({ message: 'dummy-internal-error' }, 500) })
+        const nearIntents = await createNearIntents(SEED)
+
+        const promise = withdrawUsdt(nearIntents, RECIPIENT, 2_000_000n)
+
+        await expect(promise).rejects.toBeInstanceOf(OneClickApiError)
+        await expect(promise).rejects.toMatchObject({
+          reason: 'INTERNAL_SERVER_ERROR',
+          message: '1Click API POST /v0/generate-intent failed with HTTP 500: dummy-internal-error.'
+        })
+      })
+
+      test('should swap USDT to USDC inside the balance and read the balance', async () => {
+        mockSpend()
+        const nearIntents = await createNearIntents(SEED)
+
+        const balances = await swapPrivately(nearIntents, 2_000_000n)
+
+        expect(balances).toEqual(BALANCES)
+        expect(postedBodies(fetchMock, '/v0/quote')).toEqual([spendBody({ dry: false, destinationAsset: NEAR_USDC_ASSET, recipient: OWNER_ID, recipientType: 'CONFIDENTIAL_INTENTS' })])
+        expect(postedBodies(fetchMock, '/v0/submit-intent')).toEqual([{
+          type: 'swap_transfer',
+          signedData: { standard: 'erc191', payload: JSON.stringify(spendPayload(liveQuote, OWNER_ID)), signature: SIGNATURE }
+        }])
+        expectAccountCalls({ getAddress: [[], []] }) // sign-in, spend; no transaction
       })
     })
   })
