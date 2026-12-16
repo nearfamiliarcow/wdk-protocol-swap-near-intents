@@ -1248,10 +1248,10 @@ Recipient rules, checked before any request (`ValueError` otherwise):
 | Recipient | Accepted form |
 |---|---|
 | EVM owner (erc191) | `0x` and 40 hex characters in mixed case with a valid EIP-55 checksum. Lower case, upper case or no letters (no checksum) only with `allowUnchecksummedRecipient: true`. Sent in lower case. |
-| Tron owner (tip191) | `0x` and the 20 address bytes as 40 hex characters (what the Tron owner's `getConfidentialAccountId()` returns, in lower case), with the same case rule: the EIP-55 form, or `allowUnchecksummedRecipient: true`. A Tron `T...` address is refused. |
+| Tron owner (tip191) | `0x` and the 20 address bytes as 40 hex characters (what the Tron owner's `getConfidentialAccountId()` returns, in lower case), with the same case rule: the EIP-55 form, or `allowUnchecksummedRecipient: true`. Or the Tron owner's `T...` address with a valid base58check checksum: read as its `0x` owner id (the 20 address bytes, the `0x41` prefix dropped, as `getConfidentialAccountId()` derives it) and treated as checksummed, so no `allowUnchecksummedRecipient` is needed. Sent in lower case. |
 | Solana owner (raw_ed25519) | 64 lowercase hex characters (the public key). A Solana base58 address is refused. The form has no checksum. |
 | Obvious burn ids | Refused, also with `allowUnchecksummedRecipient`: a `0x` id below `0x10000` (the zero address, the precompiles, `0x...dEaD`), `0xdead` followed by zeros, one hex digit repeated, the all-zero Solana key and a Solana key of one repeated digit. |
-| Anything else | Refused: a NEAR account name, a wrong length, a wrong EIP-55 checksum. |
+| Anything else | Refused: a NEAR account name, a wrong length, a wrong EIP-55 checksum, a `T...` address with a wrong base58check checksum. |
 
 The owner's own id (a private swap) is not held to the checksum and burn rules.
 
