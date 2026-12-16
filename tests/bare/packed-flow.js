@@ -205,9 +205,10 @@ class WalletAccountEvmOwner extends WalletAccountEvm {
   }
 }
 
-/** Authenticates the owner and reads its NEAR Confidential Balance from the packed entry. */
+/** Authenticates the owner, reads its NEAR Confidential Balance and quotes a shield into it from the packed entry. */
 async function confidentialBalance () {
-  const protocol = new NearIntentsSwidgeProtocol(new WalletAccountEvmOwner(), { fetch: fakeFetch })
+  const owner = new WalletAccountEvmOwner()
+  const protocol = new NearIntentsSwidgeProtocol(owner, { fetch: fakeFetch })
   const first = calls.length
 
   const session = await protocol.authenticateConfidentialBalance()
@@ -229,6 +230,41 @@ async function confidentialBalance () {
   const bytes = base58.decode(signature.slice('secp256k1:'.length))
   const publicKey = secp256k1.recoverPublicKey(new Uint8Array([bytes[64], ...bytes.subarray(0, 64)]), personalMessageHash(payload), { prehash: false })
   check(hex.encode(publicKey) === hex.encode(secp256k1.getPublicKey(OWNER_KEY)), 'signature does not recover to the owner')
+
+  // Shield: a dry quote into the owner's NEAR Confidential Balance, with the session as Bearer.
+  // A shield needs a partner key path: the base url counts as one.
+  const shielding = new NearIntentsSwidgeProtocol(owner, { fetch: fakeFetch, baseUrl: BASE_URL, quoteSigningPublicKey: PUBLIC_KEY })
+  const shield = await shielding.quoteSwidge({ fromToken: ETH_USDT, toToken: ETH_USDT, fromTokenAmount: 5_000_000n, toConfidentialBalance: true })
+  checkEqual(shield, {
+    fromTokenAmount: 5_000_000n,
+    toTokenAmount: 4_990_000n,
+    toTokenAmountMin: 4_940_000n,
+    fees: [NETWORK_FEE, { ...WITHDRAW_FEE, token: ETH_USDT_ASSET, chain: 'eth' }],
+    estimatedDuration: 30,
+    expiry: 1_797_424_200,
+    minAmountIn: 5_000_000n,
+    swapType: 'EXACT_INPUT',
+    confidential: true,
+    confidentiality: 'basic',
+    networkFeeMode: 'native',
+    appFeesEchoed: [],
+    networkFeeEstimate: { available: true },
+    correlationId: 'dummy-correlation-id'
+  }, 'shield quote')
+  checkEqual(calls.at(-1), {
+    method: 'POST',
+    url: `${BASE_URL}/v0/quote`,
+    headers: { ...POST_HEADERS, Authorization: `Bearer ${DUMMY_ACCESS_TOKEN}` },
+    body: {
+      ...LIVE_REQUEST,
+      dry: true,
+      destinationAsset: ETH_USDT_ASSET,
+      refundTo: await owner.getAddress(),
+      recipient: OWNER_ID,
+      recipientType: 'CONFIDENTIAL_INTENTS',
+      confidentiality: 'basic'
+    }
+  }, 'shield quote request')
 }
 
 const BASE_URL = 'https://1click.chaindefuser.com'
@@ -369,7 +405,7 @@ async function main () {
 
   await confidentialBalance()
 
-  console.log(`bare packed flow passed (Bare ${Bare.version}): quote, swidge, status, NEAR Confidential Balance session and balance from the packed bare entry`) // eslint-disable-line no-undef
+  console.log(`bare packed flow passed (Bare ${Bare.version}): quote, swidge, status, NEAR Confidential Balance session, balance and shield quote from the packed bare entry`) // eslint-disable-line no-undef
 }
 
 main().catch((error) => {
