@@ -1493,6 +1493,97 @@ describe('NearIntentsSwidgeProtocol', () => {
       })
     })
 
+    describe('concurrent spends (red-team F12)', () => {
+      /** Routes generate-intent through a gate that the test opens. */
+      function gatedSpend () {
+        let open
+        const gate = new Promise(resolve => { open = resolve })
+        routeSpend({ generateIntent: async () => { await gate; return generateIntentResponse(spendPayload(liveQuote, owner.accountId), owner.standard) } })
+        return open
+      }
+
+      /** Waits until the fetch mock has been called `count` times. */
+      async function untilFetched (count) {
+        while (fetchMock.mock.calls.length < count) await new Promise(resolve => setImmediate(resolve))
+      }
+
+      const SPEND_IN_PROGRESS_MESSAGE = (id) => `Another spend from the NEAR Confidential Balance of '${id}' is in progress in this process: wait for it to settle, then read the balance again. Nothing was quoted or signed.`
+
+      test("should throw a SwidgeError 'SPEND_IN_PROGRESS' for a second spend of the same owner, with zero requests, and let the first finish", async () => {
+        const open = gatedSpend()
+        const account = await signedInOwner()
+        const first = createProtocol(account).swidge(WITHDRAW)
+        await untilFetched(4) // tokens, balances, quote, generate-intent
+        fetchMock.mockClear()
+
+        await expectRejection(createProtocol(account).swidge(PRIVATE_SWAP), SwidgeError, {
+          reason: 'SPEND_IN_PROGRESS',
+          message: SPEND_IN_PROGRESS_MESSAGE(EVM.accountId)
+        })
+        expect(fetchMock).not.toHaveBeenCalled()
+
+        open()
+        const result = await first
+        expect(result.intentHash).toBe(loadFixture('confidential/submit-intent.json').intentHash)
+        expect(signMock).toHaveBeenCalledTimes(1)
+      })
+
+      test('should lock by owner id: another account object of the same owner is refused too', async () => {
+        const open = gatedSpend()
+        const first = createProtocol(await signedInOwner()).swidge(WITHDRAW)
+        await untilFetched(4)
+
+        await expectRejection(createProtocol(await signedInOwner()).swidge(WITHDRAW), SwidgeError, { reason: 'SPEND_IN_PROGRESS' })
+
+        open()
+        await first
+      })
+
+      test('should release the lock after a spend that succeeded, so the next one runs', async () => {
+        const account = await signedInOwner()
+        await createProtocol(account).swidge(WITHDRAW)
+
+        await createProtocol(account).swidge(WITHDRAW)
+
+        expect(signMock).toHaveBeenCalledTimes(2)
+      })
+
+      test('should release the lock after a spend that failed, so the next one runs', async () => {
+        routeSpend({ generateIntent: () => generateIntentResponse('[]') })
+        const account = await signedInOwner()
+        await expect(createProtocol(account).swidge(WITHDRAW)).rejects.toBeInstanceOf(ConfidentialSwapError)
+        routeSpend()
+
+        const result = await createProtocol(account).swidge(WITHDRAW)
+
+        expect(result.intentHash).toBe(loadFixture('confidential/submit-intent.json').intentHash)
+      })
+
+      test('should let a spend of another owner run while one is in progress', async () => {
+        let open
+        const gate = new Promise(resolve => { open = resolve })
+        routeSpend({
+          // The intent is built from the request: both spends are live at the same time.
+          generateIntent: async (body) => {
+            if (body.signerId === SOLANA.accountId) await gate
+            const quote = { quote: { depositAddress: body.depositAddress, amountIn: '2000000' }, quoteRequest: { originAsset: NEAR_USDT_ASSET } }
+            return generateIntentResponse(spendPayload(quote, body.signerId), body.standard)
+          }
+        })
+        const solanaAccount = await signedInOwner(SOLANA)
+        const first = createProtocol(solanaAccount).swidge(WITHDRAW)
+        await untilFetched(4)
+        const evmAccount = await signedInOwner(EVM)
+        signMock.mockImplementation(async (text) => (JSON.parse(text).signer_id === SOLANA.accountId ? SOLANA : EVM).sign(text))
+
+        const second = await createProtocol(evmAccount).swidge(WITHDRAW)
+
+        expect(second.intentHash).toBe(loadFixture('confidential/submit-intent.json').intentHash)
+        open()
+        await expect(first).resolves.toMatchObject({ hashType: 'intent' })
+      })
+    })
+
     describe('refusals before any request', () => {
       test('should throw an AccountRequiredError without an account', async () => {
         const protocol = createProtocol(undefined)

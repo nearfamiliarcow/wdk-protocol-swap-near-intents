@@ -61,6 +61,8 @@ export const NearIntentsErrorReason: {
   readonly INTENT_SIGN_FAILED: 'INTENT_SIGN_FAILED'
   /** The submission of a signed NEAR Confidential Balance intent failed without telling whether 1Click executed it (ProviderError). */
   readonly INTENT_OUTCOME_UNKNOWN: 'INTENT_OUTCOME_UNKNOWN'
+  /** Another spend from the same NEAR Confidential Balance is in progress in this process; nothing was requested (SwidgeError). */
+  readonly SPEND_IN_PROGRESS: 'SPEND_IN_PROGRESS'
 }
 
 /**

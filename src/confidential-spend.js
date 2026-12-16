@@ -162,6 +162,43 @@ const SIGNATURE_REJECTIONS = new Set(['signature verification failed', 'Signatur
 const SIGNATURE_REJECTION_STATUSES = new Set([400, 401])
 
 /**
+ * The owner ids with a spend in progress in this process, the in-memory spend lock.
+ *
+ * @type {Set<string>}
+ */
+const SPENDS_IN_PROGRESS = new Set()
+
+/**
+ * Runs a spend while it holds the in-memory spend lock of its owner, and releases the lock when
+ * the spend settles, whatever the outcome. A second spend of the same owner id in this process
+ * (another protocol instance or account object included) fails fast before any request: two
+ * concurrent spends would both pass the balance check, and the second would fail at the intents
+ * contract after its deposit address was used. The lock is per process; it does not cover other
+ * processes or devices.
+ *
+ * @internal
+ * @template T
+ * @param {ConfidentialOwner} owner - The owner of the balance the spend comes from.
+ * @param {() => Promise<T>} spend - The spend, from the token list to the submission.
+ * @returns {Promise<T>} What the spend returns.
+ * @throws {SwidgeError} If a spend of the same owner id is already in progress in this process (reason SPEND_IN_PROGRESS); nothing was requested.
+ */
+export async function withSpendLock (owner, spend) {
+  if (SPENDS_IN_PROGRESS.has(owner.accountId)) {
+    throw new SwidgeError(`Another spend from the NEAR Confidential Balance of '${owner.accountId}' is in progress in this process: wait for it to settle, then read the balance again. Nothing was quoted or signed.`, {
+      reason: NearIntentsErrorReason.SPEND_IN_PROGRESS
+    })
+  }
+
+  SPENDS_IN_PROGRESS.add(owner.accountId)
+  try {
+    return await spend()
+  } finally {
+    SPENDS_IN_PROGRESS.delete(owner.accountId)
+  }
+}
+
+/**
  * Refuses the 'toIntentsBalance' option, before any request: moving funds into a public NEAR
  * Intents balance (1Click recipient type INTENTS) is not supported.
  *

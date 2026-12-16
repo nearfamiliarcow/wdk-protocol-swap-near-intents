@@ -68,7 +68,8 @@ import {
   refuseIntentsBalance,
   requirePrivateBalance,
   resolveSpendTokens,
-  submitSpendIntent
+  submitSpendIntent,
+  withSpendLock
 } from './confidential-spend.js'
 import { DEFAULT_MAX_INTENT_LIFETIME_MS, DEFAULT_VERIFYING_CONTRACTS } from './confidential-intent.js'
 import { buildReferral, validateAppFees } from './referral.js'
@@ -1226,6 +1227,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {SwidgeError} If 'fromConfidentialBalance' and 'fromTokenAmount' are set and the fresh read of the NEAR Confidential Balance holds less than the input of 'fromToken' (reason INSUFFICIENT_TOKEN_BALANCE); nothing is quoted or signed.
    * @throws {SwidgeError} If 'fromConfidentialBalance' and 'toTokenAmount' or 'useMaxAmount' are set and the fresh read of the NEAR Confidential Balance holds none of 'fromToken' (reason INSUFFICIENT_TOKEN_BALANCE); nothing is quoted or signed.
    * @throws {SwidgeError} If 'fromConfidentialBalance' and 'toTokenAmount' are set and that read holds less than the quoted input (reason INSUFFICIENT_TOKEN_BALANCE); nothing is signed.
+   * @throws {SwidgeError} If 'fromConfidentialBalance' is set and another spend from the same NEAR Confidential Balance is in progress in this process (reason SPEND_IN_PROGRESS); nothing is requested.
    * @throws {ProviderError} If the wallet fails to read a balance (reason BALANCE_READ_FAILED) or to estimate the deposit's network fee (NETWORK_FEE_ESTIMATE_FAILED) with an error that is not a WDK error; the original error is the 'cause'. WDK errors of the wallet that the base swidge contract declares pass through unchanged.
    * @throws {MaximumFeeExceededError} Only when a fee cap is set ('maxNetworkFeeBps' or 'maxProtocolFeeBps', per call or in the configuration): if the capped fee exceeds it.
    * @throws {MaximumFeeExceededError} Only when a fee cap is set: if a capped fee in another token than the input cannot be priced (1Click has no USD price for it).
@@ -1965,6 +1967,22 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     }
 
     const owner = await this._spendOwner(options, 'swidge')
+    return withSpendLock(owner, () => this._runSpend(options, caps, account, owner))
+  }
+
+  /**
+   * Runs a checked spend, while it holds the spend lock of its owner: the plan, a fresh balance
+   * read, one live quote, the deposit address marked used, then the intent generated, verified,
+   * signed and submitted, each once.
+   *
+   * @private
+   * @param {NearIntentsSwidgeOptions} options - The checked swidge options, with 'fromConfidentialBalance'.
+   * @param {FeeCaps} caps - The fee caps of the call.
+   * @param {IWalletAccount} account - The bound account, able to sign.
+   * @param {ConfidentialOwner} owner - The owner of the balance.
+   * @returns {Promise<NearIntentsSwidgeResult>} The spend result: the deposit address as id, the intent hash, no chain transaction.
+   */
+  async _runSpend (options, caps, account, owner) {
     const plan = await this._planSpend(options, false, owner)
 
     // A live quote creates a deposit address: read the balance fresh, and stop first if it
