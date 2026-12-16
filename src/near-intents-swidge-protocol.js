@@ -845,7 +845,6 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'confidentialBalance.nonceSalt' is not 8 hex characters.
    * @throws {ValueError} If 'confidentialBalance.maxIntentLifetimeMs' is not an integer from 1 to 3600000.
    * @throws {ValueError} If 'confidentialBalance.verifyingContracts' is empty.
-   * @throws {ValueError} If 'confidentialBalance.verifyingContracts' names a contract other than 'intents.near' and 'intents.far'.
    */
 
   /**
@@ -874,7 +873,6 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'confidentialBalance.nonceSalt' is not 8 hex characters.
    * @throws {ValueError} If 'confidentialBalance.maxIntentLifetimeMs' is not an integer from 1 to 3600000.
    * @throws {ValueError} If 'confidentialBalance.verifyingContracts' is empty.
-   * @throws {ValueError} If 'confidentialBalance.verifyingContracts' names a contract other than 'intents.near' and 'intents.far'.
    */
 
   /**
@@ -903,7 +901,6 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'confidentialBalance.nonceSalt' is not 8 hex characters.
    * @throws {ValueError} If 'confidentialBalance.maxIntentLifetimeMs' is not an integer from 1 to 3600000.
    * @throws {ValueError} If 'confidentialBalance.verifyingContracts' is empty.
-   * @throws {ValueError} If 'confidentialBalance.verifyingContracts' names a contract other than 'intents.near' and 'intents.far'.
    */
   constructor (account, config = {}) {
     // The API key never reaches this._config: it lives only in the client's private field.
@@ -1065,7 +1062,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set without 'toChain', and 'toToken' is not a 1Click asset id.
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set with a 'recipient' that is not a NEAR Confidential Balance owner id ('0x' and 40 hex characters, with a valid EIP-55 checksum when in mixed case, or 64 lowercase hex characters).
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set with another owner id as 'recipient' that nobody can sign for by an obvious pattern: the zero address or key, a burn address such as 0x...dEaD, a precompile, or one digit repeated.
-   * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set with another owner's 0x id as 'recipient' without an EIP-55 checksum (in one letter case, or with no letters), and 'allowUnchecksummedRecipient' is not true; a typo in such an id cannot be detected, and a wrong owner id loses the funds.
+   * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set with another owner's 0x id as 'recipient' without an EIP-55 checksum (in one letter case, or with no letters), and 'allowUnchecksummedRecipient' is not true.
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set, the recipient is the owner id (or unset), and 'fromToken' and 'toToken' are the same asset (a no-op).
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set, the recipient is another owner id, and 'toToken' is another asset than 'fromToken'.
    * @throws {OneClickRequestError} If 1Click rejects the request (unsupported pair, amount too low, invalid recipient).
@@ -1202,7 +1199,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set without 'toChain', and 'toToken' is not a 1Click asset id.
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set with a 'recipient' that is not a NEAR Confidential Balance owner id ('0x' and 40 hex characters, with a valid EIP-55 checksum when in mixed case, or 64 lowercase hex characters).
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set with another owner id as 'recipient' that nobody can sign for by an obvious pattern: the zero address or key, a burn address such as 0x...dEaD, a precompile, or one digit repeated.
-   * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set with another owner's 0x id as 'recipient' without an EIP-55 checksum (in one letter case, or with no letters), and 'allowUnchecksummedRecipient' is not true; a typo in such an id cannot be detected, and a wrong owner id loses the funds.
+   * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set with another owner's 0x id as 'recipient' without an EIP-55 checksum (in one letter case, or with no letters), and 'allowUnchecksummedRecipient' is not true.
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set, the recipient is the owner id (or unset), and 'fromToken' and 'toToken' are the same asset (a no-op).
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set, the recipient is another owner id, and 'toToken' is another asset than 'fromToken'.
    * @throws {ValueError} If the deposit needs a memo the account cannot attach.
@@ -1840,6 +1837,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ConfidentialSwapError} If neither 'apiKey' nor 'baseUrl' is configured (reason CONFIDENTIAL_AUTHENTICATION_REQUIRED).
    * @throws {ReadOnlyAccountRequiredError} If no account is bound.
    * @throws {ConfidentialSwapError} If the account cannot own a NEAR Confidential Balance (reason CONFIDENTIAL_OWNER_UNSUPPORTED).
+   * @throws {ValueError} If a spend into a NEAR Confidential Balance has a 'recipient' that is not an owner id.
    * @throws {ValueError} If a private send goes to an owner id nobody can sign for by an obvious pattern (see isBurnOwnerId).
    * @throws {ValueError} If a private send goes to another owner's 0x id without an EIP-55 checksum, and 'allowUnchecksummedRecipient' is not true.
    */

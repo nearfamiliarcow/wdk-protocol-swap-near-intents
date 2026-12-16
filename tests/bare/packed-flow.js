@@ -65,8 +65,17 @@ const TREASURY = '51e8f94d77b5e90dc9852ca6113771e11e8382ce69473a75e313e41665de7c
 
 const DUMMY_INTENT_HASH = 'dummy-intent-hash'
 
-/** The first 9 bytes of a versioned intents nonce, as hex: magic 5628f6c6, version 0, production salt e110f317. */
+/** The first bytes of a versioned intents nonce, as hex: magic 5628f6c6, version 0, production salt e110f317. */
 const VERSIONED_NONCE_HEADER = '5628f6c600e110f317'
+
+/** The bytes of VERSIONED_NONCE_HEADER. */
+const NONCE_HEADER_BYTES = hex.decode(VERSIONED_NONCE_HEADER)
+
+/** The length of an intents nonce, in bytes. */
+const NONCE_LENGTH = 32
+
+/** How long the intent 1Click generates stays valid: 5 minutes, within the module's 10-minute cap. */
+const INTENT_LIFETIME_MS = 300_000
 
 /** Fakes Date at NOW (Bare has no jest clock). */
 class FixedDate extends Date {
@@ -159,9 +168,9 @@ function quote (request) {
 /** The payload 1Click generates for the last live spend quote: one transfer of its input to its deposit address. */
 function spendPayload () {
   return JSON.stringify({
-    deadline: new Date(Date.now() + 300_000).toISOString(), // 5 minutes: within the 10-minute intent cap
+    deadline: new Date(Date.now() + INTENT_LIFETIME_MS).toISOString(),
     intents: [{ intent: 'transfer', receiver_id: spendQuote.quote.depositAddress, tokens: { [`imt:${TREASURY}:${spendQuote.quoteRequest.originAsset}`]: spendQuote.quote.amountIn } }],
-    nonce: base64.encode(Uint8Array.of(...hex.decode(VERSIONED_NONCE_HEADER), ...new Uint8Array(23).fill(9))),
+    nonce: base64.encode(Uint8Array.of(...NONCE_HEADER_BYTES, ...new Uint8Array(NONCE_LENGTH - NONCE_HEADER_BYTES.length).fill(9))),
     signer_id: OWNER_ID,
     verifying_contract: 'intents.far'
   })

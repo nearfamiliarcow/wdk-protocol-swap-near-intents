@@ -74,7 +74,7 @@ import { errorMessage, findOptional, impliedSwapType } from './utils.js'
  * @property {boolean} [toConfidentialBalance] - True for a private swap or send into a balance, else a withdraw.
  * @property {string | number} [toChain] - The destination chain, required for a withdraw.
  * @property {string} [recipient] - The recipient: required for a withdraw; for a spend into a balance, an owner id if set.
- * @property {boolean} [allowUnchecksummedRecipient] - True to allow a private send to a 0x owner id in one letter case, which carries no EIP-55 checksum.
+ * @property {boolean} [allowUnchecksummedRecipient] - True to allow a private send to another owner's 0x id without an EIP-55 checksum (in one letter case, or with no letters).
  */
 
 /**
@@ -142,14 +142,17 @@ import { errorMessage, findOptional, impliedSwapType } from './utils.js'
  * @property {string} [correlationId] - The 1Click correlation id of the submission, else of the generation, if any.
  */
 
+// Only an exact match counts: a message that merely contains a documented one (a gateway echo, a
+// longer text) may follow an execution, and reporting it as "not executed" invites a second spend.
+
 /**
  * The 1Click error messages that say a signed payload was refused and not executed, exactly as
  * the 1Click docs and OpenAPI spec give them: 'signature verification failed', 'invalid nonce'
  * and 'timestamp validation failed' (docs), and 'Signature verification failed' (OpenAPI, HTTP
- * 401 of POST /v0/auth/authenticate). Only an exact match counts: a message that merely contains
- * one of them (a gateway echo, a longer text) may follow an execution.
+ * 401 of POST /v0/auth/authenticate).
  *
  * @internal
+ * @see https://docs.near-intents.org/integration/distribution-channels/1click-api/authentication
  */
 const SIGNATURE_REJECTIONS = new Set(['signature verification failed', 'Signature verification failed', 'invalid nonce', 'timestamp validation failed'])
 
@@ -159,6 +162,7 @@ const SIGNATURE_REJECTIONS = new Set(['signature verification failed', 'Signatur
  * 'Signature verification failed').
  *
  * @internal
+ * @see https://docs.near-intents.org/integration/distribution-channels/1click-api/authentication
  */
 const SIGNATURE_REJECTION_STATUSES = new Set([400, 401])
 
@@ -233,7 +237,6 @@ export function refuseIntentsBalance (options) {
  * @throws {ValueError} If 'refundAddress' is set.
  * @throws {ValueError} If a withdraw ('toConfidentialBalance' not set) has no 'toChain'.
  * @throws {ValueError} If a withdraw ('toConfidentialBalance' not set) has no 'recipient'.
- * @throws {ValueError} If a spend into a NEAR Confidential Balance has a 'recipient' that is not an owner id (see parseOwnerId).
  */
 export function checkSpendOptions (options) {
   // The types do not exclude 'useMaxAmount' with an amount; a spend signs a transfer, so a mix
@@ -259,26 +262,22 @@ export function checkSpendOptions (options) {
   if (options.toConfidentialBalance !== true && (options.toChain === undefined || options.recipient === undefined)) {
     throw new ValueError("A withdraw from a NEAR Confidential Balance needs 'toChain' and 'recipient': the chain and the address that receive the output.")
   }
-
-  const recipient = options.recipient
-  if (options.toConfidentialBalance === true && recipient !== undefined && recipient.trim() !== '' && parseOwnerId(recipient) === undefined) {
-    throw new ValueError(`The recipient '${recipient}' is not a NEAR Confidential Balance owner id. Use the id the recipient's getConfidentialAccountId() returns: '0x' and 40 hex characters for an EVM or Tron owner, 64 lowercase hex characters for a Solana owner. A chain address such as a Tron 'T...' or a Solana base58 address is not an owner id.`)
-  }
 }
 
 // Funds sent to an owner id nobody can sign for are lost, and a 0x id without an EIP-55 checksum
 // hides a typo; the module cannot tell whether anyone controls an id, or whether it is a contract.
 
 /**
- * Checks the recipient of a private send to another owner's NEAR Confidential Balance, once the
- * owner is known and before any request: the obvious burn ids are refused, and so is a 0x id
- * without an EIP-55 checksum unless 'allowUnchecksummedRecipient' is true. The owner's own id
- * (a private swap) is not checked.
+ * Checks the 'recipient' of a spend into a NEAR Confidential Balance, once the owner is known and
+ * before any request: it must be an owner id; for another owner's id (a private send) the obvious
+ * burn ids are refused, and so is a 0x id without an EIP-55 checksum unless
+ * 'allowUnchecksummedRecipient' is true. The owner's own id (a private swap) is not checked further.
  *
  * @internal
- * @param {SpendOptionFields} options - The swidge options of the spend, checked by checkSpendOptions.
+ * @param {SpendOptionFields} options - The swidge options of the spend.
  * @param {ConfidentialOwner} owner - The owner of the balance the spend comes from.
- * @returns {void} Nothing; returns if the recipient may receive the private send.
+ * @returns {void} Nothing; returns if the recipient may receive the spend.
+ * @throws {ValueError} If the recipient is not an owner id (see parseOwnerId).
  * @throws {ValueError} If the recipient is an owner id nobody can sign for by an obvious pattern (see isBurnOwnerId).
  * @throws {ValueError} If the recipient is another owner's 0x id without an EIP-55 checksum (in one letter case, or with no letters), and 'allowUnchecksummedRecipient' is not true.
  */
@@ -286,7 +285,10 @@ export function checkSendRecipient (options, owner) {
   const recipient = options.recipient
   if (options.toConfidentialBalance !== true || recipient === undefined || recipient.trim() === '') return
 
-  const accountId = /** @type {string} */ (parseOwnerId(recipient))
+  const accountId = parseOwnerId(recipient)
+  if (accountId === undefined) {
+    throw new ValueError(`The recipient '${recipient}' is not a NEAR Confidential Balance owner id. Use the id the recipient's getConfidentialAccountId() returns: '0x' and 40 hex characters for an EVM or Tron owner, 64 lowercase hex characters for a Solana owner. A chain address such as a Tron 'T...' or a Solana base58 address is not an owner id.`)
+  }
   if (accountId === owner.accountId) return
 
   if (isBurnOwnerId(accountId)) {
@@ -555,8 +557,7 @@ export async function generateSpendIntent (client, owner, response, depositAddre
  * executed: ConfidentialSwapError 'CONFIDENTIAL_SIGNATURE_REJECTED'. Any other failure (a timeout,
  * a network error, any other HTTP status or message, a malformed answer) may follow an execution:
  * ProviderError 'INTENT_OUTCOME_UNKNOWN'. Both carry the spend's 'id' and 'depositAddress', and
- * the original as 'cause', and both tell the caller to check the status first: the signed intent
- * stays valid until its deadline, so a second intent for the same quote is never signed.
+ * the original as 'cause', and both tell the caller to check getSwidgeStatus before a new quote.
  *
  * @internal
  * @param {OneClickApiError | OneClickRequestError} error - The error of POST /v0/submit-intent.

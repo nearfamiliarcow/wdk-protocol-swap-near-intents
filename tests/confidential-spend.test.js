@@ -907,22 +907,32 @@ describe('NearIntentsSwidgeProtocol', () => {
       })
 
       test.each([
-        ['intents', 'duplicate-intents', () => 'intents'],
-        ['intent', 'duplicate-intent', () => 'intent'],
-        ['receiver_id', 'duplicate-receiver_id', () => 'receiver_id'],
-        ['receiver_id (with an escaped quote in the first copy)', 'duplicate-nested-escaped', () => 'receiver_id'],
-        ['signer_id', 'duplicate-signer_id', () => 'signer_id'],
-        ['tokens', 'duplicate-tokens', () => 'tokens'],
-        ['the token key of the amount', 'duplicate-amount', () => TOKEN]
+        ['duplicate-intents'], ['duplicate-intent'], ['duplicate-receiver_id'], ['duplicate-nested-escaped'], ['duplicate-signer_id'],
+        ['duplicate-tokens'], ['duplicate-amount'], ['trailing-whitespace'], ['leading-whitespace'], ['unicode-escaped-value'], ['unicode-escaped-key']
+      ])("should have the hostile payload fixture '%s' read by JSON.parse as the honest transfer", (name) => {
+        const quote = quoteResponse(withdrawRequest({ dry: false }), { depositAddress: nextSpendDepositAddress() })
+
+        const parsed = JSON.parse(hostilePayload(name, quote))
+
+        expect(parsed).toEqual(JSON.parse(hostilePayload('honest', quote)))
+      })
+
+      test.each([
+        ['intents', 'duplicate-intents', 'intents'],
+        ['intent', 'duplicate-intent', 'intent'],
+        ['receiver_id', 'duplicate-receiver_id', 'receiver_id'],
+        ['receiver_id (with an escaped quote in the first copy)', 'duplicate-nested-escaped', 'receiver_id'],
+        ['signer_id', 'duplicate-signer_id', 'signer_id'],
+        ['tokens', 'duplicate-tokens', 'tokens'],
+        ['the token key of the amount', 'duplicate-amount', TOKEN]
       ])('should refuse a payload that repeats %s, although JSON.parse reads the honest transfer, and sign nothing', async (_, name, key) => {
         routeSpend({ generateIntent: () => generateIntentResponse(hostilePayload(name, liveQuote)) })
         const protocol = createProtocol(await signedInOwner())
 
         await expectSettledRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, () => ({
           reason: 'CONFIDENTIAL_INTENT_REJECTED',
-          message: `The intent 1Click generated for this spend is not the expected transfer: the payload repeats the key '${key()}' in one object (correlationId: ${DUMMY_GENERATE_CORRELATION_ID}). Nothing was signed. The quote is marked used: request a new quote.`
+          message: `The intent 1Click generated for this spend is not the expected transfer: the payload repeats the key '${key}' in one object (correlationId: ${DUMMY_GENERATE_CORRELATION_ID}). Nothing was signed. The quote is marked used: request a new quote.`
         }))
-        expect(JSON.parse(hostilePayload(name, liveQuote))).toEqual(JSON.parse(hostilePayload('honest', liveQuote)))
         expect(signMock).not.toHaveBeenCalled()
         expect(postedBodies(fetchMock, '/v0/submit-intent')).toEqual([])
       })
@@ -942,7 +952,6 @@ describe('NearIntentsSwidgeProtocol', () => {
           reason: 'CONFIDENTIAL_INTENT_REJECTED',
           message: `The intent 1Click generated for this spend is not the expected transfer: ${problem} (correlationId: ${DUMMY_GENERATE_CORRELATION_ID}). Nothing was signed. The quote is marked used: request a new quote.`
         }))
-        expect(JSON.parse(hostilePayload(name, liveQuote))).toEqual(JSON.parse(hostilePayload('honest', liveQuote)))
         expect(signMock).not.toHaveBeenCalled()
       })
 
@@ -1390,7 +1399,10 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         expect(error.cause).toBeInstanceOf(CauseClass)
         expect(error.cause).toMatchObject({ status, apiMessage, path: '/v0/submit-intent', message: cause })
-        expect(postedBodies(fetchMock, '/v0/submit-intent')).toHaveLength(1)
+        expect(postedBodies(fetchMock, '/v0/submit-intent')).toEqual([{
+          type: 'swap_transfer',
+          signedData: { standard: 'erc191', payload: generatedPayload(), signature: toMultiPayloadSignature(await signMock.mock.results[0].value) }
+        }])
       })
 
       test('should name no correlation id in a refusal without one', async () => {
@@ -1489,12 +1501,22 @@ describe('NearIntentsSwidgeProtocol', () => {
     })
 
     describe('concurrent spends (red-team F12)', () => {
-      /** Routes generate-intent through a gate that the test opens. */
+      /** The gate a held spend waits at, and that spend: both released after each test. */
+      let openGate
+      let heldSpend
+
+      afterEach(async () => {
+        openGate?.()
+        await heldSpend?.catch(() => {})
+        openGate = undefined
+        heldSpend = undefined
+      })
+
+      /** Routes generate-intent through a gate that the test (or the clean-up) opens. */
       function gatedSpend () {
-        let open
-        const gate = new Promise(resolve => { open = resolve })
+        const gate = new Promise(resolve => { openGate = resolve })
         routeSpend({ generateIntent: async () => { await gate; return generateIntentResponse(spendPayload(liveQuote, owner.accountId), owner.standard) } })
-        return open
+        return openGate
       }
 
       /** Waits until the fetch mock has been called `count` times. */
@@ -1505,9 +1527,9 @@ describe('NearIntentsSwidgeProtocol', () => {
       const SPEND_IN_PROGRESS_MESSAGE = (id) => `Another spend from the NEAR Confidential Balance of '${id}' is in progress in this process: wait for it to settle, then read the balance again. Nothing was quoted or signed.`
 
       test("should throw a SwidgeError 'SPEND_IN_PROGRESS' for a second spend of the same owner, with zero requests", async () => {
-        const open = gatedSpend()
+        gatedSpend()
         const account = await signedInOwner()
-        const first = createProtocol(account).swidge(WITHDRAW)
+        heldSpend = createProtocol(account).swidge(WITHDRAW)
         await untilFetched(4) // tokens, balances, quote, generate-intent
         fetchMock.mockClear()
 
@@ -1516,13 +1538,11 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expectRejection(second, SwidgeError, { reason: 'SPEND_IN_PROGRESS', message: SPEND_IN_PROGRESS_MESSAGE(EVM.accountId) })
         expect(fetchMock).not.toHaveBeenCalled()
         expect(signMock).not.toHaveBeenCalled()
-        open() // clean-up: let the first spend settle
-        await first
       })
 
       test('should lock by owner id: a spend through another account object of the same owner is refused', async () => {
-        const open = gatedSpend()
-        const first = createProtocol(await signedInOwner()).swidge(WITHDRAW)
+        gatedSpend()
+        heldSpend = createProtocol(await signedInOwner()).swidge(WITHDRAW)
         await untilFetched(4)
         const otherAccount = await signedInOwner()
 
@@ -1531,8 +1551,6 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expectRejection(second, SwidgeError, { reason: 'SPEND_IN_PROGRESS', message: SPEND_IN_PROGRESS_MESSAGE(EVM.accountId) })
         expect(fetchMock).not.toHaveBeenCalled()
         expect(signMock).not.toHaveBeenCalled()
-        open() // clean-up: let the first spend settle
-        await first
       })
 
       test('should let the first spend finish after a second one of the same owner was refused', async () => {
@@ -1604,6 +1622,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         expect(second).toEqual(spendResult(quoteOf[EVM.accountId]))
         expect(firstResult).toEqual(spendResult(quoteOf[SOLANA.accountId]))
+        expect(signMock).toHaveBeenCalledTimes(2)
         expect(signMock).toHaveBeenNthCalledWith(1, JSON.stringify(spendPayload(quoteOf[EVM.accountId], EVM.accountId)))
         expect(signMock).toHaveBeenNthCalledWith(2, JSON.stringify(spendPayload(quoteOf[SOLANA.accountId], SOLANA.accountId)))
       })

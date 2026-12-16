@@ -89,17 +89,14 @@ function checkMsOption (value, name, max) {
  * @throws {ValueError} If 'nonceSalt' is not 8 hex characters.
  * @throws {ValueError} If 'maxIntentLifetimeMs' is not an integer from 1 to 3600000.
  * @throws {ValueError} If 'verifyingContracts' is empty.
- * @throws {ValueError} If 'verifyingContracts' names a contract other than 'intents.near' and 'intents.far'.
  */
 export function validateConfidentialBalanceConfig (settings = {}) {
   const { sessionDeadlineMs, nonceSalt, maxIntentLifetimeMs, verifyingContracts } = settings
   checkMsOption(sessionDeadlineMs, 'sessionDeadlineMs', MAX_SESSION_DEADLINE_MS)
   checkMsOption(maxIntentLifetimeMs, 'maxIntentLifetimeMs', MAX_INTENT_LIFETIME_MS)
   if (verifyingContracts?.length === 0) {
-    throw new ValueError("The 'confidentialBalance.verifyingContracts' option must list at least one of 'intents.near' and 'intents.far'.")
-  }
-  if (verifyingContracts !== undefined && !verifyingContracts.every(contract => DEFAULT_VERIFYING_CONTRACTS.includes(contract))) {
-    throw new ValueError("The 'confidentialBalance.verifyingContracts' option may only list 'intents.near' and 'intents.far'.")
+    const contracts = DEFAULT_VERIFYING_CONTRACTS.map(contract => `'${contract}'`).join(' and ')
+    throw new ValueError(`The 'confidentialBalance.verifyingContracts' option must list at least one of ${contracts}.`)
   }
   if (nonceSalt !== undefined && !/^[0-9a-f]{8}$/i.test(nonceSalt)) {
     throw new ValueError("The 'confidentialBalance.nonceSalt' option must be 8 hex characters, e.g. 'e110f317'.")
@@ -203,7 +200,9 @@ function sessionToken (account, scope) {
  * @param {IWalletAccountReadOnly | undefined} account - The bound account, if any.
  * @param {SessionScope} scope - The session scope of the client the token is for.
  * @returns {string} The access token.
- * @throws {NoSuchElementError} If there is no account, or the account has no valid session for the scope.
+ * @throws {NoSuchElementError} If there is no account, or it has been disposed.
+ * @throws {NoSuchElementError} If the account has no session for the scope.
+ * @throws {NoSuchElementError} If the session expires within 30 seconds (the session is dropped).
  */
 export function activeSessionToken (account, scope) {
   if (account === undefined || dropIfDisposed(account)) {

@@ -247,7 +247,9 @@ const MAX_RETRY_DELAY_MS = 5_000
 /** The errors of failed attempts that a GET request retries (timeouts, network errors, HTTP 408, 429 and 5xx). */
 const RETRYABLE = new WeakSet()
 
-/** The domain prefix of an API key fingerprint, so the hash is of no use outside this module. */
+// The domain prefix keeps the fingerprint of no use outside this module.
+
+/** The domain prefix hashed with the API key into its fingerprint. */
 const FINGERPRINT_DOMAIN = 'wdk-protocol-swidge-near-intents session scope\n'
 
 /**
@@ -324,9 +326,11 @@ export default class OneClickClient {
    */
   #fetch
 
+  // The fingerprint stays in this private field and in the scope map: never logged, returned or
+  // serialised.
+
   /**
-   * The non-reversible fingerprint of the API key (sha256, hex), or '' without one. Kept in this
-   * private field and in the scope map only: never logged, returned or serialised.
+   * The non-reversible fingerprint of the API key (sha256, hex), or '' without one.
    *
    * @type {string}
    */
@@ -504,7 +508,8 @@ export default class OneClickClient {
    * @returns {Promise<OneClickAccessToken>} The access token and its lifetime.
    * @throws {OneClickRequestError} If 1Click rejects the request as invalid (HTTP 400 or 422).
    * @throws {OneClickApiError} If the request fails with an error.
-   * @throws {OneClickApiError} If the response has no access token, or a lifetime ('expiresIn') outside 60 to 86400 seconds.
+   * @throws {OneClickApiError} If the response has no access token.
+   * @throws {OneClickApiError} If the response has a lifetime ('expiresIn') outside 60 to 86400 seconds.
    */
   async authenticate (signedData) {
     const path = '/v0/auth/authenticate'

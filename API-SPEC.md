@@ -1023,7 +1023,7 @@ Returns: `Promise<ShieldDeposit>`, the deposit to pay.
 | `nonceSalt` | `string` | `'e110f317'` | The `intents.near` salt written into the nonce, 8 hex characters (else `ValueError`). The default is the production salt. |
 | `cacheSession` | `boolean` | `true` | `true` keeps the access token per account, base url and API key until it expires; `false` keeps none and signs a new session for every balance read. |
 | `maxIntentLifetimeMs` | `number` | `600000` | The longest time from now to the deadline of a spend intent the account signs, in ms; a later deadline is refused (11.11). An integer from 1 to 3600000, else `ValueError`. 1Click's real intent deadline is not confirmed yet (live test L4). |
-| `verifyingContracts` | `ConfidentialVerifyingContract[]` | `['intents.near', 'intents.far']` | The verifying contracts a spend intent may name (11.11). A non-empty list of `'intents.near'` and `'intents.far'`, else `ValueError`. Set one to pin it; the default is pinned once live test L3 shows which one 1Click uses. |
+| `verifyingContracts` | `ConfidentialVerifyingContract[]` | `['intents.near', 'intents.far']` | The verifying contracts a spend intent may name (11.11). A non-empty list of `'intents.near'` and `'intents.far'` (the type allows only these; an empty list throws `ValueError`). Set one to pin it; the default is pinned once live test L3 shows which one 1Click uses. |
 
 `ConfidentialVerifyingContract`: `'intents.near' | 'intents.far'`.
 

@@ -331,11 +331,11 @@ describe('NearIntentsSwidgeProtocol', () => {
     })
 
     test.each([
-      ['another base url', { baseUrl: 'https://dummy-other-proxy.example.com' }, 'https://dummy-other-proxy.example.com/v0/quote', {}],
-      ['the default base url with an API key', { baseUrl: undefined, apiKey: DUMMY_API_KEY }, 'https://1click.chaindefuser.com/v0/quote', { apiKey: DUMMY_API_KEY }],
-      ['the same base url with an API key', { apiKey: DUMMY_API_KEY }, `${DUMMY_PROXY_URL}/v0/quote`, { apiKey: DUMMY_API_KEY }],
-      ['the same base url with another API key', { apiKey: `${DUMMY_API_KEY}-other` }, `${DUMMY_PROXY_URL}/v0/quote`, { apiKey: `${DUMMY_API_KEY}-other` }]
-    ])('should never send the session opened through the proxy to a protocol with %s (red-team F3)', async (_, config, url, headers) => {
+      ['another base url', { baseUrl: 'https://dummy-other-proxy.example.com' }, 'https://dummy-other-proxy.example.com', {}],
+      ['the default base url with an API key', { baseUrl: undefined, apiKey: DUMMY_API_KEY }, 'https://1click.chaindefuser.com', { apiKey: DUMMY_API_KEY }],
+      ['the same base url with an API key', { apiKey: DUMMY_API_KEY }, DUMMY_PROXY_URL, { apiKey: DUMMY_API_KEY }],
+      ['the same base url with another API key', { apiKey: `${DUMMY_API_KEY}-other` }, DUMMY_PROXY_URL, { apiKey: `${DUMMY_API_KEY}-other` }]
+    ])('should never send the session opened through the proxy to a protocol with %s (red-team F3)', async (_, config, baseUrl, headers) => {
       const account = evmOwner()
       await signIn(account)
       quoteTransferMock.mockResolvedValue({ fee: DUMMY_FEE })
@@ -343,8 +343,11 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       await protocol.quoteSwidge(SHIELD)
 
-      expect(fetchMock).toHaveBeenNthCalledWith(2, url, fetchInit('POST', { body: SHIELD_REQUEST, ...headers }))
-      expect(JSON.stringify(fetchMock.mock.calls)).not.toContain(DUMMY_ACCESS_TOKEN)
+      // No Authorization header on either request.
+      expectFetchCalls(
+        [`${baseUrl}/v0/tokens`, fetchInit('GET', headers)],
+        [`${baseUrl}/v0/quote`, fetchInit('POST', { body: SHIELD_REQUEST, ...headers })]
+      )
     })
 
     test('should keep the session of each base url apart, and use each with its own instances', async () => {
@@ -358,11 +361,12 @@ describe('NearIntentsSwidgeProtocol', () => {
       await createProtocol(account).quoteSwidge(SHIELD)
       await createProtocol(account, OTHER).quoteSwidge(SHIELD)
 
-      const quoteCalls = fetchMock.mock.calls.filter(([url]) => url.endsWith('/v0/quote'))
-      expect(quoteCalls.map(([url, init]) => [url, init.headers.Authorization])).toEqual([
-        [`${DUMMY_PROXY_URL}/v0/quote`, `Bearer ${DUMMY_ACCESS_TOKEN}`],
-        ['https://dummy-other-proxy.example.com/v0/quote', 'Bearer dummy-other-access-token']
-      ])
+      expectFetchCalls(
+        [`${DUMMY_PROXY_URL}/v0/tokens`, fetchInit('GET')],
+        [`${DUMMY_PROXY_URL}/v0/quote`, fetchInit('POST', { body: SHIELD_REQUEST, bearer: DUMMY_ACCESS_TOKEN })],
+        [`${OTHER.baseUrl}/v0/tokens`, fetchInit('GET')],
+        [`${OTHER.baseUrl}/v0/quote`, fetchInit('POST', { body: SHIELD_REQUEST, bearer: 'dummy-other-access-token' })]
+      )
     })
 
     test('should not send a session that expires within 30 seconds, and drop it', async () => {

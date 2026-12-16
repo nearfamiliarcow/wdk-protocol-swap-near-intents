@@ -119,7 +119,8 @@ function rejected (problem, correlationId) {
  * @returns {string | undefined} What is wrong with the text, or undefined if nothing is.
  */
 function scanPayload (text) {
-  /** @type {(Set<string> | null)[]} The open objects (their keys so far) and arrays (null), innermost last. */
+  // The open objects (their keys so far) and arrays (null), innermost last.
+  /** @type {(Set<string> | null)[]} */
   const open = []
   let keyNext = false
 
@@ -242,8 +243,7 @@ function decodeNonce (value) {
 
 /**
  * Tells whether nonce bytes start like a versioned intents nonce: the magic prefix 5628f6c6 and
- * version 0. The rest of the layout (salt, deadline, start time, random bytes) belongs to 1Click
- * and the intents contract and is not checked.
+ * version 0. The rest of the layout (salt, deadline, start time, random bytes) is not checked.
  *
  * @param {Uint8Array} bytes - The 32 nonce bytes.
  * @returns {boolean} True if the magic prefix and the version match.

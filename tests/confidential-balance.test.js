@@ -518,17 +518,21 @@ describe('NearIntentsSwidgeProtocol', () => {
 
     // Red-team F11: the lifetime must be 1 minute to 24 hours (the message named only a positive
     // lifetime before s5).
-    test.each([
+    const INVALID_AUTH_RESPONSES = [
       ['no access token', { refreshToken: 'dummy-refresh-token', expiresIn: 3600 }],
       ['no positive lifetime', { accessToken: DUMMY_ACCESS_TOKEN, refreshToken: 'dummy-refresh-token', expiresIn: 0 }],
       ['a lifetime under 1 minute', { accessToken: DUMMY_ACCESS_TOKEN, expiresIn: 59 }],
       ['a lifetime over 24 hours', { accessToken: DUMMY_ACCESS_TOKEN, expiresIn: 86_401 }],
       ['an infinite lifetime (1e400)', `{"accessToken":"${DUMMY_ACCESS_TOKEN}","expiresIn":1e400}`],
       ['a lifetime as a string', { accessToken: DUMMY_ACCESS_TOKEN, expiresIn: '3600' }]
-    ])('should throw a OneClickApiError INVALID_RESPONSE for a response with %s, without its body, and keep no session', async (_, DUMMY_BODY) => {
-      routeFetch(fetchMock, { auth: () => typeof DUMMY_BODY === 'string' ? new Response(DUMMY_BODY, { status: 200 }) : DUMMY_BODY })
-      const account = evmAccount()
-      const protocol = createProtocol(account)
+    ]
+
+    /** Routes the sign-in to answer with `body`: a JSON text as is, else serialised. */
+    const routeAuth = (body) => routeFetch(fetchMock, { auth: () => typeof body === 'string' ? new Response(body, { status: 200 }) : body })
+
+    test.each(INVALID_AUTH_RESPONSES)('should throw a OneClickApiError INVALID_RESPONSE for a response with %s, without its body', async (_, DUMMY_BODY) => {
+      routeAuth(DUMMY_BODY)
+      const protocol = createProtocol(evmAccount())
 
       const promise = protocol.authenticateConfidentialBalance()
 
@@ -539,7 +543,18 @@ describe('NearIntentsSwidgeProtocol', () => {
         body: undefined,
         cause: undefined
       })
-      await expectSessionRequired(createProtocol(account).getConfidentialBalances())
+    })
+
+    test.each(INVALID_AUTH_RESPONSES)('should keep no session after a sign-in response with %s', async (_, DUMMY_BODY) => {
+      routeAuth(DUMMY_BODY)
+      const account = evmAccount()
+      await createProtocol(account).authenticateConfidentialBalance().catch(() => {})
+      fetchMock.mockClear()
+
+      const promise = createProtocol(account).getConfidentialBalances()
+
+      await expectSessionRequired(promise)
+      expect(fetchMock).not.toHaveBeenCalled()
     })
 
     test.each([
@@ -552,6 +567,8 @@ describe('NearIntentsSwidgeProtocol', () => {
       const session = await protocol.authenticateConfidentialBalance()
 
       expect(session).toEqual({ accountId: EVM.accountId, standard: 'erc191', expiresAt })
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(fetchMock).toHaveBeenCalledWith(AUTH_URL, fetchInit('POST', { body: { signedData: EVM_SIGNED_DATA } }))
     })
 
     test('should throw a OneClickApiError INVALID_RESPONSE for a body that is not JSON, without the body or the parse error', async () => {
@@ -632,27 +649,32 @@ describe('NearIntentsSwidgeProtocol', () => {
       const CONFIG = { baseUrl: 'https://dummy-proxy.example.com/', apiKey: 'dummy-api-key-0123456789' }
       const account = evmAccount()
       await createProtocol(account, CONFIG).authenticateConfidentialBalance()
+      fetchMock.mockClear()
 
       const balances = await createProtocol(account, { ...CONFIG, baseUrl: 'https://dummy-proxy.example.com' }).getConfidentialBalances()
 
       expect(balances).toEqual(BALANCES)
-      expect(fetchMock).toHaveBeenLastCalledWith('https://dummy-proxy.example.com/v0/account/balances', fetchInit('GET', { apiKey: CONFIG.apiKey, bearer: DUMMY_ACCESS_TOKEN }))
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(fetchMock).toHaveBeenCalledWith('https://dummy-proxy.example.com/v0/account/balances', fetchInit('GET', { apiKey: CONFIG.apiKey, bearer: DUMMY_ACCESS_TOKEN }))
     })
 
     test('should keep the API key and any fingerprint of it out of the serialised protocol and of errors', async () => {
       const API_KEY = 'dummy-api-key-0123456789'
+      const OTHER_PROXY_URL = 'https://dummy-other-proxy.example.com'
       const account = evmAccount()
       await createProtocol(account, { apiKey: API_KEY }).authenticateConfidentialBalance()
-      const protocol = createProtocol(account, { baseUrl: 'https://dummy-other-proxy.example.com', apiKey: API_KEY })
+      const protocol = createProtocol(account, { baseUrl: OTHER_PROXY_URL, apiKey: API_KEY })
 
       const error = await protocol.getConfidentialBalances().catch(caught => caught)
 
       expect(error).toBeInstanceOf(ConfidentialSwapError)
       expect(error).toMatchObject({ reason: 'CONFIDENTIAL_SESSION_REQUIRED', message: SESSION_REQUIRED_MESSAGE })
-      for (const text of [JSON.stringify(protocol), error.message, JSON.stringify(error)]) {
-        expect(text).not.toContain(API_KEY)
-        expect(text).not.toMatch(/[0-9a-f]{64}/)
-      }
+      expect(JSON.stringify(error)).toBe('{"name":"ConfidentialSwapError","reason":"CONFIDENTIAL_SESSION_REQUIRED"}')
+      expect(JSON.stringify(protocol)).toBe('{"_account":{"disposed":false},' +
+        `"_config":{"retryDelayMs":0,"baseUrl":"${OTHER_PROXY_URL}"},` +
+        `"_client":{"baseUrl":"${OTHER_PROXY_URL}","timeoutMs":15000,"retries":2,"retryDelayMs":0},` +
+        '"_referral":"tether-wdk","_authenticated":true,"_feeCaps":{},' +
+        `"_quoteSigningPublicKey":"${DEFAULT_QUOTE_SIGNING_PUBLIC_KEY}","_sourceChainCache":{}}`)
     })
 
     test("should return only the entries with source 'private', and an empty list for an empty balance", async () => {
@@ -964,8 +986,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       ['maxIntentLifetimeMs is zero', { maxIntentLifetimeMs: 0 }, "The 'confidentialBalance.maxIntentLifetimeMs' option must be an integer from 1 to 3600000 (ms)."],
       ['maxIntentLifetimeMs is above 1 hour', { maxIntentLifetimeMs: 3_600_001 }, "The 'confidentialBalance.maxIntentLifetimeMs' option must be an integer from 1 to 3600000 (ms)."],
       ['maxIntentLifetimeMs is not an integer', { maxIntentLifetimeMs: 1.5 }, "The 'confidentialBalance.maxIntentLifetimeMs' option must be an integer from 1 to 3600000 (ms)."],
-      ['verifyingContracts is empty', { verifyingContracts: [] }, "The 'confidentialBalance.verifyingContracts' option must list at least one of 'intents.near' and 'intents.far'."],
-      ['verifyingContracts names another contract', { verifyingContracts: ['intents.near', 'dummy-evil.near'] }, "The 'confidentialBalance.verifyingContracts' option may only list 'intents.near' and 'intents.far'."]
+      ['verifyingContracts is empty', { verifyingContracts: [] }, "The 'confidentialBalance.verifyingContracts' option must list at least one of 'intents.near' and 'intents.far'."]
     ])('should throw a ValueError if %s', (_, CONFIDENTIAL_BALANCE, MESSAGE) => {
       let error
       try {

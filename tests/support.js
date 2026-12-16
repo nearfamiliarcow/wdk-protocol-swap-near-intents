@@ -233,13 +233,20 @@ export function quoteRequestBody (overrides = {}) {
 /** The NEAR Confidential Balance treasury on intents.near (docs.near-intents.org, confidential intents). */
 export const CONFIDENTIAL_TREASURY = '51e8f94d77b5e90dc9852ca6113771e11e8382ce69473a75e313e41665de7cbe'
 
-/** A 32-byte intents nonce (bytes 0 to 31), as base64. */
+/** The length of an intents nonce, in bytes. */
+const NONCE_LENGTH = 32
+
+/** The first bytes of a versioned intents nonce: magic 5628f6c6, version 0, production salt e110f317. */
+const VERSIONED_NONCE_HEADER = Buffer.from('5628f6c600e110f317', 'hex')
+
 /**
- * The nonce of the generated intents: a versioned intents nonce (magic 5628f6c6, version 0, salt
- * e110f317) with dummy bytes after the salt. Before s5 it was the bytes 0 to 31, which the
- * nonce check now refuses (red-team F8).
+ * The nonce of the generated intents: the versioned nonce header, then the dummy bytes 0, 1, 2
+ * and so on. Before s5 it was the bytes 0 to 31, which the nonce check now refuses (red-team F8).
  */
-export const DUMMY_INTENT_NONCE = Buffer.concat([Buffer.from('5628f6c600e110f317', 'hex'), Buffer.from(Array.from({ length: 23 }, (_, index) => index))]).toString('base64')
+export const DUMMY_INTENT_NONCE = Buffer.concat([
+  VERSIONED_NONCE_HEADER,
+  Buffer.from(Array.from({ length: NONCE_LENGTH - VERSIONED_NONCE_HEADER.length }, (_, index) => index))
+]).toString('base64')
 
 /** The deadline of the intents generate-intent answers with: 5 minutes after NOW. */
 export const DUMMY_INTENT_DEADLINE = '2026-12-16T12:05:00.000Z'
