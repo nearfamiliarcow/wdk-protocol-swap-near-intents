@@ -717,7 +717,8 @@ describe('NearIntentsSwidgeProtocol', () => {
       ['a deadline one second from now', { deadline: '2026-12-16T12:00:01.000Z' }, {}],
       ['a deadline exactly 10 minutes from now (the default cap)', { deadline: '2026-12-16T12:10:00.000Z' }, {}],
       ["a deadline exactly 'maxIntentLifetimeMs' from now", { deadline: '2026-12-16T12:01:00.000Z' }, { maxIntentLifetimeMs: 60_000 }],
-      ['a transfer with a memo', { memo: 'dummy-memo' }, {}]
+      // Red-team F9: only an empty memo passes now (before s5 'dummy-memo' did).
+      ['a transfer with an empty memo', { memo: '' }, {}]
     ])('should sign an intent with %s', async (_, overrides, confidentialBalance) => {
       const intentOf = (quote) => {
         const payload = spendPayload(quote, EVM.accountId)
@@ -838,6 +839,12 @@ describe('NearIntentsSwidgeProtocol', () => {
         ['an intent other than a transfer', changed(payload => { payload.intents[0].intent = 'token_diff' }), () => "the intent is 'token_diff', not 'transfer'"],
         ['an unexpected transfer field', changed(payload => { payload.intents[0].msg = 'dummy-call' }), () => 'the transfer has unexpected fields (msg)'],
         ['a memo that is not a string', changed(payload => { payload.intents[0].memo = 7 }), () => 'the transfer memo is not a string'],
+        ['a free-text memo (red-team F9)', changed(payload => { payload.intents[0].memo = 'anything at all' }), () => "the transfer has the memo 'anything at all': a spend carries no memo"],
+        ['a memo of one space (red-team F9)', changed(payload => { payload.intents[0].memo = ' ' }), () => "the transfer has the memo ' ': a spend carries no memo"],
+        ['an all-zero nonce (red-team F8)', changed(payload => { payload.nonce = Buffer.alloc(32).toString('base64') }), () => 'the nonce is not a versioned intents nonce (magic 5628f6c6, version 0)'],
+        ['a nonce of the bytes 0 to 31 (red-team F8)', changed(payload => { payload.nonce = Buffer.from(Array.from({ length: 32 }, (_, index) => index)).toString('base64') }), () => 'the nonce is not a versioned intents nonce (magic 5628f6c6, version 0)'],
+        ['a nonce with the magic and version 1 (red-team F8)', changed(payload => { const bytes = Buffer.from(payload.nonce, 'base64'); bytes[4] = 1; payload.nonce = bytes.toString('base64') }), () => 'the nonce is not a versioned intents nonce (magic 5628f6c6, version 0)'],
+        ['a nonce with the last magic byte changed (red-team F8)', changed(payload => { const bytes = Buffer.from(payload.nonce, 'base64'); bytes[3] = 0xc7; payload.nonce = bytes.toString('base64') }), () => 'the nonce is not a versioned intents nonce (magic 5628f6c6, version 0)'],
         ['another receiver', changed(payload => { payload.intents[0].receiver_id = 'dummy-other.near' }), (quote) => `the receiver 'dummy-other.near' is not the quote's deposit address '${quote.quote.depositAddress}'`],
         ['a second token', changed(payload => { payload.intents[0].tokens[`imt:${CONFIDENTIAL_TREASURY}:${NEAR_USDC_ASSET}`] = '1' }), () => `the transfer must move exactly one token, '${TOKEN}'`],
         ['no token', changed(payload => { payload.intents[0].tokens = {} }), () => `the transfer must move exactly one token, '${TOKEN}'`],

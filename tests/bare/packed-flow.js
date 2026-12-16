@@ -158,7 +158,7 @@ function spendPayload () {
   return JSON.stringify({
     deadline: new Date(Date.now() + 300_000).toISOString(), // 5 minutes: within the 10-minute intent cap
     intents: [{ intent: 'transfer', receiver_id: spendQuote.quote.depositAddress, tokens: { [`imt:${TREASURY}:${spendQuote.quoteRequest.originAsset}`]: spendQuote.quote.amountIn } }],
-    nonce: base64.encode(new Uint8Array(32).fill(9)),
+    nonce: base64.encode(Uint8Array.of(0x56, 0x28, 0xf6, 0xc6, 0x00, 0xe1, 0x10, 0xf3, 0x17, ...new Uint8Array(23).fill(9))), // magic, version 0, salt
     signer_id: OWNER_ID,
     verifying_contract: 'intents.far'
   })

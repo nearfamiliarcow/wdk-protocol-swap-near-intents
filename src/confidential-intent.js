@@ -26,6 +26,7 @@
 import { base64 } from '@scure/base'
 
 import { ConfidentialSwapError, ConfidentialSwapErrorReason } from './errors.js'
+import { NONCE_LENGTH, NONCE_MAGIC, NONCE_OFFSET, NONCE_VERSION } from './intents-nonce.js'
 import { asRecord, isRecord } from './utils.js'
 
 /** @typedef {import('./one-click-client.js').OneClickGeneratedIntent} OneClickGeneratedIntent */
@@ -87,9 +88,6 @@ const PAYLOAD_FIELDS = ['deadline', 'intents', 'nonce', 'signer_id', 'verifying_
 
 /** The fields a transfer intent may have. */
 const TRANSFER_FIELDS = new Set(['intent', 'receiver_id', 'tokens', 'memo'])
-
-/** The length of an intents nonce, in bytes. */
-const NONCE_LENGTH = 32
 
 /**
  * Builds the refusal of a generated intent.
@@ -216,18 +214,31 @@ function parseDeadline (value) {
 }
 
 /**
- * Tells whether a string is the base64 encoding of exactly 32 bytes.
+ * Decodes the nonce of a payload: the base64 encoding of exactly 32 bytes.
  *
  * @param {unknown} value - The nonce field of the payload.
- * @returns {boolean} True for a base64 string of 32 bytes.
+ * @returns {Uint8Array | undefined} The nonce bytes, or undefined if the value is not a base64 string of 32 bytes.
  */
-function isNonce (value) {
-  if (typeof value !== 'string') return false
+function decodeNonce (value) {
+  if (typeof value !== 'string') return undefined
   try {
-    return base64.decode(value).length === NONCE_LENGTH
+    const bytes = base64.decode(value)
+    return bytes.length === NONCE_LENGTH ? bytes : undefined
   } catch {
-    return false
+    return undefined
   }
+}
+
+/**
+ * Tells whether nonce bytes start like a versioned intents nonce: the magic prefix 5628f6c6 and
+ * version 0. The rest of the layout (salt, deadline, start time, random bytes) belongs to 1Click
+ * and the intents contract and is not checked.
+ *
+ * @param {Uint8Array} bytes - The 32 nonce bytes.
+ * @returns {boolean} True if the magic prefix and the version match.
+ */
+function isVersionedNonce (bytes) {
+  return NONCE_MAGIC.every((byte, index) => bytes[index] === byte) && bytes[NONCE_OFFSET.version] === NONCE_VERSION
 }
 
 /**
@@ -251,6 +262,9 @@ function checkTransfer (transfer, expected, correlationId) {
   if (unexpected.length > 0) throw rejected(`the transfer has unexpected fields (${unexpected.join(', ')})`, correlationId)
 
   if (fields.memo !== undefined && typeof fields.memo !== 'string') throw rejected('the transfer memo is not a string', correlationId)
+  // A spend or private send carries no memo: 1Click documents none, and a memo the module cannot
+  // read must not ride along with the signature (red-team F9).
+  if (fields.memo !== undefined && fields.memo !== '') throw rejected(`the transfer has the memo '${fields.memo}': a spend carries no memo`, correlationId)
 
   if (fields.receiver_id !== expected.depositAddress) {
     throw rejected(`the receiver '${String(fields.receiver_id)}' is not the quote's deposit address '${expected.depositAddress}'`, correlationId)
@@ -280,9 +294,9 @@ function checkTransfer (transfer, expected, correlationId) {
  * - 'deadline' is a strict RFC 3339 UTC date ('YYYY-MM-DDTHH:MM:SS[.fraction]Z') after now, not
  *   after the quote deadline, and at most 'maxLifetimeMs'
  *   from now (a signed intent stays valid until its deadline, so the window is short);
- * - 'nonce' is the base64 encoding of 32 bytes;
+ * - 'nonce' is the base64 encoding of 32 bytes that start with the magic 5628f6c6 and version 0;
  * - 'intents' holds exactly one intent: a 'transfer' with only the fields 'intent',
- *   'receiver_id', 'tokens' and an optional string 'memo', whose receiver is the quote's deposit
+ *   'receiver_id', 'tokens' and an optional empty 'memo', whose receiver is the quote's deposit
  *   address and whose tokens are exactly one entry, 'imt:<treasury>:<origin asset>', with the
  *   quote's 'amountIn' as a decimal string.
  *
@@ -325,7 +339,9 @@ export function verifyConfidentialIntent (intent, expected) {
     throw rejected(`the deadline ${String(payload.deadline)} is more than ${expected.maxLifetimeMs} ms from now (the 'confidentialBalance.maxIntentLifetimeMs' cap)`, correlationId)
   }
 
-  if (!isNonce(payload.nonce)) throw rejected('the nonce is not 32 bytes as base64', correlationId)
+  const nonce = decodeNonce(payload.nonce)
+  if (nonce === undefined) throw rejected('the nonce is not 32 bytes as base64', correlationId)
+  if (!isVersionedNonce(nonce)) throw rejected('the nonce is not a versioned intents nonce (magic 5628f6c6, version 0)', correlationId)
 
   const intents = payload.intents
   if (!Array.isArray(intents) || intents.length !== 1) {

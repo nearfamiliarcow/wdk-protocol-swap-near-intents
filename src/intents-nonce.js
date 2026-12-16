@@ -49,20 +49,36 @@ import { base64, hex } from '@scure/base'
  * @property {RandomSource} [random] - The source of the random nonce bytes (default: `randomBytes` of `@noble/hashes`).
  */
 
-/** The magic prefix of a versioned intents nonce. */
-const NONCE_MAGIC = Uint8Array.of(0x56, 0x28, 0xf6, 0xc6)
+/**
+ * The magic prefix of a versioned intents nonce.
+ *
+ * @internal
+ */
+export const NONCE_MAGIC = Uint8Array.of(0x56, 0x28, 0xf6, 0xc6)
 
-/** The nonce version this module writes. */
-const NONCE_VERSION = 0
+/**
+ * The nonce version this module writes and accepts in a spend intent.
+ *
+ * @internal
+ */
+export const NONCE_VERSION = 0
 
-/** The length of a versioned intents nonce, in bytes. */
-const NONCE_LENGTH = 32
+/**
+ * The length of a versioned intents nonce, in bytes.
+ *
+ * @internal
+ */
+export const NONCE_LENGTH = 32
 
 /** The number of random bytes at the end of a nonce. */
 const NONCE_RANDOM_LENGTH = 7
 
-/** The byte offsets of the nonce fields: version, salt, deadline, start time, random bytes. */
-const OFFSET = Object.freeze({ version: 4, salt: 5, deadline: 9, start: 17, random: 25 })
+/**
+ * The byte offsets of the nonce fields: version, salt, deadline, start time, random bytes.
+ *
+ * @internal
+ */
+export const NONCE_OFFSET = Object.freeze({ version: 4, salt: 5, deadline: 9, start: 17, random: 25 })
 
 /** Nanoseconds per millisecond. */
 const NS_PER_MS = 1_000_000n
@@ -91,11 +107,11 @@ export function createNonce ({ salt, deadlineMs, startMs, random = randomBytes }
   const view = new DataView(bytes.buffer)
 
   bytes.set(NONCE_MAGIC, 0)
-  bytes[OFFSET.version] = NONCE_VERSION
-  bytes.set(hex.decode(salt.toLowerCase()), OFFSET.salt)
-  view.setBigUint64(OFFSET.deadline, BigInt(deadlineMs) * NS_PER_MS, true)
-  view.setBigUint64(OFFSET.start, BigInt(startMs) * NS_PER_MS, true)
-  bytes.set(random(NONCE_RANDOM_LENGTH), OFFSET.random)
+  bytes[NONCE_OFFSET.version] = NONCE_VERSION
+  bytes.set(hex.decode(salt.toLowerCase()), NONCE_OFFSET.salt)
+  view.setBigUint64(NONCE_OFFSET.deadline, BigInt(deadlineMs) * NS_PER_MS, true)
+  view.setBigUint64(NONCE_OFFSET.start, BigInt(startMs) * NS_PER_MS, true)
+  bytes.set(random(NONCE_RANDOM_LENGTH), NONCE_OFFSET.random)
 
   return base64.encode(bytes)
 }
