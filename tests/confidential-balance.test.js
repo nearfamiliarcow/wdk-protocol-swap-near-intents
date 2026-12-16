@@ -884,7 +884,10 @@ describe('NearIntentsSwidgeProtocol', () => {
       ['sessionDeadlineMs is above 1 hour', { sessionDeadlineMs: 3_600_001 }, "The 'confidentialBalance.sessionDeadlineMs' option must be an integer from 1 to 3600000 (ms)."],
       ['sessionDeadlineMs is not an integer', { sessionDeadlineMs: 1.5 }, "The 'confidentialBalance.sessionDeadlineMs' option must be an integer from 1 to 3600000 (ms)."],
       ['nonceSalt is not hex', { nonceSalt: 'e110f31z' }, "The 'confidentialBalance.nonceSalt' option must be 8 hex characters, e.g. 'e110f317'."],
-      ['nonceSalt is too short', { nonceSalt: 'e110f3' }, "The 'confidentialBalance.nonceSalt' option must be 8 hex characters, e.g. 'e110f317'."]
+      ['nonceSalt is too short', { nonceSalt: 'e110f3' }, "The 'confidentialBalance.nonceSalt' option must be 8 hex characters, e.g. 'e110f317'."],
+      ['maxIntentLifetimeMs is zero', { maxIntentLifetimeMs: 0 }, "The 'confidentialBalance.maxIntentLifetimeMs' option must be an integer from 1 to 3600000 (ms)."],
+      ['maxIntentLifetimeMs is above 1 hour', { maxIntentLifetimeMs: 3_600_001 }, "The 'confidentialBalance.maxIntentLifetimeMs' option must be an integer from 1 to 3600000 (ms)."],
+      ['maxIntentLifetimeMs is not an integer', { maxIntentLifetimeMs: 1.5 }, "The 'confidentialBalance.maxIntentLifetimeMs' option must be an integer from 1 to 3600000 (ms)."]
     ])('should throw a ValueError if %s', (_, CONFIDENTIAL_BALANCE, MESSAGE) => {
       let error
       try {

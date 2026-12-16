@@ -236,6 +236,9 @@ export const CONFIDENTIAL_TREASURY = '51e8f94d77b5e90dc9852ca6113771e11e8382ce69
 /** A 32-byte intents nonce (bytes 0 to 31), as base64. */
 export const DUMMY_INTENT_NONCE = Buffer.from(Array.from({ length: 32 }, (_, index) => index)).toString('base64')
 
+/** The deadline of the intents generate-intent answers with: 5 minutes after NOW. */
+export const DUMMY_INTENT_DEADLINE = '2026-12-16T12:05:00.000Z'
+
 let spendAddressCounter = 0
 
 /**
@@ -250,7 +253,9 @@ export function nextSpendDepositAddress () {
 /**
  * Builds the payload object 1Click generates for a spend, in the shape near.com checks before it
  * signs (shielding-research2.md 1.4): one transfer of the quoted input, as the treasury's imt token
- * of the origin asset, to the quote's deposit address. The intent deadline is the quote deadline.
+ * of the origin asset, to the quote's deposit address. The intent deadline is DUMMY_INTENT_DEADLINE,
+ * 5 minutes after NOW (before s5 it was the quote deadline, which the 10-minute default of
+ * 'confidentialBalance.maxIntentLifetimeMs' now refuses; red-team F4).
  *
  * @param {object} quote - The verified live quote response.
  * @param {string} signerId - The owner id.
@@ -258,7 +263,7 @@ export function nextSpendDepositAddress () {
  */
 export function spendPayload (quote, signerId, overrides = {}) {
   return {
-    deadline: quote.quote.deadline,
+    deadline: DUMMY_INTENT_DEADLINE,
     intents: [{
       intent: 'transfer',
       receiver_id: quote.quote.depositAddress,

@@ -156,7 +156,7 @@ function quote (request) {
 /** The payload 1Click generates for the last live spend quote: one transfer of its input to its deposit address. */
 function spendPayload () {
   return JSON.stringify({
-    deadline: spendQuote.quote.deadline,
+    deadline: new Date(Date.now() + 300_000).toISOString(), // 5 minutes: within the 10-minute intent cap
     intents: [{ intent: 'transfer', receiver_id: spendQuote.quote.depositAddress, tokens: { [`imt:${TREASURY}:${spendQuote.quoteRequest.originAsset}`]: spendQuote.quote.amountIn } }],
     nonce: base64.encode(new Uint8Array(32).fill(9)),
     signer_id: OWNER_ID,

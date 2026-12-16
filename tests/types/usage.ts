@@ -65,7 +65,7 @@ export async function confidentialBalance (): Promise<void> {
 
   void new NearIntentsSwidgeProtocol(account, {
     apiKey: 'x',
-    confidentialBalance: { sessionDeadlineMs: 60_000, nonceSalt: 'e110f317', cacheSession: false }
+    confidentialBalance: { sessionDeadlineMs: 60_000, nonceSalt: 'e110f317', cacheSession: false, maxIntentLifetimeMs: 300_000 }
   })
   void ConfidentialSwapErrorReason.SESSION_REQUIRED
   void new UnsupportedOperationError('getConfidentialAccountId')

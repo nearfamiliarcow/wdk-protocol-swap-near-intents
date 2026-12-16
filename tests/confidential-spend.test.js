@@ -48,6 +48,7 @@ import {
   ARB_USDC_ASSET,
   CONFIDENTIAL_TREASURY,
   DUMMY_API_KEY,
+  DUMMY_INTENT_DEADLINE,
   DUMMY_INTENT_NONCE,
   DUMMY_PROXY_URL,
   DUMMY_QUOTE_DEADLINE,
@@ -703,13 +704,17 @@ describe('NearIntentsSwidgeProtocol', () => {
       ])
     })
 
+    // Red-team F4: the quote deadline (1 hour ahead) passes only with a 1-hour
+    // 'maxIntentLifetimeMs'; before s5 it passed with no configuration.
     test.each([
-      ["'intents.near' as the verifying contract", { verifying_contract: 'intents.near' }],
-      ["'intents.far' as the verifying contract", { verifying_contract: 'intents.far' }],
-      ['a deadline equal to the quote deadline', { deadline: DUMMY_QUOTE_DEADLINE }],
-      ['a deadline one second from now', { deadline: '2026-12-16T12:00:01.000Z' }],
-      ['a transfer with a memo', { memo: 'dummy-memo' }]
-    ])('should sign an intent with %s', async (_, overrides) => {
+      ["'intents.near' as the verifying contract", { verifying_contract: 'intents.near' }, {}],
+      ["'intents.far' as the verifying contract", { verifying_contract: 'intents.far' }, {}],
+      ["a deadline equal to the quote deadline, with a 1-hour 'maxIntentLifetimeMs'", { deadline: DUMMY_QUOTE_DEADLINE }, { maxIntentLifetimeMs: 3_600_000 }],
+      ['a deadline one second from now', { deadline: '2026-12-16T12:00:01.000Z' }, {}],
+      ['a deadline exactly 10 minutes from now (the default cap)', { deadline: '2026-12-16T12:10:00.000Z' }, {}],
+      ["a deadline exactly 'maxIntentLifetimeMs' from now", { deadline: '2026-12-16T12:01:00.000Z' }, { maxIntentLifetimeMs: 60_000 }],
+      ['a transfer with a memo', { memo: 'dummy-memo' }, {}]
+    ])('should sign an intent with %s', async (_, overrides, confidentialBalance) => {
       const intentOf = (quote) => {
         const payload = spendPayload(quote, EVM.accountId)
         const { memo, ...fields } = overrides
@@ -717,7 +722,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         return { ...payload, ...fields }
       }
       routeSpend({ generateIntent: () => generateIntentResponse(intentOf(liveQuote)) })
-      const protocol = createProtocol(await signedInOwner())
+      const protocol = createProtocol(await signedInOwner(), { confidentialBalance })
 
       const result = await protocol.swidge(WITHDRAW)
 
@@ -730,7 +735,7 @@ describe('NearIntentsSwidgeProtocol', () => {
     test('should sign the exact payload string, with its spacing and key order unchanged', async () => {
       const spaced = (quote) => {
         const transfer = `{ "tokens": { "imt:${CONFIDENTIAL_TREASURY}:${NEAR_USDT_ASSET}": "2000000" }, "receiver_id": "${quote.quote.depositAddress}", "intent": "transfer" }`
-        return `{ "verifying_contract": "intents.far", "signer_id": "${EVM.accountId}", "nonce": "${DUMMY_INTENT_NONCE}", "intents": [ ${transfer} ], "deadline": "${DUMMY_QUOTE_DEADLINE}" }`
+        return `{ "verifying_contract": "intents.far", "signer_id": "${EVM.accountId}", "nonce": "${DUMMY_INTENT_NONCE}", "intents": [ ${transfer} ], "deadline": "${DUMMY_INTENT_DEADLINE}" }`
       }
       routeSpend({ generateIntent: () => generateIntentResponse(spaced(liveQuote)) })
       const protocol = createProtocol(await signedInOwner())
@@ -817,6 +822,8 @@ describe('NearIntentsSwidgeProtocol', () => {
         ['a deadline in the past', changed(payload => { payload.deadline = '2026-12-16T11:59:59.000Z' }), () => 'the deadline 2026-12-16T11:59:59.000Z has passed'],
         ['a deadline of now', changed(payload => { payload.deadline = '2026-12-16T12:00:00.000Z' }), () => 'the deadline 2026-12-16T12:00:00.000Z has passed'],
         ['a deadline after the quote deadline', changed(payload => { payload.deadline = '2026-12-16T13:00:00.001Z' }), () => 'the deadline 2026-12-16T13:00:00.001Z is after the quote deadline 2026-12-16T13:00:00.000Z'],
+        ['a deadline more than 10 minutes from now, before the quote deadline (red-team F4)', changed(payload => { payload.deadline = '2026-12-16T12:10:00.001Z' }), () => "the deadline 2026-12-16T12:10:00.001Z is more than 600000 ms from now (the 'confidentialBalance.maxIntentLifetimeMs' cap)"],
+        ['the quote deadline as the intent deadline (red-team F4)', changed(payload => { payload.deadline = DUMMY_QUOTE_DEADLINE }), () => `the deadline ${DUMMY_QUOTE_DEADLINE} is more than 600000 ms from now (the 'confidentialBalance.maxIntentLifetimeMs' cap)`],
         ['a nonce of 31 bytes', changed(payload => { payload.nonce = Buffer.alloc(31, 1).toString('base64') }), () => 'the nonce is not 32 bytes as base64'],
         ['a nonce that is not base64', changed(payload => { payload.nonce = '!dummy-not-base64!' }), () => 'the nonce is not 32 bytes as base64'],
         ['a nonce that is not a string', changed(payload => { payload.nonce = 7 }), () => 'the nonce is not 32 bytes as base64'],
@@ -847,6 +854,17 @@ describe('NearIntentsSwidgeProtocol', () => {
         }))
         expect(signMock).not.toHaveBeenCalled()
         expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate])
+      })
+
+      test("should refuse a deadline beyond a configured 'maxIntentLifetimeMs' (red-team F4), and sign nothing", async () => {
+        routeSpend({ generateIntent: () => generateIntentResponse(spendPayload(liveQuote, EVM.accountId, { deadline: '2026-12-16T12:01:00.001Z' })) })
+        const protocol = createProtocol(await signedInOwner(), { confidentialBalance: { maxIntentLifetimeMs: 60_000 } })
+
+        await expectRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, {
+          reason: 'CONFIDENTIAL_INTENT_REJECTED',
+          message: `The intent 1Click generated for this spend is not the expected transfer: the deadline 2026-12-16T12:01:00.001Z is more than 60000 ms from now (the 'confidentialBalance.maxIntentLifetimeMs' cap) (correlationId: ${DUMMY_GENERATE_CORRELATION_ID}). Nothing was signed. The quote is marked used: request a new quote.`
+        })
+        expect(signMock).not.toHaveBeenCalled()
       })
 
       // Red-team F1: the payloads of hostile-payloads.json repeat a key; the last copy of each is

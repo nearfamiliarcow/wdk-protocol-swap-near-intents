@@ -19,7 +19,8 @@
 // decodes the payload and accepts only the one intent the quote implies: a single 'transfer' of
 // exactly the quoted input, as the treasury's 'imt' token of the origin asset, to the quote's
 // deposit address, signed by this owner, for one of the two intents contracts, with a deadline
-// that is still ahead and not after the quote deadline. Anything else is refused and nothing is
+// that is still ahead, not after the quote deadline and within a short window from now
+// ('confidentialBalance.maxIntentLifetimeMs'). Anything else is refused and nothing is
 // signed. The payload string is returned unchanged: it is signed as is, never re-serialised.
 
 import { base64 } from '@scure/base'
@@ -40,9 +41,26 @@ import { asRecord, isRecord } from './utils.js'
  * @property {string} depositAddress - The quote's deposit address: the only allowed receiver.
  * @property {string} originAsset - The quote's origin asset, held in the NEAR Confidential Balance.
  * @property {string} amountIn - The quote's input amount, as a decimal string: the only allowed amount.
- * @property {number} quoteDeadlineMs - The quote deadline (ms since epoch): the latest allowed intent deadline.
+ * @property {number} quoteDeadlineMs - The quote deadline (ms since epoch): the intent deadline must not be after it.
  * @property {number} nowMs - The current time (ms since epoch): the intent deadline must be after it.
+ * @property {number} maxLifetimeMs - The longest allowed time from now to the intent deadline, in ms.
  */
+
+/**
+ * The default longest time from now to the deadline of a spend intent: 10 minutes. A signed
+ * intent stays valid until its deadline, also after a refusal or a timeout, so the window is
+ * kept short. 1Click's real intent deadline is not confirmed yet (live test L4).
+ *
+ * @internal
+ */
+export const DEFAULT_MAX_INTENT_LIFETIME_MS = 600_000
+
+/**
+ * The largest allowed 'maxIntentLifetimeMs': 1 hour.
+ *
+ * @internal
+ */
+export const MAX_INTENT_LIFETIME_MS = 3_600_000
 
 /**
  * The account id of the NEAR Confidential Balance treasury on intents.near, which holds the
@@ -206,7 +224,8 @@ function checkTransfer (transfer, expected, correlationId) {
  * - no object of the payload repeats a key, at any depth (checked on the raw string);
  * - the standard is the owner's, and 'signer_id' is the owner id;
  * - 'verifying_contract' is 'intents.near' or 'intents.far';
- * - 'deadline' is a date after now and not after the quote deadline;
+ * - 'deadline' is a date after now, not after the quote deadline, and at most 'maxLifetimeMs'
+ *   from now (a signed intent stays valid until its deadline, so the window is short);
  * - 'nonce' is the base64 encoding of 32 bytes;
  * - 'intents' holds exactly one intent: a 'transfer' with only the fields 'intent',
  *   'receiver_id', 'tokens' and an optional string 'memo', whose receiver is the quote's deposit
@@ -246,6 +265,9 @@ export function verifyConfidentialIntent (intent, expected) {
   if (deadlineMs <= expected.nowMs) throw rejected(`the deadline ${String(payload.deadline)} has passed`, correlationId)
   if (deadlineMs > expected.quoteDeadlineMs) {
     throw rejected(`the deadline ${String(payload.deadline)} is after the quote deadline ${new Date(expected.quoteDeadlineMs).toISOString()}`, correlationId)
+  }
+  if (deadlineMs > expected.nowMs + expected.maxLifetimeMs) {
+    throw rejected(`the deadline ${String(payload.deadline)} is more than ${expected.maxLifetimeMs} ms from now (the 'confidentialBalance.maxIntentLifetimeMs' cap)`, correlationId)
   }
 
   if (!isNonce(payload.nonce)) throw rejected('the nonce is not 32 bytes as base64', correlationId)

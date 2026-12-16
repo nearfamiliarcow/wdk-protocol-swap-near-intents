@@ -20,6 +20,7 @@ import { DisposalError, NoSuchElementError } from '@tetherto/wdk-wallet'
 import { ConfidentialSwapError, ConfidentialSwapErrorReason, OneClickApiError, copyApiDetails, mapAuthRejection } from './errors.js'
 import { getOwner, getSigningStandard, hasSigningStandard, signPayload } from './confidential-signers.js'
 import { DEFAULT_NONCE_SALT, buildAuthPayload } from './intents-nonce.js'
+import { MAX_INTENT_LIFETIME_MS } from './confidential-intent.js'
 import { dropIfDisposed, dropSession, readSession } from './confidential-session.js'
 import { MS_PER_SECOND } from './constants.js'
 import { findOptional } from './utils.js'
@@ -70,11 +71,15 @@ const SESSION_EXPIRY_MARGIN_MS = 30_000
  * @returns {void} Nothing; returns if the configuration is valid.
  * @throws {ValueError} If 'sessionDeadlineMs' is not an integer from 1 to 3600000.
  * @throws {ValueError} If 'nonceSalt' is not 8 hex characters.
+ * @throws {ValueError} If 'maxIntentLifetimeMs' is not an integer from 1 to 3600000.
  */
 export function validateConfidentialBalanceConfig (settings = {}) {
-  const { sessionDeadlineMs, nonceSalt } = settings
+  const { sessionDeadlineMs, nonceSalt, maxIntentLifetimeMs } = settings
   if (sessionDeadlineMs !== undefined && !(Number.isSafeInteger(sessionDeadlineMs) && sessionDeadlineMs > 0 && sessionDeadlineMs <= MAX_SESSION_DEADLINE_MS)) {
     throw new ValueError(`The 'confidentialBalance.sessionDeadlineMs' option must be an integer from 1 to ${MAX_SESSION_DEADLINE_MS} (ms).`)
+  }
+  if (maxIntentLifetimeMs !== undefined && !(Number.isSafeInteger(maxIntentLifetimeMs) && maxIntentLifetimeMs > 0 && maxIntentLifetimeMs <= MAX_INTENT_LIFETIME_MS)) {
+    throw new ValueError(`The 'confidentialBalance.maxIntentLifetimeMs' option must be an integer from 1 to ${MAX_INTENT_LIFETIME_MS} (ms).`)
   }
   if (nonceSalt !== undefined && !/^[0-9a-f]{8}$/i.test(nonceSalt)) {
     throw new ValueError("The 'confidentialBalance.nonceSalt' option must be 8 hex characters, e.g. 'e110f317'.")

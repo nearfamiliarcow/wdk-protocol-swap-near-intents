@@ -70,6 +70,7 @@ import {
   resolveSpendTokens,
   submitSpendIntent
 } from './confidential-spend.js'
+import { DEFAULT_MAX_INTENT_LIFETIME_MS } from './confidential-intent.js'
 import { buildReferral, validateAppFees } from './referral.js'
 import { DEFAULT_QUOTE_SIGNING_PUBLIC_KEY, isValidPublicKey } from './quote-signature.js'
 import {
@@ -256,6 +257,7 @@ import {
  * @property {number} [sessionDeadlineMs] - How long the signed authentication payload is valid, in ms, an integer from 1 to 3600000 (default: 300000).
  * @property {string} [nonceSalt] - The intents.near salt written into the payload nonce, as 8 hex characters (default: 'e110f317', the production salt).
  * @property {boolean} [cacheSession] - True to keep the access token in memory per account until it expires; false to sign a new session for every balance read and keep no token (default: true).
+ * @property {number} [maxIntentLifetimeMs] - The longest time from now to the deadline of a spend intent the account signs, in ms, an integer from 1 to 3600000; a later deadline is refused. A signed intent stays valid until its deadline, also after a refusal or a timeout (default: 600000).
  */
 
 /**
@@ -832,6 +834,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'maxAmountFeeMultiplier' is not between 1 and 100.
    * @throws {ValueError} If 'confidentialBalance.sessionDeadlineMs' is not an integer from 1 to 3600000.
    * @throws {ValueError} If 'confidentialBalance.nonceSalt' is not 8 hex characters.
+   * @throws {ValueError} If 'confidentialBalance.maxIntentLifetimeMs' is not an integer from 1 to 3600000.
    */
 
   /**
@@ -858,6 +861,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'maxAmountFeeMultiplier' is not between 1 and 100.
    * @throws {ValueError} If 'confidentialBalance.sessionDeadlineMs' is not an integer from 1 to 3600000.
    * @throws {ValueError} If 'confidentialBalance.nonceSalt' is not 8 hex characters.
+   * @throws {ValueError} If 'confidentialBalance.maxIntentLifetimeMs' is not an integer from 1 to 3600000.
    */
 
   /**
@@ -884,6 +888,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'maxAmountFeeMultiplier' is not between 1 and 100.
    * @throws {ValueError} If 'confidentialBalance.sessionDeadlineMs' is not an integer from 1 to 3600000.
    * @throws {ValueError} If 'confidentialBalance.nonceSalt' is not 8 hex characters.
+   * @throws {ValueError} If 'confidentialBalance.maxIntentLifetimeMs' is not an integer from 1 to 3600000.
    */
   constructor (account, config = {}) {
     // The API key never reaches this._config: it lives only in the client's private field.
@@ -1984,7 +1989,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       throw this._alreadyUsedError(depositAddress, response)
     }
 
-    const intent = await generateSpendIntent(this._client, owner, response, depositAddress)
+    const maxLifetimeMs = this._config.confidentialBalance?.maxIntentLifetimeMs ?? DEFAULT_MAX_INTENT_LIFETIME_MS
+    const intent = await generateSpendIntent(this._client, owner, response, depositAddress, maxLifetimeMs)
     this._checkQuoteFreshness(response, receivedAt)
     const submitted = await submitSpendIntent(this._client, account, owner, intent, depositAddress)
 

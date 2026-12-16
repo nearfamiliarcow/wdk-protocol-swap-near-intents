@@ -217,6 +217,8 @@ export type NearIntentsConfidentialBalanceConfig = {
   nonceSalt?: string
   /** True to keep the access token in memory per account until it expires; false to sign a new session for every balance read and keep no token (default: true). */
   cacheSession?: boolean
+  /** The longest time from now to the deadline of a spend intent the account signs, in ms, an integer from 1 to 3600000; a later deadline is refused. A signed intent stays valid until its deadline, also after a refusal or a timeout (default: 600000). */
+  maxIntentLifetimeMs?: number
 }
 
 /** The signing standard of a NEAR Confidential Balance owner: 'erc191' (EVM accounts), 'raw_ed25519' (Solana accounts) or 'tip191' (Tron accounts). */
@@ -553,6 +555,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'maxAmountFeeMultiplier' is not between 1 and 100.
    * @throws {ValueError} If 'confidentialBalance.sessionDeadlineMs' is not an integer from 1 to 3600000.
    * @throws {ValueError} If 'confidentialBalance.nonceSalt' is not 8 hex characters.
+   * @throws {ValueError} If 'confidentialBalance.maxIntentLifetimeMs' is not an integer from 1 to 3600000.
    */
   constructor (account?: undefined, config?: NearIntentsSwidgeProtocolConfig)
 
@@ -579,6 +582,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'maxAmountFeeMultiplier' is not between 1 and 100.
    * @throws {ValueError} If 'confidentialBalance.sessionDeadlineMs' is not an integer from 1 to 3600000.
    * @throws {ValueError} If 'confidentialBalance.nonceSalt' is not 8 hex characters.
+   * @throws {ValueError} If 'confidentialBalance.maxIntentLifetimeMs' is not an integer from 1 to 3600000.
    */
   constructor (account: IWalletAccountReadOnly, config?: NearIntentsSwidgeProtocolConfig)
 
@@ -605,6 +609,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'maxAmountFeeMultiplier' is not between 1 and 100.
    * @throws {ValueError} If 'confidentialBalance.sessionDeadlineMs' is not an integer from 1 to 3600000.
    * @throws {ValueError} If 'confidentialBalance.nonceSalt' is not 8 hex characters.
+   * @throws {ValueError} If 'confidentialBalance.maxIntentLifetimeMs' is not an integer from 1 to 3600000.
    */
   constructor (account: IWalletAccount, config?: NearIntentsSwidgeProtocolConfig)
 
