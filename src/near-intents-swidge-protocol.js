@@ -99,7 +99,7 @@ const BTC_ASSET_ID = 'nep141:btc.omft.near'
 
 /**
  * @typedef {Object} NearIntentsSwidgeProtocolConfig
- * @property {string} [apiKey] - The 1Click partner API key, sent as 'X-API-Key'. Optional: without a key, quotes carry an extra 1Click fee. A key used in a client app can be extracted from it.
+ * @property {string} [apiKey] - 1Click partner key (JWT), sent as X-API-Key. Expected for production; without it quotes are keyless, public only, and carry the keyless fee. A key used in a client app can be extracted from it: prefer 'baseUrl' or 'quoteProvider' there. See https://docs.near-intents.org/integration/distribution-channels/1click-api/authentication
  * @property {string} [baseUrl] - The 1Click API base url, e.g. the integrator's own proxy that adds the key (default: 'https://1click.chaindefuser.com').
  * @property {typeof fetch} [fetch] - A custom fetch implementation, used for every 1Click request.
  * @property {QuoteProvider} [quoteProvider] - Fetches quotes on the integrator's backend. Takes precedence over baseUrl and apiKey for quotes; status, tokens and deposit-submit requests still go to the 1Click API.
@@ -159,7 +159,7 @@ const BTC_ASSET_ID = 'nep141:btc.omft.near'
  * @property {boolean} confidential - True if the swap is confidential ('basic'); false if public.
  * @property {'basic' | 'public'} confidentiality - The 1Click confidentiality mode of the quote.
  * @property {NetworkFeeMode} networkFeeMode - How the account pays the deposit's network fee.
- * @property {AppFee[]} appFeesEchoed - The app fees as 1Click echoed them in the quote (empty if none). Keyless, 1Click echoes half of each requested fee (e.g. 50 as 25); the output impact stays about the requested fee.
+ * @property {AppFee[]} appFeesEchoed - The app fees as 1Click echoed them in the quote (empty if none). Keyless, 1Click echoes half of each requested fee (e.g. 50 as 25; observed 2026-12-08 and 2026-12-16). This differs from the NEAR Intents docs, which say the full fee is paid; the payout is being confirmed with 1Click. See https://docs.near-intents.org/integration/distribution-channels/1click-api/fee-config
  * @property {NetworkFeeEstimate} networkFeeEstimate - Whether 'fees' includes the network fee of the deposit. A quote never needs a balance: when the account cannot estimate the deposit (e.g. an unfunded wallet whose transfer simulation fails), the quote is still returned without the network fee.
  * @property {string} [correlationId] - The 1Click correlation id, for support requests.
  */

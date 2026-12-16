@@ -24,7 +24,7 @@ import { OneClickApiError, OneClickRequestError, truncateBody } from './errors.j
 /**
  * @typedef {Object} OneClickClientConfig
  * @property {string} [baseUrl] - The 1Click API base URL (default: 'https://1click.chaindefuser.com').
- * @property {string} [apiKey] - The 1Click partner API key, sent as the 'X-API-Key' header.
+ * @property {string} [apiKey] - 1Click partner key (JWT), sent as X-API-Key. Expected for production; without it quotes are keyless, public only, and carry the keyless fee.
  * @property {FetchFunction} [fetch] - A custom fetch implementation (default: the global fetch).
  * @property {number} [timeoutMs] - The timeout of every request, in milliseconds (default: 15000).
  * @property {number} [retries] - The max. number of retries of a failed GET request (default: 2). POST requests are never retried.

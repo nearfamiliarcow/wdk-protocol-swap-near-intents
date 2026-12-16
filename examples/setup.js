@@ -20,6 +20,7 @@ export async function createNearIntents (seedPhrase) {
   const wdk = new WDK(seedPhrase)
     .registerWallet('base', WalletManagerEvm, { provider: 'https://mainnet.base.org' })
     .registerProtocol('base', 'near-intents', NearIntentsSwidgeProtocol, {
+      apiKey: process.env.NEAR_INTENTS_API_KEY, // 1Click partner key (JWT), from your config
       appName: process.env.APP_NAME // optional, see "Attribution and app fees"
     })
 

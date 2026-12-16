@@ -46,8 +46,12 @@ First release. Nothing has been published yet, so there is nothing to migrate fr
 - Core-path test with the real `@tetherto/wdk` and `@tetherto/wdk-wallet-evm` (devDependencies) and an in-process EIP-1193 stub.
 - `.env.example` lists every variable the examples and the mainnet harness read.
 
+### Documentation
+
+- Docs only, no behaviour change: the 1Click partner key (JWT) is the expected setup. The quick start and the first example use `apiKey` from the host's config, with a backend proxy (`baseUrl` or `quoteProvider`) recommended for client apps. Keyless mode is documented as prototyping only, with its restrictions, in its own example (`examples/keyless.js`). The README links to the NEAR Intents docs for 1Click fees, auth, the Partner Portal, swap types, statuses and signatures instead of restating them.
+
 ### Known issues
 
 - Bitcoin does not work: it is blocked as a source and as a destination. Every 1Click quote with BTC on either side that we tried fails signature verification (2026-12-08: BTC to Arbitrum USDC keyless and keyed, BTC to Solana, Solana to BTC, Base USDC to BTC), so the module refuses it before sending anything. Reported as an open item for 1Click.
 - Quotes for 1Click's legacy `(DEPRECATED)` HOT-bridge natives (BNB Chain, Polygon, Avalanche, Plasma) fail signature verification. `'native'` never selects them; a caller passing such an asset id directly gets `INVALID_SIGNATURE` with the current asset id in the message.
-- The app fee payout split (keyed 50/50 by default per 1Click docs; keyless not documented) is to be confirmed in the mainnet test.
+- Keyless app fees: 1Click echoes each fee at half (observed 2026-12-08 and 2026-12-16), while the NEAR Intents docs say a keyless partner gets the full fee. We are confirming the payout with 1Click. The keyed payout (per the NEAR Intents docs) is to be confirmed in the mainnet test.

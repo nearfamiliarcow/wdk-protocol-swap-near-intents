@@ -664,7 +664,7 @@ export type AppFee = import("./referral.js").AppFee;
 export type QuoteProvider = (request: any) => Promise<any>;
 export type NearIntentsSwidgeProtocolConfig = {
     /**
-     * - The 1Click partner API key, sent as 'X-API-Key'. Optional: without a key, quotes carry an extra 1Click fee. A key used in a client app can be extracted from it.
+     * - 1Click partner key (JWT), sent as X-API-Key. Expected for production; without it quotes are keyless, public only, and carry the keyless fee. A key used in a client app can be extracted from it: prefer 'baseUrl' or 'quoteProvider' there. See https://docs.near-intents.org/integration/distribution-channels/1click-api/authentication
      */
     apiKey?: string;
     /**
@@ -833,7 +833,7 @@ export type NearIntentsSwidgeQuoteExtras = {
      */
     networkFeeMode: NetworkFeeMode;
     /**
-     * - The app fees as 1Click echoed them in the quote (empty if none). Keyless, 1Click echoes half of each requested fee (e.g. 50 as 25); the output impact stays about the requested fee.
+     * - The app fees as 1Click echoed them in the quote (empty if none). Keyless, 1Click echoes half of each requested fee (e.g. 50 as 25; observed 2026-12-08 and 2026-12-16). This differs from the NEAR Intents docs, which say the full fee is paid; the payout is being confirmed with 1Click. See https://docs.near-intents.org/integration/distribution-channels/1click-api/fee-config
      */
     appFeesEchoed: AppFee[];
     /**

@@ -1,6 +1,6 @@
 # NEAR Intents for WDK
 
-A [WDK](https://docs.wallet.tether.io) swidge module for NEAR Intents. It swaps and bridges tokens across chains through the NEAR Intents 1Click API, from a WDK wallet account.
+A [WDK](https://docs.wallet.tether.io) swidge module for NEAR Intents. It swaps and bridges tokens across chains through the NEAR Intents [1Click API](https://docs.near-intents.org/integration/distribution-channels/1click-api/about-1click-api), from a WDK wallet account.
 
 How a swap works: the module asks 1Click for a quote. 1Click returns a signed quote with a one-time deposit address. The module checks the quote on the device, sends the quoted amount from your account to the deposit address, and reports the deposit to 1Click. Solvers deliver the output to the recipient. You follow the swap with its status.
 
@@ -16,7 +16,13 @@ Node.js and Bare are supported. In a Bare app, Bare picks the package's `bare` e
 
 ## Quick start
 
-Register the module with WDK and get it from an account. No API key is needed.
+NEAR Intents expects every partner to use its own 1Click partner key, a JWT. See "Get a 1Click partner key". Read the key from your host's config. Never hardcode it.
+
+In a client app (mobile, web, desktop) a key can be extracted. There, keep the key on your backend and use a proxy (`baseUrl`) or a `quoteProvider`. See "Choose a setup".
+
+Without a key the module runs keyless. That is for prototyping only. See "Keyless mode (prototyping only)".
+
+Register the module with WDK and get it from an account:
 
 <!-- example: examples/setup.js -->
 ```js
@@ -28,6 +34,7 @@ export async function createNearIntents (seedPhrase) {
   const wdk = new WDK(seedPhrase)
     .registerWallet('base', WalletManagerEvm, { provider: 'https://mainnet.base.org' })
     .registerProtocol('base', 'near-intents', NearIntentsSwidgeProtocol, {
+      apiKey: process.env.NEAR_INTENTS_API_KEY, // 1Click partner key (JWT), from your config
       appName: process.env.APP_NAME // optional, see "Attribution and app fees"
     })
 
@@ -90,7 +97,7 @@ Every option is optional.
 
 | Option | Default | What it does |
 |---|---|---|
-| `apiKey` | none | Partner API key, sent as `X-API-Key`. See "Get a partner API key". |
+| `apiKey` | none (keyless) | 1Click partner key (JWT), sent as `X-API-Key`. Expected for production. See "Get a 1Click partner key". |
 | `baseUrl` | `https://1click.chaindefuser.com` | 1Click API url, for example your proxy. Setting it means your proxy adds the key: it counts as authenticated (see "Confidentiality"). |
 | `fetch` | global `fetch` | Custom fetch for every 1Click request. On its own it does not count as authenticated (see "Confidentiality"). |
 | `quoteProvider` | none | `async (request) => response`. Your backend fetches quotes. Status, tokens and deposit reports still go to `baseUrl`. |
@@ -114,42 +121,28 @@ Options of `quoteSwidge` and `swidge`: `fromToken`, `toToken`, `toChain` (defaul
 
 Without an account, `quoteSwidge` needs `fromChain`, `recipient` and `refundAddress`. A read-only account can quote and compute max amounts. `swidge` needs an account that can send.
 
-### Get a partner API key
+### Get a 1Click partner key
 
-1. Open [partners.near-intents.org](https://partners.near-intents.org) and go to API Keys.
-2. Enter a Key Label. Choose Key Type "Distribution Channel" (1Click API). Click Request API Key.
-3. The request shows under "Your API Key Requests". Wait until it is Approved.
-4. Copy the issued key with its copy button. The list shows its status and expiry (about 1 year). You can delete it there.
+The 1Click partner key is a JWT. It is expected for production. Request it in the NEAR Intents Partner Portal: see [Going live](https://docs.near-intents.org/integration/distribution-channels/1click-api/quickstart/going-live) and [Authentication](https://docs.near-intents.org/integration/distribution-channels/1click-api/authentication).
 
-App fees are not set in the portal. Pass them per request with `appFees`. Keep the key out of your code and screenshots. The examples read it from `NEAR_INTENTS_API_KEY`.
+The module sends the key as the `X-API-Key` header, which the 1Click API lists as the recommended partner auth. Set app fees per request with `appFees` (see "Attribution and app fees"). Keep the key out of your code and screenshots. The examples read it from `NEAR_INTENTS_API_KEY` (see `.env.example`).
 
-### Choose an auth mode
+### Choose a setup
 
-| Your app | Mode | Where the key lives |
+| Your app | Setup | Where the key lives |
 |---|---|---|
-| Prototype, or no key yet | keyless | nowhere. 1Click charges its keyless fee (see "Fees and caps"). Swaps are public. |
-| You accept that the key can be extracted | `apiKey` | in the app |
-| Mobile or web app with a server | `baseUrl` proxy | on your proxy |
+| Mobile, web or desktop app with a server (recommended for client apps) | `baseUrl` proxy | on your proxy |
 | Server that should control quotes | `quoteProvider` | on your backend. The device still verifies and sends. |
 | Server-side wallet | `apiKey` | on the server |
+| Client app, and you accept that the key can be extracted | `apiKey` | in the app |
+| Prototype only | keyless | nowhere. See "Keyless mode (prototyping only)". |
 
 <!-- example: examples/auth-modes.js -->
 ```js
 import NearIntentsSwidgeProtocol from '@defuse-protocol/wdk-protocol-swidge-near-intents'
 
-// No key. 1Click charges its keyless fee. Swaps are public.
-export function keyless (account) {
-  return new NearIntentsSwidgeProtocol(account)
-}
-
-// Partner key in the app. Anyone who has the app can extract it.
-export function localKey (account) {
-  return new NearIntentsSwidgeProtocol(account, {
-    apiKey: process.env.NEAR_INTENTS_API_KEY
-  })
-}
-
-// Your proxy forwards requests to https://1click.chaindefuser.com and adds the X-API-Key header.
+// Recommended for client apps. Your proxy forwards requests to https://1click.chaindefuser.com
+// and adds your 1Click partner key as the X-API-Key header.
 export function proxy (account) {
   return new NearIntentsSwidgeProtocol(account, {
     baseUrl: 'https://near-intents-proxy.example.com'
@@ -183,6 +176,14 @@ export async function quoteHandler (request) {
   })
   return { status: response.status, body: await response.json() }
 }
+
+// 1Click partner key on the device or server, read from your config. In a client app
+// anyone who has the app can extract it.
+export function localKey (account) {
+  return new NearIntentsSwidgeProtocol(account, {
+    apiKey: process.env.NEAR_INTENTS_API_KEY
+  })
+}
 ```
 
 Rules for a `quoteProvider`:
@@ -194,11 +195,33 @@ Rules for a `quoteProvider`:
 
 The key is kept in a private field. It is not in the protocol's config, in errors, in logs or in `JSON.stringify` output. If a response echoes it, the module replaces it with `[redacted]`.
 
+### Keyless mode (prototyping only)
+
+With no `apiKey`, `baseUrl` or `quoteProvider`, the module calls 1Click without a key. Use this to try the module, not in production. Keyless mode is restricted:
+
+- No confidential swaps. 1Click answered keyless confidential quotes with HTTP 401 (observed 2026-12-08). The module defaults to `public` keyless, and `confidential: true` throws `ConfidentialSwapError`.
+- 1Click adds its keyless fee on top of the quote. See [Fees](https://docs.near-intents.org/resources/fees).
+- App fees may total at most 475 bps (module check). 1Click echoes each keyless app fee at half. See "Fees and caps".
+- Better fee terms and custom partner terms need a key, through the Partner Portal ([Going live](https://docs.near-intents.org/integration/distribution-channels/1click-api/quickstart/going-live)).
+- [Reusable deposit addresses](https://docs.near-intents.org/integration/distribution-channels/1click-api/reusable-deposit-addresses) are for authorized partners only. The module does not support them in any mode.
+- A custom `fetch` alone counts as keyless for these defaults and checks, even if it adds the key (see "Confidentiality").
+
+<!-- example: examples/keyless.js -->
+```js
+import NearIntentsSwidgeProtocol from '@defuse-protocol/wdk-protocol-swidge-near-intents'
+
+// Prototyping only. No 1Click partner key: public swaps only, the keyless 1Click fee,
+// app fees up to 475 bps. Use a key in production (see "Get a 1Click partner key").
+export function keyless (account) {
+  return new NearIntentsSwidgeProtocol(account)
+}
+```
+
 ### Confidentiality
 
-1Click can handle a swap as `basic` (confidential) or `public`.
+1Click can handle a swap as `basic` (confidential) or `public`. See [Confidential swaps](https://docs.near-intents.org/integration/distribution-channels/1click-api/quickstart/confidential-swaps).
 
-- Default: `basic` when an authenticated path is configured: `apiKey`, `baseUrl` or `quoteProvider`. `public` in keyless mode, because 1Click answers keyless confidential quotes with HTTP 401.
+- Default: `basic` when an authenticated path is configured: `apiKey`, `baseUrl` or `quoteProvider`. `public` in keyless mode, because 1Click answers keyless confidential quotes with HTTP 401 (observed 2026-12-08).
 - A custom `fetch` alone is keyless: it may only log or wrap requests. The default stays `public` and the keyless app fee rules apply (475 bps cap, half echo accepted). If your `fetch` adds the key, set `confidential: true` for confidential swaps; the 475 bps cap still applies. Pass the key as `apiKey` to get the 500 bps limit.
 - A `baseUrl` counts as authenticated even if your proxy adds no key (or points at 1Click itself). This fails closed: such a setup gets the 401 for confidential quotes, the 500 bps limit that 1Click then rejects above 475, and a `QUOTE_MISMATCH` on the keyless half echo of app fees. A plain forwarding proxy without a key should not set `baseUrl`, or should set `confidential: false` and keep app fees within the keyless rules.
 - Override with `confidential` in the config or per call. The per-call value wins.
@@ -234,7 +257,7 @@ export async function quotePublicly (nearIntents, options) {
 
 ### Attribution and app fees
 
-Every quote carries the 1Click referral `tether-wdk`. With `appName` it is `<appname>-tether-wdk`. The name is lowercased, other characters become `-`, and it is cut to 46 characters. A name with no letters or digits throws `ValueError`. `'your-app-name'` counts as unset. The module checks the referral on every returned quote, in every auth mode.
+Every quote carries the 1Click referral `tether-wdk`. With `appName` it is `<appname>-tether-wdk`. The name is lowercased, other characters become `-`, and it is cut to 46 characters. A name with no letters or digits throws `ValueError`. `'your-app-name'` counts as unset. The module checks the referral on every returned quote, in every setup.
 
 <!-- example: examples/app-fees.js -->
 ```js
@@ -251,7 +274,7 @@ export function withAppFee (account) {
 
 App fees must be whole bps with a non-empty recipient. The limits and how 1Click charges them are in [Fees and caps](#fees-and-caps). A 1Click rejection of the fees throws `OneClickRequestError` (a `ValueError`) that names the total and the rule.
 
-Quotes and results have `appFeesEchoed`: the app fees as 1Click repeated them in the quote. With a key they equal `appFees`. Keyless, 1Click echoes half of each fee (rounded either way, `fee: 50` as 25, 25 as 13). The module accepts exactly that and refuses any other echo with `QuoteVerificationError` (`QUOTE_MISMATCH`). So a keyless 1 bps app fee can be echoed, and accepted, as 0.
+Quotes and results have `appFeesEchoed`: the app fees as 1Click repeated them in the quote. With a key they must equal `appFees`. Keyless, 1Click echoes half of each fee, rounded either way (`fee: 50` as 25, 25 as 13; observed 2026-12-08 and 2026-12-16). This differs from the NEAR Intents docs, which say a keyless partner gets the full fee. The echo shows half, the docs say the full fee is paid, and we are confirming with 1Click. The module accepts exactly the full or the halved fee and refuses any other echo with `QuoteVerificationError` (`QUOTE_MISMATCH`). So a keyless 1 bps app fee can be echoed, and accepted, as 0.
 
 ## Supported chains and operations
 
@@ -275,8 +298,8 @@ Quotes and results have `appFeesEchoed`: the app fees as 1Click repeated them in
 | `getSwidgeStatus(id, statusOptions?)` | Current status of a swap. `statusOptions`: `{ fromChain, toChain }` hints that label the transactions. |
 | `waitForCompletion(id, options?)` | Polls until the swap is final or needs action. |
 | `getMaxSwidgeAmount({ fromToken, fromChain?, feeMultiplier? })` | Largest amount the account can swap. `fromChain` defaults to the configured or detected chain; `feeMultiplier` overrides `maxAmountFeeMultiplier`. |
-| `reportDepositTransaction(id, txHash)` | Reports a deposit hash to 1Click later. |
-| `getSupportedChains()`, `getSupportedTokens(options?)` | Live chains and tokens. |
+| `reportDepositTransaction(id, txHash)` | Reports a deposit hash to 1Click later ([Deposit submit](https://docs.near-intents.org/api-reference/oneclick/submit-deposit-transaction-hash)). |
+| `getSupportedChains()`, `getSupportedTokens(options?)` | Live chains and tokens ([Tokens](https://docs.near-intents.org/api-reference/oneclick/get-supported-tokens)). |
 | `swap`, `bridge`, `quoteSwap`, `quoteBridge` | From the WDK base class. |
 
 The swap id (`result.id`) is the deposit address. If 1Click ever returns a deposit memo, the id is `<address>#<memo>`.
@@ -285,9 +308,11 @@ Also exported by this package: `ConfidentialSwapError`, `OneClickApiError`, `One
 
 ### Swap types
 
-- Exact-in: set `fromTokenAmount`. 1Click quotes the output.
-- Exact-out: set `toTokenAmount`. 1Click quotes the input. The module sends exactly the quoted input.
-- FLEX_INPUT: set `swapType: 'FLEX_INPUT'` with `fromTokenAmount`. Slippage applies to both sides. 1Click swaps any total deposit from `minAmountIn` up and refunds a smaller one after the deadline. The module still sends the full amount. FLEX_INPUT works with confidentiality: it is confidential (`basic`) by default on an authenticated path, like the other swap types.
+How 1Click handles each type: see [Swap types](https://docs.near-intents.org/integration/distribution-channels/1click-api/swap-types).
+
+- Exact-in (`EXACT_INPUT`): set `fromTokenAmount`.
+- Exact-out (`EXACT_OUTPUT`): set `toTokenAmount`. The module sends exactly the quoted input.
+- FLEX_INPUT: set `swapType: 'FLEX_INPUT'` with `fromTokenAmount`. The quote has `minAmountIn`. The module still sends the full amount. FLEX_INPUT works with confidentiality: it is confidential (`basic`) by default on an authenticated path, like the other swap types.
 - `ANY_INPUT` is not supported.
 
 <!-- example: examples/flex-input.js -->
@@ -365,6 +390,8 @@ export async function payInUsdt (nearIntents, { merchant, price }) {
 
 ### Status
 
+What each 1Click status means: see [Status](https://docs.near-intents.org/api-reference/oneclick/check-swap-execution-status). The module maps them like this:
+
 | 1Click status | `status` |
 |---|---|
 | `PENDING_DEPOSIT` | `pending`; `expired` after the deadline (see below) |
@@ -435,7 +462,7 @@ Paymasters and relays are set up in the wallet, not in this module.
 
 Nothing is sent if a check fails.
 
-- Signature: every quote, dry or live, from 1Click or a `quoteProvider`, must carry a valid 1Click ed25519 signature. This check cannot be turned off. The signature covers the same request fields as the 1Click TypeScript SDK (assets, amount, swap type, slippage, recipient, refund address, deposit and recipient types, deadline, referral) and the quote amounts, deposit address and deadline. It does not cover `confidentiality` or `appFees`.
+- Signature: every quote, dry or live, from 1Click or a `quoteProvider`, must carry a valid 1Click signature ([Quote signatures](https://docs.near-intents.org/integration/distribution-channels/1click-api/verify-quote-signature)). This check cannot be turned off. The module checks the same request fields as the 1Click TypeScript SDK, plus the quote. Production signatures do not cover `confidentiality` or `appFees` (observed 2026-12-08, differs from the NEAR Intents docs).
 - Echo: the quote must repeat what was asked: assets, recipient, refund address, swap type, referral, confidentiality, deposit and recipient types, amount, slippage and app fees. For `confidentiality` and `appFees` this echo check is the only protection, and the echo is not signed: a `quoteProvider` or proxy you run is trusted for those two fields.
 - Amounts: exact-in and FLEX_INPUT need `amountIn` equal to the requested amount. Exact-out needs `amountOut` at least the requested amount. `minAmountOut` must not exceed `amountOut`.
 - Addresses: recipient, refund address and deposit address must be valid on their chains. Raw asset ids must be well formed.
@@ -447,21 +474,20 @@ Nothing is sent if a check fails.
 
 ## Fees and caps
 
-Published in the 1Click docs ([Fee configuration](https://docs.near-intents.org/integration/distribution-channels/1click-api/fee-config)), and what live quotes showed on 2026-12-08:
+1Click's fees and how app fees are shared are in the NEAR Intents docs: [Fees](https://docs.near-intents.org/resources/fees), [Fee configuration](https://docs.near-intents.org/integration/distribution-channels/1click-api/fee-config) and the [stablecoin fee assets](https://docs.near-intents.org/integration/distribution-channels/1click-api/fee-config/stablecoin-fee-assets). This module does not change them. In short:
 
-| | Without app fees | With `appFees` |
-|---|---|---|
-| Keyless | Published: 25 bps to 1Click. Observed lower on stablecoin routes (keyless and keyed outputs for USDC Base to USDC Arbitrum differed by under 2 bps in our samples, taken at different times). | 1Click echoes half of each fee in the quote (`fee: 50` as 25; a 1 bps fee can round to 0). The output still dropped by about the requested fee: `fee: 50` cost about 50 bps against the same quote without app fees. How that is split between your recipient and 1Click is to be confirmed in the mainnet test. |
-| Partner key | Published: 20 bps to 1Click; 1 bp on USDC, USDT and DAI pairs and same-asset cross-chain routes. | Per 1Click docs, to be confirmed in the mainnet test: your fee is split 50/50 with 1Click by default. 1Click's half is at least 20 bps (1 bp on those routes), so a `fee` below 40 is charged as your half plus 20. Example: `fee: 40` gives you 20 and 1Click 20; `fee: 5` gives you 3 and charges 23. Observed in one sample: the echo is the full fee and `fee: 50` cost about 50 bps. |
+- With a 1Click partner key: the default partner fee and the default app fee sharing in those docs apply.
+- Keyless: 1Click adds its keyless fee on top of the quote.
+- Partner terms: better fee terms and custom partner terms need a key. They are arranged through the Partner Portal ([Going live](https://docs.near-intents.org/integration/distribution-channels/1click-api/quickstart/going-live)).
+- Keyless app fee echo (differs from the NEAR Intents docs): 1Click echoes each keyless app fee at half (`fee: 50` as 25; observed 2026-12-08 and 2026-12-16). The docs say a keyless partner gets the full fee. We are confirming the payout with 1Click. The module accepts the halved echo (see `appFeesEchoed`).
 
-- Limits: app fees may total at most 475 bps keyless and 500 bps with an authenticated path (`apiKey`, `baseUrl` or `quoteProvider`; a custom `fetch` alone is keyless). 1Click documents a 500 bps total cap and keeps 25 bps for itself keyless, so a keyless total above 475 (for example 480) is rejected locally by the module before any request. With a key, 1Click's share comes out of the app fee, so 1Click does the exact check.
-- Partner terms: per 1Click docs, the 50/50 split is the default for authenticated partners (to be confirmed in the mainnet test). Better fee sharing and custom terms are arranged through the [Partner Portal](https://partners.near-intents.org/).
+App fee limits (module checks): app fees may total at most 475 bps keyless and 500 bps with an authenticated path (`apiKey`, `baseUrl` or `quoteProvider`; a custom `fetch` alone is keyless). The 500 bps total cap and the keyless rule come from [Fee configuration](https://docs.near-intents.org/integration/distribution-channels/1click-api/fee-config). The module rejects a keyless total above 475 (for example 480) before any request. With a key, 1Click does the exact check.
 
 The 1Click service fee is part of the quoted rate. It is not a separate item. `fees` on a quote or result lists:
 
 - `network`: gas of the deposit, estimated by the wallet to the real deposit address. After sending it is replaced by the fee the wallet reports. Not included in the amounts. On Tron and TON the first transfer to a new deposit address can cost more than the estimate (account activation, jetton wallet deployment).
 - `protocol`: the 1Click withdrawal fee, already deducted from the output.
-- `affiliate`: each app fee as requested, taken from the input (`fee` bps of `amountIn`). With a partner key, per 1Click docs (to be confirmed in the mainnet test), 1Click takes half of it by default (at least 20 bps) and the recipient receives the rest. Keyless, the payout split is not confirmed yet (see the table). The `description` says which applies.
+- `affiliate`: each app fee as requested, taken from the input (`fee` bps of `amountIn`). How 1Click shares it with your recipient: see [Fee configuration](https://docs.near-intents.org/integration/distribution-channels/1click-api/fee-config). Keyless, the payout is being confirmed with 1Click (see above). The `description` says which applies.
 
 If a deposit is refunded, 1Click may charge a refund fee. See `quoteResponse.quote.refundFee` on the result.
 
@@ -483,7 +509,7 @@ There is no fee cap by default. `maxNetworkFeeBps` and `maxProtocolFeeBps` (conf
 | `QuoteVerificationError` | Bad signature (today: every quote with Bitcoin on either side, and `(DEPRECATED)` assets), mismatch, bad deposit address | Do not retry blindly. Report the `correlationId`. |
 | `QuoteExpiredError` | `QUOTE_EXPIRED` or `QUOTE_STALE` | Get a new quote |
 | `QuoteAlreadyUsedError` | Second send to one deposit address | Get a new quote |
-| `ConfidentialSwapError` | 1Click refused a confidential quote | Add a key, or ask the user and use `confidential: false` |
+| `ConfidentialSwapError` | 1Click refused a confidential quote | Add a 1Click partner key, or ask the user and use `confidential: false` |
 | `OneClickApiError` (a `ProviderError`) | Network error, timeout, 401, 403, 429, 5xx, bad response | Retry later. It has `reason`, `status`, `correlationId`, and a body cut to 500 characters. |
 | `ProviderError` `QUOTE_PROVIDER_ERROR` | Your `quoteProvider` threw | Check your backend |
 | `NoSuchElementError` | `getSwidgeStatus`: 1Click does not know the id | Wait, or use `waitForCompletion` |
@@ -544,19 +570,19 @@ export function explain (error) {
 - Untested against live 1Click:
   - That 1Click accepts `reportDepositTransaction` for ERC-4337 and Tron gas-free deposits.
   - How 1Click lists the refund transaction in the status. The module labels transactions by chain side only: `source` or `destination`.
-  - How a keyless app fee is paid out between the recipient and 1Click.
+  - How a keyless app fee is paid out. The echo shows half, the NEAR Intents docs say the full fee is paid. We are confirming with 1Click.
 - Memo deposits: the module sends no `depositMode`, so 1Click uses `SIMPLE`. A source that 1Click accepts only with memo deposits is answered with `Incorrect depositMode`, which throws `OneClickRequestError` saying memo deposit chains are not supported.
 - Fee-on-transfer tokens: the 1Click token list does not mark them, so the module cannot detect them. Such a token delivers less than `amountIn`. For exact-in and exact-out that is an incomplete deposit, then a refund. Do not use them as the source token.
 - Tron and TON: the network fee estimate may miss the extra cost of the first transfer to a new deposit address.
 - The one-send-per-quote check is per process and in memory. It does not survive an app restart and is not shared between processes.
-- Swap minimums ([Swap limits](https://docs.near-intents.org/resources/swap-limits)): a chain-to-chain quote whose origin token is on Tron must be worth at least $100. 1Click answers HTTP 400 `Temporary swap limits: minimum swap amount is $100`, which throws `OneClickRequestError`. 1Click values `amount` in USD: the origin token for exact-in, the destination token for exact-out. The docs list no minimum for any other chain today, and the page is updated when that changes. A quote can still be rejected when a bridge needs a larger amount (`Amount is too low for bridge, try at least ...`). The module hardcodes no minimum. It gives a clear message for these known limit messages. For other small amounts 1Click answers only `Failed to get quote`; the module then says the amount may be below the route minimum or the pair unsupported, and keeps 1Click's text.
-- Rate limits: 1Click publishes no rate limit for the quote, status, tokens or deposit endpoints. The module retries GET requests on 429, 408 and 5xx with backoff (honouring `Retry-After` up to 5 s) and never retries a quote or deposit report.
-- The quote signature does not cover `confidentiality` or `appFees` (the docs describe the whole request as signed; production signatures and the 1Click SDK cover a subset). The module checks both against the echoed request instead. A `quoteProvider` or proxy is trusted for these fields.
+- Swap minimums: see [Swap limits](https://docs.near-intents.org/resources/swap-limits). The module hardcodes no minimum. A quote below a limit is answered with HTTP 400 (for example `Temporary swap limits: minimum swap amount is $100` for a Tron origin, or `Amount is too low for bridge, try at least ...`), which throws `OneClickRequestError` with a clear message. For other small amounts 1Click answers only `Failed to get quote`; the module then says the amount may be below the route minimum or the pair unsupported, and keeps 1Click's text.
+- Retries: the module retries GET requests on 429, 408 and 5xx with backoff (honouring `Retry-After` up to 5 s) and never retries a quote or deposit report.
+- The quote signature does not cover `confidentiality` or `appFees` (observed 2026-12-08 on production signatures and in the 1Click SDK; differs from the NEAR Intents docs, which describe the whole request as signed). The module checks both against the echoed request instead. A `quoteProvider` or proxy is trusted for these fields.
 - Quote age counts from receipt and from the signed `timestamp`. A device clock more than about 2 minutes ahead causes `QUOTE_STALE`. Raise `maxQuoteAgeMs` if needed.
 - A token max send keeps no gas: the native balance must cover the gas.
 - The TON gasless wallet throws a plain `Error` when its own `transferMaxFee` is exceeded. It passes through unchanged.
 - Address checks: EVM addresses are not checked for the EIP-55 checksum. Bitcoin is mainnet only. Aptos needs the long form (`0x` and 64 hex characters). Other destination chains get a basic format check, and 1Click checks the rest.
-- Not supported: limit orders, reusable deposit addresses, Confidential Intents balances, `ANY_INPUT`, NEAR Intents accounts as recipient or refund address.
+- Not supported: limit orders, [reusable deposit addresses](https://docs.near-intents.org/integration/distribution-channels/1click-api/reusable-deposit-addresses) (authorized partners only), Confidential Intents balances, `ANY_INPUT`, NEAR Intents accounts as recipient or refund address.
 
 ## Disposal and state
 

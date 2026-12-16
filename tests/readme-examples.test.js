@@ -32,7 +32,8 @@ import { created as createdWallets } from './readme/wallet-evm.js'
 
 import { createNearIntents } from '../examples/setup.js'
 import { firstSwap } from '../examples/first-swap.js'
-import { backendQuotes, keyless, localKey, proxy, quoteHandler } from '../examples/auth-modes.js'
+import { backendQuotes, localKey, proxy, quoteHandler } from '../examples/auth-modes.js'
+import { keyless } from '../examples/keyless.js'
 import { quotePublicly, quoteWithPrivacyLabel } from '../examples/confidential.js'
 import { withAppFee } from '../examples/app-fees.js'
 import { swapAllEth } from '../examples/max-send.js'
@@ -102,8 +103,9 @@ afterEach(() => {
 })
 
 describe('README examples (R3)', () => {
-  test('quick start: register with WDK and run a keyless swap to completion', async () => {
+  test('quick start: register with WDK and run a keyed swap to completion', async () => {
     const { api } = mockNetwork({ status: () => statusResponse('SUCCESS') })
+    process.env.NEAR_INTENTS_API_KEY = SECRET_KEY
 
     const nearIntents = await createNearIntents(SEED)
     const status = await firstSwap(nearIntents)
@@ -116,9 +118,9 @@ describe('README examples (R3)', () => {
     expect(account.transfer).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DEPOSIT_ADDRESS, amount: 5_000_000n })
 
     const [dry, live] = api.callsTo('quote')
-    expect(dry.body).toMatchObject({ dry: true, referral: 'tether-wdk', confidentiality: 'public' })
+    expect(dry.body).toMatchObject({ dry: true, referral: 'tether-wdk', confidentiality: 'basic' })
     expect(live.body).toMatchObject({ dry: false, amount: '5000000' })
-    expect(live.headers['X-API-Key']).toBeUndefined()
+    expect(api.calls.every(call => call.headers['X-API-Key'] === SECRET_KEY)).toBe(true)
     expect(api.callsTo('submit')[0].body).toEqual({ txHash: '0xdeposit-hash', depositAddress: DEPOSIT_ADDRESS })
     expect(log).toHaveBeenCalledWith('Status:', 'completed')
   })
@@ -131,6 +133,16 @@ describe('README examples (R3)', () => {
     await nearIntents.quoteSwidge(EXACT_IN)
 
     expect(api.callsTo('quote')[0].body.referral).toBe('my-wallet-tether-wdk')
+  })
+
+  test('quick start without NEAR_INTENTS_API_KEY falls back to keyless (public, no key header)', async () => {
+    const { api } = mockNetwork()
+
+    const nearIntents = await createNearIntents(SEED)
+    const quote = await nearIntents.quoteSwidge(EXACT_IN)
+
+    expect(quote.confidentiality).toBe('public')
+    expect(api.calls.every(call => call.headers['X-API-Key'] === undefined)).toBe(true)
   })
 
   describe('auth modes', () => {

@@ -1,13 +1,13 @@
 # Plan audit
 
-Audit of `../update-plan.md` (Decisions, sections 1 to 7) against the code and tests, phase 4, 2026-12-08. Updated in phase 5 (docs conformance fixes), phase 7 (keyed live verification), phase 8 (fixes from the three independent reviews), phase 9 (BTC signature scope) and phase 10 (re-review fixes), all on 2026-12-08: see the phase sections below. Not published (excluded from the npm package by `files` in package.json).
+Audit of `../update-plan.md` (Decisions, sections 1 to 7) against the code and tests, phase 4, 2026-12-08. Updated in phase 5 (docs conformance fixes), phase 7 (keyed live verification), phase 8 (fixes from the three independent reviews), phase 9 (BTC signature scope) and phase 10 (re-review fixes), all on 2026-12-08, then phase 11 (quotes before funding) and phase 12 (partner key is the expected setup, docs only), both on 2026-12-16: see the phase sections below. Not published (excluded from the npm package by `files` in package.json).
 
 Status values:
 - **done**: implemented and covered by unit tests.
 - **done-not-run**: written, but needs the mainnet run (T6) or an approval step to be exercised.
 - **out of scope**: not a code item; reason given.
 
-`P` = `src/near-intents-swidge-protocol.js`. References are `file:functionName:line` (or `file:line` for constants and top-level code); the function name is the stable part. Line numbers are as of the phase 10 commit: they were regenerated after the last code change by `scripts/regen-audit-refs.mjs`, which finds each function's definition line and checks that every named ref lands inside that function. Test names are given as `file > test`.
+`P` = `src/near-intents-swidge-protocol.js`. References are `file:functionName:line` (or `file:line` for constants and top-level code); the function name is the stable part. Line numbers are as of the phase 12 commit: they were regenerated after the last code change by `scripts/regen-audit-refs.mjs`, which finds each function's definition line and checks that every named ref lands inside that function. Test names are given as `file > test`.
 
 ## Decisions
 
@@ -26,7 +26,7 @@ Status values:
 | D9 INCOMPLETE_DEPOSIT -> action-required | done | `P:getSwidgeStatus:992` (case), `:1003` actionRequired | near-intents-swidge-protocol > INCOMPLETE_DEPOSIT (exact-in) reports the shortfall ...; (exact-out) ...; safety > M8: an incomplete deposit is action-required ... |
 | D10 Deadlines 30 min / 2 h BTC family | done | `src/chains.js:91-97`, `:getDefaultDeadlineMs:160`; `P:_buildQuoteRequest:1243` | token-registry > default deadlines follow D10; near-intents-swidge-protocol > BTC source chains get 2 hours (exact bounds, phase 8); the deadline is overridable |
 | D11 Memos | done | `P:_prepareDeposit:1710` guard; `P:_checkMemoSupport:2069`; `P:_sendDeposit:2241-2244` native TON comment | safety > deposit memos (S6, D11) (all); v1-features > memo guard on TON (D11) (all) |
-| D12 Partner portal steps | done | README "Get a partner API key" | |
+| D12 Partner portal steps | done (phase 12: linked) | README "Get a 1Click partner key": links to the NEAR Intents Going live and Authentication pages instead of restating the portal steps | |
 | D13 Mainnet test last, needs OK | done-not-run | `tests/mainnet/` (see T6) | mainnet-guard (all) |
 | D14 M1-M8, getMaxSwidgeAmount, 1.5x, quote age 2 min | done | see S12; `P:272` DEFAULT_MAX_QUOTE_AGE_MS, `P:258` DEFAULT_MAX_AMOUNT_FEE_MULTIPLIER | safety > short-deposit protections (S12) (all) |
 | D15 No default fee cap; optional caps; app fees within 500 bps | done (phase 5: 500 bps includes 1Click's share, see K6) | `P:swidge:709-712` caps; `P:_checkFeeCaps:2331`; `src/referral.js:validateAppFees:123` | near-intents-swidge-protocol > fee caps (D15) (all); referral > validateAppFees (K6) (all); v1-features > app fee cap (K6 ...) (all) |
@@ -56,13 +56,13 @@ Status values:
 | Item | Status | Evidence | Tests |
 |---|---|---|---|
 | K1 `X-API-Key`, option `apiKey` | done | `src/one-click-client.js:298` | one-click-client > sends X-API-Key on every endpoint when set; sends no auth header without a key |
-| K2 No method requires a key | done | keyless path | near-intents-swidge-protocol > none: no key header, default base url, referral tether-wdk; readme-examples > quick start ... keyless swap |
+| K2 No method requires a key | done | keyless path (documented as prototyping only since phase 12) | near-intents-swidge-protocol > none: no key header, default base url, referral tether-wdk; readme-examples > quick start without NEAR_INTENTS_API_KEY falls back to keyless; auth modes > keyless |
 | K3 Auth modes per D3 | done | see D3 | see D3 |
 | K4 Key private, never serialised | done | `P:constructor:495`; `src/one-click-client.js:105`, `:_scrub:435` | near-intents-swidge-protocol > never keeps the api key in _config, JSON or inspection output (K4); one-click-client > never exposes the key ...; redacts the key if a response echoes it; redacts the key from a transport error cause |
 | K5 Referral per D4 | done | see D4 | see D4 |
 | K6 appFees validation | done (revised phases 5 and 8) | `src/referral.js:validateAppFees:123`: total <= 475 bps keyless (500 cap incl. 1Click's 25 bps), <= 500 bps on an authenticated path; constants `src/referral.js:34-53`; `P:constructor:536` passes `_authenticated` (phase 8: a custom `fetch` alone is keyless, 475); `P:_mapQuoteRejection:2135` maps a 1Click 400 about fees to a clear `OneClickRequestError` (ValueError) | referral > validateAppFees (K6) > total cap (474/475/476 keyless; 475/500/501 authenticated); v1-features > app fee cap (K6 ...) (all) |
 | K7 Signing key built in, overridable | done | `src/quote-signature.js:34`; `P:constructor:593` | quote-signature > the built-in key is the 1Click SDK key; a quote signed with a configured key verifies with that key only (K7); safety > uses the built-in 1Click key by default ... |
-| K8 Partner portal docs, env name | done | README "Get a partner API key"; `.env.example` `NEAR_INTENTS_API_KEY`, `APP_NAME` | |
+| K8 Partner portal docs, env name | done | README "Get a 1Click partner key"; `.env.example` `NEAR_INTENTS_API_KEY`, `APP_NAME` | |
 
 ## 3. Safety and correctness
 
@@ -122,10 +122,10 @@ Status values:
 
 | Item | Status | Evidence |
 |---|---|---|
-| R0 New README from the code, built around integrator jobs | done | `README.md`: install and register, first swap keyless, API key, auth mode by app type, confidentiality, swap types and max send, attribution, status and action-required, errors, pay in USDT, chains, limits |
+| R0 New README from the code, built around integrator jobs | done | `README.md`: install and register, first swap with a 1Click partner key (phase 12; keyless was the first swap before), partner key, setup by app type, keyless mode (prototyping only), confidentiality, swap types and max send, attribution, status and action-required, errors, pay in USDT, chains, limits |
 | R1 Section order | done | Install, Quick start (example), Configuration, Supported chains and operations, Fees and caps, Errors, Known limits, Supported WDK versions, Support |
-| R2 Fee text | done (revised phases 5 and 8) | README "Fees and caps": published fees (keyless 25 bps; keyed 20 bps, 1 bp USDC/USDT/DAI and same-asset; keyed app fees split 50/50, 1Click half >= 20 bps, per 1Click docs, to be confirmed in the mainnet test) next to what live quotes showed on 2026-12-08 (keyless lower on stablecoin routes; keyless `appFees` echoed at half, output impact about the requested fee; keyless payout split to be confirmed in T6); limits 475 keyless / 500 authenticated stated once; partner terms via the Partner Portal |
-| R3 Every example runs in the tests | done | `examples/` (11 files); `tests/readme-examples.test.js` runs each one and checks the README blocks are exact copies, that every JS block is an example, and that the README has no em dash |
+| R2 Fee text | done (revised phases 5, 8 and 12) | Phase 12: README "Fees and caps" links to the NEAR Intents Fees, Fee configuration and stablecoin fee assets pages instead of restating 1Click's fees. It keeps only what the module does or what differs from the docs: the 475 / 500 bps app fee checks (module behaviour, source linked) and the keyless half echo (observed 2026-12-08 and 2026-12-16; the docs say the full fee is paid; confirming with 1Click). Partner terms need a key (Partner Portal). |
+| R3 Every example runs in the tests | done | `examples/` (12 files since phase 12); `tests/readme-examples.test.js` runs each one and checks the README blocks are exact copies, that every JS block is an example, and that the README has no em dash |
 | R4 No frontend integration guide | done | |
 | R5 Record mainnet tx hashes | done-not-run | The harness prints a Markdown table of deposit addresses and tx hashes per run. Paste it below after T6. |
 
@@ -208,6 +208,22 @@ Background: a packed-tarball check through WDK Core with the real EVM, Solana an
 | Dependency range | done | `@tetherto/wdk-wallet` `^1.0.0-beta.28` (was exact). `npm ls @tetherto/wdk-wallet`: one copy (1.0.0-beta.28, deduped under wdk and wdk-wallet-evm). AGENTS.md and README "Supported WDK versions" updated. | registration |
 | `.env.example` | done | Every variable read by the examples and the mainnet harness, with one-line comments. Secrets (`NEAR_INTENTS_API_KEY`, `NEAR_INTENTS_MAINNET_SEED`) stay empty, as SECURITY.md and CLAUDE.md require; the rest have harmless placeholders. | |
 
+## Phase 12: partner key is the expected setup (2026-12-16)
+
+Decisions (Tyler, 2026-12-16): NEAR Intents expects every partner to use its own 1Click partner key (a JWT from the Partner Portal); keyless use is a restricted fallback for prototyping. Where the NEAR Intents docs cover a topic, link to them instead of restating 1Click behaviour. Docs, examples and JSDoc only; no behaviour change.
+
+| Item | Status | Change | Tests |
+|---|---|---|---|
+| Quick start keyed | done | `examples/setup.js` passes `apiKey: process.env.NEAR_INTENTS_API_KEY`. README quick start leads with the key, recommends `baseUrl` / `quoteProvider` for client apps, and drops "No API key is needed". | readme-examples > quick start: register with WDK and run a keyed swap to completion; quick start without NEAR_INTENTS_API_KEY falls back to keyless |
+| Keyless mode (prototyping only) | done | New README section and `examples/keyless.js` (moved out of `examples/auth-modes.js`). Restrictions listed: confidential quotes 401 (observed 2026-12-08), keyless fee on top (linked), 475 bps app fee check and half echo, better terms need a key, reusable deposit addresses for authorized partners only. | readme-examples > auth modes > keyless; README text checks |
+| Setup table | done | "Choose a setup": proxy and `quoteProvider` first, then key on server or device, keyless last. `examples/auth-modes.js` in the same order. | readme-examples > auth modes |
+| Get a 1Click partner key | done | Renamed; says the key is a JWT and expected for production; portal steps replaced by links to Going live and Authentication (link, don't restate). | |
+| Fees and `appFeesEchoed` | done | Fee table replaced by links (Fees, Fee configuration, stablecoin fee assets). Kept: 475 / 500 bps module checks with the source linked; keyless half echo marked as differing from the NEAR Intents docs (docs say the full fee is paid; confirming with 1Click). The module still accepts the halved echo. | |
+| Other links | done | Overview, Swap types, Confidential swaps, Quote signatures, Status, Tokens, Deposit submit, Swap limits, Reusable deposit addresses. Signed-field subset marked "observed 2026-12-08, differs from the NEAR Intents docs". "1Click publishes no rate limit" removed (not citable); retry behaviour kept. | |
+| JSDoc and types | done | `apiKey` in `P` and `src/one-click-client.js`: "1Click partner key (JWT), sent as X-API-Key. Expected for production; without it quotes are keyless, public only, and carry the keyless fee." `appFeesEchoed` JSDoc updated. `types/` regenerated. Line counts unchanged, so the line refs did not move. | |
+| CHANGELOG, `.env.example` | done | CHANGELOG "Documentation" entry and the keyless payout known issue reworded. `.env.example` names the key "1Click partner key (JWT)". | |
+| Not changed | open | Runtime affiliate fee `description` strings in `P:_buildFees` still say "split 50/50 ... to be confirmed" (keyed) and "payout split is not yet confirmed" (keyless). Changing them is a behaviour change; left for a code phase. | |
+
 ## Out of scope for code
 
 | Item | Reason |
@@ -241,7 +257,7 @@ Also verified live before phase 4 (no T6 case needed): keyless tokens, quote, st
 
 - D8a default (basic on an authenticated path, public keyless; a custom `fetch` alone is keyless since phase 8) needs Tyler's confirmation.
 - **Open item for 1Click (W2):** quote signatures do not verify when Bitcoin is on either side (keyless and keyed, every request variant tried), nor for the legacy `(DEPRECATED)` HOT-bridge natives. Bitcoin is blocked as a source and as a destination until 1Click fixes the signature or documents what it signs for BTC; the module refuses before sending, so no funds move. Fixtures: `tests/fixtures/live-keyless-btc*.json`, `live-keyed-btc.json`, `live-keyless-dest-btc.json`, `live-keyless-bsc-deprecated.json`, `live-keyless-pol-deprecated.json`, with correlation ids.
-- **Open item for 1Click (W1):** keyless `appFees` are echoed at half. Ask 1Click to document the keyless app fee payout; confirm in T6 `keyless-vs-keyed`.
+- **Open item for 1Click (W1):** keyless `appFees` are echoed at half (observed 2026-12-08 and 2026-12-16). The NEAR Intents docs say a keyless partner gets the full fee and 1Click adds its keyless fee on top. These disagree; the payout is unconfirmed. Confirming with 1Click, and in T6 `keyless-vs-keyed`. The module keeps accepting the halved echo.
 - Phase 6 (Tyler 2026-12-08): security reports go to the NEAR Intents bug bounty on HackenProof (SECURITY.md, README "Support"); support is the NEAR Intents Telegram community and GitHub issues (README "Support"). Copyright holder is "Defuse Labs" (ACT2). Affiliate fee descriptions state the authenticated payout (50/50 by default, per 1Click docs, to be confirmed in the mainnet test since phase 10); the keyless description was changed in phase 8 (W1: split unconfirmed). Tests in `v1-features > app fee cap > affiliate fee description matches the auth mode` and `near-intents-swidge-protocol > sends app fees ... (A4)`.
 - Wallet package versions for T6: the harness loads `@tetherto/wdk-wallet-*` packages the operator installs with `--no-save`. Their configuration (RPC, paymaster, gas-free provider) is passed as JSON per wallet; see `tests/mainnet/README.md`.
 

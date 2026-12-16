@@ -14,19 +14,8 @@
 
 import NearIntentsSwidgeProtocol from '@defuse-protocol/wdk-protocol-swidge-near-intents'
 
-// No key. 1Click charges its keyless fee. Swaps are public.
-export function keyless (account) {
-  return new NearIntentsSwidgeProtocol(account)
-}
-
-// Partner key in the app. Anyone who has the app can extract it.
-export function localKey (account) {
-  return new NearIntentsSwidgeProtocol(account, {
-    apiKey: process.env.NEAR_INTENTS_API_KEY
-  })
-}
-
-// Your proxy forwards requests to https://1click.chaindefuser.com and adds the X-API-Key header.
+// Recommended for client apps. Your proxy forwards requests to https://1click.chaindefuser.com
+// and adds your 1Click partner key as the X-API-Key header.
 export function proxy (account) {
   return new NearIntentsSwidgeProtocol(account, {
     baseUrl: 'https://near-intents-proxy.example.com'
@@ -59,4 +48,12 @@ export async function quoteHandler (request) {
     body: JSON.stringify(request)
   })
   return { status: response.status, body: await response.json() }
+}
+
+// 1Click partner key on the device or server, read from your config. In a client app
+// anyone who has the app can extract it.
+export function localKey (account) {
+  return new NearIntentsSwidgeProtocol(account, {
+    apiKey: process.env.NEAR_INTENTS_API_KEY
+  })
 }
