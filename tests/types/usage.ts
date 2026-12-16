@@ -17,6 +17,8 @@
 import NearIntentsSwidgeProtocol, {
   ConfidentialSwapError,
   ConfidentialSwapErrorReason,
+  NearIntentsErrorReason,
+  ProviderError,
   UnsupportedOperationError,
   OneClickApiError,
   QuoteVerificationErrorReason,
@@ -24,6 +26,7 @@ import NearIntentsSwidgeProtocol, {
   WaitAbortedError,
   isValidAddress,
   verifyQuoteSignature,
+  type IntentErrorDetails,
   type IWalletAccount,
   type NearIntentsSwidgeOptions,
   type NearIntentsSwidgeProtocolConfig,
@@ -87,6 +90,43 @@ export async function shield (): Promise<void> {
   void amountIn
   void token
   void ConfidentialSwapErrorReason.QUOTE_PROVIDER_UNSUPPORTED
+}
+
+// Spend: withdraw to any chain, or a private swap inside the balance, as a signed intent.
+export async function spend (): Promise<void> {
+  const protocol = coreAccount.getSwidgeProtocol('near-intents') as NearIntentsSwidgeProtocol
+
+  const withdraw: NearIntentsSwidgeOptions = {
+    fromConfidentialBalance: true,
+    fromToken: 'nep141:usdt.tether-token.near',
+    toToken: '0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9',
+    toChain: 'arbitrum',
+    fromTokenAmount: 2_000_000n,
+    recipient: '0x0000000000000000000000000000000000000001'
+  }
+  const quote: NearIntentsSwidgeQuote = await protocol.quoteSwidge(withdraw)
+  const result: NearIntentsSwidgeResult = await protocol.swidge(withdraw)
+  const hashType: 'transaction' | 'user-operation' | 'gasfree-transfer' | 'intent' = result.hashType
+  const intentHash: string | undefined = result.intentHash
+  const depositType: 'ORIGIN_CHAIN' | 'CONFIDENTIAL_INTENTS' = result.quoteResponse.quoteRequest.depositType
+  void quote
+  void hashType
+  void intentHash
+  void depositType
+
+  const privateSwap: NearIntentsSwidgeOptions = { fromConfidentialBalance: true, toConfidentialBalance: true, fromToken: 'nep141:usdt.tether-token.near', toToken: 'nep141:wrap.near', fromTokenAmount: 1n }
+  void (await protocol.swidge(privateSwap)).id
+
+  try {
+    await protocol.swidge(withdraw)
+  } catch (error) {
+    if (error instanceof ConfidentialSwapError && error.reason === ConfidentialSwapErrorReason.INTENT_REJECTED) return
+    if (error instanceof ProviderError && error.reason === NearIntentsErrorReason.INTENT_OUTCOME_UNKNOWN) {
+      const details = error as ProviderError & IntentErrorDetails
+      void (await protocol.getSwidgeStatus(details.id)).status
+    }
+  }
+  void ConfidentialSwapErrorReason.SIGNATURE_REJECTED
 }
 
 const quoteProvider: QuoteProvider = async (request) => {

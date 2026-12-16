@@ -87,6 +87,7 @@ export type {
 export type {
   ConfidentialSwapErrorOptions,
   DepositErrorDetails,
+  IntentErrorDetails,
   OneClickApiErrorOptions,
   OneClickApiPath,
   OneClickErrorDetails,

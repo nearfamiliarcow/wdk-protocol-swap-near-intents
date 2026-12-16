@@ -82,6 +82,7 @@
 /** @typedef {import('./src/near-intents-swidge-protocol.js').ShieldDeposit} ShieldDeposit */
 
 /** @typedef {import('./src/errors.js').DepositErrorDetails} DepositErrorDetails */
+/** @typedef {import('./src/errors.js').IntentErrorDetails} IntentErrorDetails */
 /** @typedef {import('./src/errors.js').OneClickApiPath} OneClickApiPath */
 /** @typedef {import('./src/errors.js').OneClickErrorDetails} OneClickErrorDetails */
 /** @typedef {import('./src/errors.js').OneClickApiErrorOptions} OneClickApiErrorOptions */
