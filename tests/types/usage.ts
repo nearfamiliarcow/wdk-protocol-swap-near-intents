@@ -16,6 +16,8 @@
 
 import NearIntentsSwidgeProtocol, {
   ConfidentialSwapError,
+  ConfidentialSwapErrorReason,
+  UnsupportedOperationError,
   OneClickApiError,
   QuoteVerificationErrorReason,
   SwidgeError,
@@ -29,11 +31,40 @@ import NearIntentsSwidgeProtocol, {
   type NearIntentsSwidgeResult,
   type NearIntentsSwidgeStatusResult,
   type OneClickQuoteResponse,
-  type QuoteProvider
+  type QuoteProvider,
+  type ConfidentialBalanceEntry,
+  type ConfidentialSession,
+  type ConfidentialSigningStandard
 } from '../../types/index.js'
 
+import type { IWalletAccountWithProtocols } from '@tetherto/wdk'
+
 declare const account: IWalletAccount
+declare const coreAccount: IWalletAccountWithProtocols
 declare const response: OneClickQuoteResponse
+
+// WDK core types getSwidgeProtocol as ISwidgeProtocol; the NEAR Confidential Balance methods
+// need a cast to the module's class.
+export async function confidentialBalance (): Promise<void> {
+  const protocol = coreAccount.getSwidgeProtocol('near-intents') as NearIntentsSwidgeProtocol
+
+  const ownerId: string = await protocol.getConfidentialAccountId()
+  const session: ConfidentialSession = await protocol.authenticateConfidentialBalance()
+  const standard: ConfidentialSigningStandard = session.standard
+  const balances: ConfidentialBalanceEntry[] = await protocol.getConfidentialBalances()
+  const amount: bigint = balances[0].amount
+  protocol.clearConfidentialSession()
+  void ownerId
+  void standard
+  void amount
+
+  void new NearIntentsSwidgeProtocol(account, {
+    apiKey: 'x',
+    confidentialBalance: { sessionDeadlineMs: 60_000, nonceSalt: 'e110f317', cacheSession: false }
+  })
+  void ConfidentialSwapErrorReason.SESSION_REQUIRED
+  void new UnsupportedOperationError('getConfidentialAccountId')
+}
 
 const quoteProvider: QuoteProvider = async (request) => {
   const swapType: 'EXACT_INPUT' | 'EXACT_OUTPUT' | 'FLEX_INPUT' = request.swapType

@@ -57,6 +57,8 @@ export const NearIntentsErrorReason: {
   readonly RATE_LIMITED: 'RATE_LIMITED'
   /** 1Click returned a malformed response or an unexpected HTTP status (OneClickApiError). */
   readonly INVALID_RESPONSE: 'INVALID_RESPONSE'
+  /** The wallet failed to sign a NEAR Confidential Balance payload, or returned a signature in an unexpected format (ProviderError or SwidgeError). */
+  readonly INTENT_SIGN_FAILED: 'INTENT_SIGN_FAILED'
 }
 
 /**
@@ -66,7 +68,7 @@ export const NearIntentsErrorReason: {
 export type NearIntentsErrorReason = (typeof NearIntentsErrorReason)[keyof typeof NearIntentsErrorReason]
 
 /** The path of a 1Click API endpoint the module calls. */
-export type OneClickApiPath = '/v0/tokens' | '/v0/quote' | '/v0/status' | '/v0/deposit/submit'
+export type OneClickApiPath = '/v0/tokens' | '/v0/quote' | '/v0/status' | '/v0/deposit/submit' | '/v0/auth/authenticate' | '/v0/account/balances'
 
 /**
  * The swidge a failed deposit send belongs to, set on the error swidge throws once the deposit
@@ -161,7 +163,7 @@ export type QuoteAlreadyUsedErrorOptions = {
 export type ConfidentialSwapErrorOptions = {
   /** The reason, a {@link ConfidentialSwapErrorReason} value. */
   reason: ConfidentialSwapErrorReason
-  /** The rejection of 1Click or of the quote provider. */
+  /** The rejection of 1Click or of the quote provider, if any. */
   cause?: unknown
 }
 
@@ -294,14 +296,23 @@ export const ConfidentialSwapErrorReason: {
   readonly AUTHENTICATION_REQUIRED: 'CONFIDENTIAL_AUTHENTICATION_REQUIRED'
   /** 1Click rejected confidentiality for a FLEX_INPUT swap. */
   readonly FLEX_INPUT_UNSUPPORTED: 'CONFIDENTIAL_FLEX_INPUT_UNSUPPORTED'
+  /** The account has no NEAR Confidential Balance session. */
+  readonly SESSION_REQUIRED: 'CONFIDENTIAL_SESSION_REQUIRED'
+  /** The NEAR Confidential Balance session of the account has expired. */
+  readonly SESSION_EXPIRED: 'CONFIDENTIAL_SESSION_EXPIRED'
+  /** 1Click refused the signed authentication payload of the account. */
+  readonly AUTH_REJECTED: 'CONFIDENTIAL_AUTH_REJECTED'
+  /** The account's wallet family has no signing standard for a NEAR Confidential Balance. */
+  readonly OWNER_UNSUPPORTED: 'CONFIDENTIAL_OWNER_UNSUPPORTED'
 }
 
 /** The reasons of a {@link ConfidentialSwapError}. */
 export type ConfidentialSwapErrorReason = (typeof ConfidentialSwapErrorReason)[keyof typeof ConfidentialSwapErrorReason]
 
 /**
- * An error that represents a confidential quote 1Click refused: the quote needs a partner key,
- * or 1Click does not support confidentiality for the swap type.
+ * An error that represents a confidential operation 1Click refused or the module could not
+ * start: a confidential quote that needs a partner key or a swap type 1Click does not support
+ * confidentially, or a NEAR Confidential Balance request without a valid session.
  */
 export class ConfidentialSwapError extends ProviderError {
   /**

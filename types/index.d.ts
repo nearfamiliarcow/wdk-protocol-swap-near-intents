@@ -47,9 +47,13 @@ export type {
 export type {
   AppFee,
   AppFeeOption,
+  ConfidentialBalanceEntry,
+  ConfidentialSession,
+  ConfidentialSigningStandard,
   DepositHashType,
   MaxSwidgeAmountOptions,
   NearIntentsActionRequired,
+  NearIntentsConfidentialBalanceConfig,
   NearIntentsConfidentiality,
   NearIntentsSupportedChain,
   NearIntentsSupportedChainExtras,
@@ -107,6 +111,7 @@ export {
   SwidgeError,
   SwidgeErrorReason,
   SwidgeProtocol,
+  UnsupportedOperationError,
   ValueError,
   WdkError
 } from '@tetherto/wdk-wallet/protocols'

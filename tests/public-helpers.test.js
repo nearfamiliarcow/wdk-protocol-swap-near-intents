@@ -269,6 +269,7 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
       'SwidgeErrorReason',
       'SwidgeProtocol',
       'TimeoutError',
+      'UnsupportedOperationError',
       'ValueError',
       'WaitAbortedError',
       'WdkError',
@@ -307,6 +308,7 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
     ['SwidgeError', wdkProtocols.SwidgeError],
     ['SwidgeErrorReason', wdkProtocols.SwidgeErrorReason],
     ['SwidgeProtocol', wdkProtocols.SwidgeProtocol],
+    ['UnsupportedOperationError', wdkProtocols.UnsupportedOperationError],
     ['ValueError', wdkProtocols.ValueError],
     ['WdkError', wdkProtocols.WdkError],
     ['ProviderErrorReason', wdkWallet.ProviderErrorReason],
@@ -340,7 +342,11 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
   test('should export the reasons of a ConfidentialSwapError', () => {
     expect(entry.ConfidentialSwapErrorReason).toEqual({
       AUTHENTICATION_REQUIRED: 'CONFIDENTIAL_AUTHENTICATION_REQUIRED',
-      FLEX_INPUT_UNSUPPORTED: 'CONFIDENTIAL_FLEX_INPUT_UNSUPPORTED'
+      FLEX_INPUT_UNSUPPORTED: 'CONFIDENTIAL_FLEX_INPUT_UNSUPPORTED',
+      SESSION_REQUIRED: 'CONFIDENTIAL_SESSION_REQUIRED',
+      SESSION_EXPIRED: 'CONFIDENTIAL_SESSION_EXPIRED',
+      AUTH_REJECTED: 'CONFIDENTIAL_AUTH_REJECTED',
+      OWNER_UNSUPPORTED: 'CONFIDENTIAL_OWNER_UNSUPPORTED'
     })
   })
 })

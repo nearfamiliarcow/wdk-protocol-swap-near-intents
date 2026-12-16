@@ -74,6 +74,10 @@
 /** @typedef {import('./src/near-intents-swidge-protocol.js').OneClickQuoteRequest} OneClickQuoteRequest */
 /** @typedef {import('./src/near-intents-swidge-protocol.js').OneClickQuote} OneClickQuote */
 /** @typedef {import('./src/near-intents-swidge-protocol.js').OneClickQuoteResponse} OneClickQuoteResponse */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').NearIntentsConfidentialBalanceConfig} NearIntentsConfidentialBalanceConfig */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').ConfidentialSigningStandard} ConfidentialSigningStandard */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').ConfidentialSession} ConfidentialSession */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').ConfidentialBalanceEntry} ConfidentialBalanceEntry */
 
 /** @typedef {import('./src/errors.js').DepositErrorDetails} DepositErrorDetails */
 /** @typedef {import('./src/errors.js').OneClickApiPath} OneClickApiPath */
@@ -104,6 +108,7 @@ export {
   SwidgeError,
   SwidgeErrorReason,
   SwidgeProtocol,
+  UnsupportedOperationError,
   ValueError,
   WdkError
 } from '@tetherto/wdk-wallet/protocols'

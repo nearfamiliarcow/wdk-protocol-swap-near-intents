@@ -204,6 +204,39 @@ export type NearIntentsSwidgeProtocolConfig = {
   maxQuoteAgeMs?: number
   /** The multiple of the network fee estimate a max. send keeps for gas, from 1 to 100 (default: 1.5). */
   maxAmountFeeMultiplier?: number
+  /** The settings of the account's NEAR Confidential Balance session (default: the default of each setting). */
+  confidentialBalance?: NearIntentsConfidentialBalanceConfig
+}
+
+/** The settings of the NEAR Confidential Balance session of the bound account. */
+export type NearIntentsConfidentialBalanceConfig = {
+  /** How long the signed authentication payload is valid, in ms, an integer from 1 to 3600000 (default: 300000). */
+  sessionDeadlineMs?: number
+  /** The intents.near salt written into the payload nonce, as 8 hex characters (default: 'e110f317', the production salt). */
+  nonceSalt?: string
+  /** True to keep the access token in memory per account until it expires; false to sign a new session for every balance read and keep no token (default: true). */
+  cacheSession?: boolean
+}
+
+/** The signing standard of a NEAR Confidential Balance owner: 'erc191' (EVM accounts), 'raw_ed25519' (Solana accounts) or 'tip191' (Tron accounts). */
+export type ConfidentialSigningStandard = 'erc191' | 'raw_ed25519' | 'tip191'
+
+/** A NEAR Confidential Balance session of the bound account. The access token is kept in memory by the module and is never part of this object. */
+export type ConfidentialSession = {
+  /** The owner id the session was opened for, as getConfidentialAccountId returns it. */
+  accountId: string
+  /** The signing standard the account signed the authentication payload with. */
+  standard: ConfidentialSigningStandard
+  /** Unix timestamp (seconds) at which the access token expires. */
+  expiresAt: number
+}
+
+/** A token held in a NEAR Confidential Balance. */
+export type ConfidentialBalanceEntry = {
+  /** The 1Click asset id of the token, e.g. 'nep141:usdt.tether-token.near'. */
+  token: string
+  /** The available amount, in base units. */
+  amount: bigint
 }
 
 /** The 1Click swap type: 'EXACT_INPUT' (exact input amount), 'EXACT_OUTPUT' (exact output amount) or 'FLEX_INPUT' (any deposit from 'minAmountIn' up is swapped). */
@@ -455,6 +488,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'quoteSigningPublicKey' is not an ed25519 public key.
    * @throws {ValueError} If 'maxQuoteAgeMs' is not a positive integer.
    * @throws {ValueError} If 'maxAmountFeeMultiplier' is not between 1 and 100.
+   * @throws {ValueError} If 'confidentialBalance.sessionDeadlineMs' is not an integer from 1 to 3600000.
+   * @throws {ValueError} If 'confidentialBalance.nonceSalt' is not 8 hex characters.
    */
   constructor (account?: undefined, config?: NearIntentsSwidgeProtocolConfig)
 
@@ -479,6 +514,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'quoteSigningPublicKey' is not an ed25519 public key.
    * @throws {ValueError} If 'maxQuoteAgeMs' is not a positive integer.
    * @throws {ValueError} If 'maxAmountFeeMultiplier' is not between 1 and 100.
+   * @throws {ValueError} If 'confidentialBalance.sessionDeadlineMs' is not an integer from 1 to 3600000.
+   * @throws {ValueError} If 'confidentialBalance.nonceSalt' is not 8 hex characters.
    */
   constructor (account: IWalletAccountReadOnly, config?: NearIntentsSwidgeProtocolConfig)
 
@@ -503,6 +540,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'quoteSigningPublicKey' is not an ed25519 public key.
    * @throws {ValueError} If 'maxQuoteAgeMs' is not a positive integer.
    * @throws {ValueError} If 'maxAmountFeeMultiplier' is not between 1 and 100.
+   * @throws {ValueError} If 'confidentialBalance.sessionDeadlineMs' is not an integer from 1 to 3600000.
+   * @throws {ValueError} If 'confidentialBalance.nonceSalt' is not 8 hex characters.
    */
   constructor (account: IWalletAccount, config?: NearIntentsSwidgeProtocolConfig)
 
@@ -695,4 +734,71 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ProviderError} If 'fromToken' is not supported on the source chain (reason UNSUPPORTED_TOKEN; the InvalidTokenError or ValueError is the 'cause').
    */
   getSupportedTokens (options?: SwidgeSupportedTokensOptions): Promise<NearIntentsSupportedToken[]>
+
+  /**
+   * Returns the owner id of the bound account's NEAR Confidential Balance: the id 1Click knows
+   * the account by. Works with read-only accounts and sends no request.
+   *
+   * Each protocol instance has one owner, its bound account: EVM accounts (erc191), Solana
+   * accounts (raw_ed25519) and Tron accounts (tip191).
+   *
+   * @returns The owner id: the lowercase 0x address for EVM accounts, the 64 hex characters of the public key for Solana accounts, '0x' and the 20 address bytes (without the 0x41 prefix) for Tron accounts.
+   * @throws {ReadOnlyAccountRequiredError} If no account is bound.
+   * @throws {UnsupportedOperationError} If the account has no NEAR Confidential Balance signing standard: ERC-4337 smart accounts and Bitcoin, TON, Aptos or unknown accounts.
+   */
+  getConfidentialAccountId (): Promise<string>
+
+  /**
+   * Opens a NEAR Confidential Balance session for the bound account: signs an authentication
+   * payload (an intent with no actions) with the account's message signature,
+   * `account.sign(payload)`, and exchanges it with 1Click (POST /v0/auth/authenticate) for a
+   * User-Session access token.
+   *
+   * The token is kept in memory per account, never on the protocol instance, never returned and
+   * never in errors; every protocol instance of the same account uses it until it expires, the
+   * account is disposed, or {@link clearConfidentialSession} is called. With 'cacheSession'
+   * false, the token is dropped at once. No refresh token is kept. The request is never retried.
+   *
+   * @example
+   * const session = await protocol.authenticateConfidentialBalance()
+   * const balances = await protocol.getConfidentialBalances()
+   * @returns The owner id, signing standard and expiry of the session.
+   * @throws {AccountRequiredError} If no account able to sign is bound.
+   * @throws {DisposalError} If the account has been disposed: checked before signing when the account exposes 'disposed', otherwise the wallet's error is passed through unchanged.
+   * @throws {UnsupportedOperationError} If the account has no NEAR Confidential Balance signing standard: ERC-4337 smart accounts and Bitcoin, TON, Aptos or unknown accounts.
+   * @throws {SwidgeError} If a wallet policy denies the signature (reason POLICY_VIOLATION); the wallet's error is the 'cause'.
+   * @throws {ProviderError} If the wallet fails to sign, or returns a signature in an unexpected format (reason INTENT_SIGN_FAILED).
+   * @throws {ConfidentialSwapError} If 1Click refuses the signed payload (reason CONFIDENTIAL_AUTH_REJECTED): a failed signature verification, an invalid nonce or a start time more than 5 minutes off; the 1Click error is the 'cause'.
+   * @throws {OneClickApiError} If the 1Click API fails, or returns no access token.
+   * @see https://docs.near-intents.org/integration/distribution-channels/1click-api/authentication
+   */
+  authenticateConfidentialBalance (): Promise<ConfidentialSession>
+
+  /**
+   * Retrieves the NEAR Confidential Balance of the bound account (GET /v0/account/balances), read
+   * fresh on every call and never cached. Only entries with source 'private' are returned.
+   *
+   * Uses the account's session from {@link authenticateConfidentialBalance}. With 'cacheSession'
+   * false, signs a new session for this call instead.
+   *
+   * @returns The tokens of the balance with their available amounts (empty if the balance holds nothing).
+   * @throws {ConfidentialSwapError} If the account has no NEAR Confidential Balance signing standard (reason CONFIDENTIAL_OWNER_UNSUPPORTED).
+   * @throws {ConfidentialSwapError} If no account is bound, or the account has no session (reason CONFIDENTIAL_SESSION_REQUIRED); call authenticateConfidentialBalance first.
+   * @throws {ConfidentialSwapError} If the session has expired, or 1Click no longer accepts its token (reason CONFIDENTIAL_SESSION_EXPIRED); call authenticateConfidentialBalance again.
+   * @throws {DisposalError} If the account has been disposed; its session is dropped.
+   * @throws {OneClickApiError} If the 1Click API fails, or returns a malformed balance list.
+   * @throws {AccountRequiredError} Only with 'cacheSession' false: if no account able to sign is bound.
+   * @throws {SwidgeError} Only with 'cacheSession' false: if a wallet policy denies the signature (reason POLICY_VIOLATION).
+   * @throws {ProviderError} Only with 'cacheSession' false: if the wallet fails to sign, or returns a signature in an unexpected format (reason INTENT_SIGN_FAILED).
+   * @throws {ConfidentialSwapError} Only with 'cacheSession' false: if 1Click refuses the signed payload (reason CONFIDENTIAL_AUTH_REJECTED).
+   */
+  getConfidentialBalances (): Promise<ConfidentialBalanceEntry[]>
+
+  /**
+   * Drops the NEAR Confidential Balance session of the bound account, for every protocol
+   * instance of the account. Safe to call when there is no session or no account.
+   *
+   * @returns Nothing; the account has no session afterwards.
+   */
+  clearConfidentialSession (): void
 }
