@@ -162,7 +162,7 @@ export async function getOwner (account, standard) {
  * address in lowercase hex, the 0x41 prefix dropped.
  *
  * @param {string} address - A Tron 'T...' address with a valid base58check checksum.
- * @returns {string} The owner id.
+ * @returns {string} The owner id: '0x' and 40 lowercase hex characters.
  */
 function tronOwnerId (address) {
   return `${HEX_PREFIX}${hex.encode(TRON_BASE58CHECK.decode(address).subarray(TRON_PREFIX_LENGTH))}`

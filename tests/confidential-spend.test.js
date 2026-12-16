@@ -1931,7 +1931,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(signMock).not.toHaveBeenCalled()
       })
 
-      test("should send privately to a Tron owner's 'T...' address: the quote and the signed intent go to its 0x owner id", async () => {
+      test("should send privately to a Tron owner's 'T...' address: the quote goes to its 0x owner id, the signed intent to the deposit address", async () => {
         const protocol = createProtocol(await signedInOwner())
 
         const result = await protocol.swidge({ ...PRIVATE_SEND, recipient: TRON.address, allowUnchecksummedRecipient: false })
@@ -1951,17 +1951,6 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: 'A private swap needs another token: the source and destination are the same asset in the same NEAR Confidential Balance.'
         })
         expect(fetchedUrls()).toEqual([URL_OF.tokens])
-      })
-
-      test.each([
-        ['quoteSwidge', false],
-        ['swidge', true]
-      ])('should throw a ValueError on %s for a private send to the Tron zero address, before any request', async (method, signed) => {
-        const protocol = createProtocol(signed ? await signedInOwner() : ownerAccount())
-
-        await expectRefused(protocol[method]({ ...PRIVATE_SEND, recipient: TRON_ZERO_ADDRESS }), ValueError, {
-          message: `The recipient '${TRON_ZERO_ADDRESS}' is an owner id nobody can sign for (the zero address or key, a burn address such as 0x...dEaD, a precompile, or one digit repeated): funds sent there are lost for good. Nothing was sent.`
-        })
       })
 
       const NEAR_USDT_FEE = { ...PROTOCOL_FEE, token: NEAR_USDT_ASSET, chain: 'near' }
@@ -2029,7 +2018,8 @@ describe('NearIntentsSwidgeProtocol', () => {
         ["'0xdead' followed by zeros", '0xdead000000000000000000000000000000000000'],
         ['one hex digit repeated', '0xffffffffffffffffffffffffffffffffffffffff'],
         ['the all-zero Solana key', '0'.repeat(64)],
-        ['a Solana key of one hex digit repeated', 'f'.repeat(64)]
+        ['a Solana key of one hex digit repeated', 'f'.repeat(64)],
+        ['the Tron zero address', TRON_ZERO_ADDRESS]
       ]
 
       /** The error of an owner id nobody can sign for. */
