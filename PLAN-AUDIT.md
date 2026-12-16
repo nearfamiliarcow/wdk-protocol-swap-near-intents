@@ -285,6 +285,48 @@ Open after slice 1:
 - Family detection reads the wallet class name: wrapper classes must keep the `WalletAccountEvm` / `WalletAccountSolana` / `WalletAccountTron` prefix. Gasless and gas-free variants (`sign()` behaviour, research2 U8) are not tested as owners.
 - The 401 on `GET /v0/account/balances` is read as an expired session; any other 1Click wording for a revoked token is unverified.
 
+## NEAR Confidential Balance slice 2: shield (branch shield/s2, 2026-12-16)
+
+Brief: `../shielding-build-plan.md` sections 1, 2, 3 (S2) and 6, `../shielding-decisions.md` (decision 4), `../shielding-research2.md` (F1, Q2, Q3, Q6). Branch from shield/s1; main untouched. Skill results: `REVIEW-WDK.md`, "NEAR Confidential Balance slice 2".
+
+| Requirement | Status | Where | Tests |
+|---|---|---|---|
+| Own-chain shield: `toConfidentialBalance` on `quoteSwidge` and `swidge` | done | `P:_shieldTarget` (checks before any request), `P:_buildQuoteRequest` (`recipientType` `CONFIDENTIAL_INTENTS`, owner id as recipient, `EXACT_INPUT`, `basic`, same asset allowed), `P:_prepareDeposit` and `P:swidge` unchanged otherwise | confidential-shield > quoteSwidge with toConfidentialBalance, swidge with toConfidentialBalance |
+| Quote shape ORIGIN_CHAIN to CONFIDENTIAL_INTENTS, owner id recipient, EXACT_INPUT only | done | `src/confidential-shield.js:checkShieldOptions`; `CONFIDENTIAL_RECIPIENT_TYPE` | request bodies asserted exactly; ValueError for exact-out, FLEX_INPUT, `confidential: false`; EVM, Solana and Tron owner ids |
+| Echo check of `recipientType` and `recipient` | done | `src/quote-verification.js` (both were already in the echoed fields; no change needed) | QUOTE_MISMATCH for both, on quoteSwidge and createShieldDeposit |
+| Bearer on the quote when a session exists (Q2) | done | `src/one-click-client.js:getQuote` (token as request secret), `src/confidential-balance.js:activeSessionToken`, `P:_requestQuote` | Bearer on dry, live and createShieldDeposit quotes; with `apiKey`; not for an expiring or disposed session; token redacted from a transport error |
+| `CONFIDENTIAL_SESSION_REQUIRED` when 1Click says authentication is required | done | `src/confidential-shield.js:mapShieldRejection` | live 401 fixture (`error-confidential-unauthenticated.json`), 403 with the token echoed (redacted, session dropped), 400 with the wording; a plain 401 stays `OneClickApiError` |
+| Own-chain send path: one quote one send, balance checks | done | unchanged `precheckBalance`, `checkBalances`, `markDepositUsed` | INSUFFICIENT_TOKEN_BALANCE before the live quote; QuoteAlreadyUsedError; full result asserted |
+| Bitcoin origin stays fail-closed | done | no change to the signature check | createShieldDeposit from `btc` with the production key: INVALID_SIGNATURE with the Bitcoin hint |
+| `createShieldDeposit(options)`: owner quotes, returns deposit address, amount, quote; never sends | done | `P:createShieldDeposit` | never calls `transfer`, `sendTransaction`, `sign`, balance or fee reads; read-only owner; TON memo; every `@throws` |
+| M8 explanation (decision 4) | done | API-SPEC 11.1 (why `createShieldDeposit` never sends or calls `transfer`), 11.8, rationale | |
+| getSwidgeStatus after the send; balance shows the result | done | unchanged | confidential-shield > should report the status of a shield by its id; README example `shieldUsdt` (status then balance) |
+| Shield amounts and timing public | done | README "Shield", API-SPEC 11.8 | |
+| Packed Bare flow with a shield quote | done | `tests/bare/packed-flow.js` | `npm run test:bare-packed` |
+| Docs, types, CHANGELOG | done | README "Shield", `examples/shield.js`, API-SPEC, `types/`, CHANGELOG, AGENTS | readme-examples > shield; check:types |
+
+Plan points that were unclear, and the safer reading taken:
+
+- Keyless and `quoteProvider` (plan 2.3, 2.2 `CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED`): a shield is refused before any request without `apiKey` or `baseUrl` (`CONFIDENTIAL_AUTHENTICATION_REQUIRED`, keyless confidential quotes get 401 anyway) and with a `quoteProvider` (new reason `CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED`): the provider gets only the request body, and passing it the session token would hand the token to the integrator's backend. The reason was planned for S3; it is used in S2 because the shield quote is the first balance flow that can need the token.
+- Recipient (plan 1.2 "defaults to this account's owner id", 2.4.4, brief "recipient is the owner's id"): in S2 the recipient is always the owner id. A `recipient` option must be unset or equal the owner id (any letter case), else `ValueError`. Shielding into another owner's balance waits for the owner id validation of S5.
+- Expired or disposed session: not sent (and dropped), instead of failing the shield with `CONFIDENTIAL_SESSION_EXPIRED`, because the Bearer is optional until Q2 is answered. If 1Click then demands it, the caller gets `CONFIDENTIAL_SESSION_REQUIRED`. With `cacheSession: false` no token exists, so none is sent (quotes never sign).
+- A 1Click authentication refusal after a token was sent: the session is dropped and the reason is `CONFIDENTIAL_SESSION_REQUIRED` (message "did not accept the session ... call authenticateConfidentialBalance() again"), so the stored state matches the reason.
+- `swapType` configuration `FLEX_INPUT`: ignored for a shield (always `EXACT_INPUT`); only an explicit per-call `FLEX_INPUT` or `EXACT_OUTPUT` throws.
+- `createShieldDeposit` result names (plan: `amountIn`, `deadline`): kept `amountIn`; the deadline is `expiry` (unix seconds) like `NearIntentsSwidgeResult.expiry`. Added `fromChain`, `fromToken`, `fromTokenAddress` (so the payer knows what to send), `toToken`, `toTokenAmount`, `recipient`, `correlationId` and `quoteResponse` (the brief asks for the quote). No network fee item: the payer pays it.
+- `createShieldDeposit` options (plan: fromChain, fromToken, toToken, fromTokenAmount, refundAddress): added optional `toChain` and `slippage`, as on `swidge`. `fromChain` and `refundAddress` are required by the types and not checked for `undefined` at runtime (C005); a blank `refundAddress` is a `ValueError`.
+- `createShieldDeposit` marks the deposit address used (not in the plan): "never reuse a deposit address" also holds for addresses this process hands to another payer; a repeat is `QuoteAlreadyUsedError`. A disposed owner account is refused with `DisposalError` before any request.
+- `createShieldDeposit` checks: signature, echo, amounts, deposit address valid on `fromChain`, deadline and age. Balance checks do not apply (the payer is another account).
+- App fees: still sent and echo-checked on shield quotes. The research says AppFee does not apply to confidential swaps; if 1Click drops them from the echo, the quote fails closed with `QUOTE_MISMATCH` (open point below).
+
+Open after slice 2:
+
+- Q2 (live test L2, L5): whether a shield quote needs the Bearer token, and the exact 1Click wording when it is missing. The mapping keys on 401/403 or an authentication message that names confidential or user authentication (the keyless 401 fixture of 2026-12-08).
+- Live L2 (own-chain USDT0 shield on Arbitrum) and L5 (Tron USDT through `createShieldDeposit`) will record the first real shield quotes; fixtures today are synthetic echoes signed with the test key.
+- App fees on shield quotes: echo behaviour unknown (see above).
+- Q6: which assets 1Click shields is not published; a refused asset is `OneClickRequestError`.
+- Q3 (BTC shield asset) is untouched: Bitcoin is refused at the signature check, as for every Bitcoin quote.
+- Shield into another owner's balance: not supported until S5.
+
 ## Out of scope for code
 
 | Item | Reason |

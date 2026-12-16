@@ -19,6 +19,8 @@ How "now" was checked: mechanical rules with greps over `src/`, `index.js`, `typ
 
 Branch `shield/s1` (NEAR Confidential Balance slice 1, 2026-12-16): the six skills were rerun on every file the slice changed; 0 new findings after the fixes listed in "NEAR Confidential Balance slice 1" below. M20 moves from N/A to PASS (the slice adds per-account state).
 
+Branch `shield/s2` (NEAR Confidential Balance slice 2, shield, 2026-12-16): the six skills were rerun on every file the slice changed; 0 new findings after the fixes listed in "NEAR Confidential Balance slice 2" below. M18 stays Cannot comply.
+
 Known upstream issue, being fixed by 1Click: quotes with Bitcoin on either side fail the 1Click signature check. The module keeps the check fail-closed and has no Bitcoin exception. This is not counted as a module violation.
 
 ## wdk-review-module
@@ -32,7 +34,7 @@ Known upstream issue, being fixed by 1Click: quotes with Bitcoin on either side 
 | M5 Add, don't redefine | PASS | PASS | PASS | Extends `SwidgeProtocol`; `quoteSwidge`, `swidge`, `getSwidgeStatus`, `getSupportedChains`, `getSupportedTokens` keep the base shapes. |
 | M6 Export what callers need | FAIL | FAIL | PASS | TD3, TD4, TD5 hold (below). |
 | M7 Secrets and logs | FAIL | PASS | PASS | `grep -rnE "console\.[a-z]+\(" src index.js bare.js`: 0. README "Network requests and telemetry". |
-| M8 Host's account | PASS | PASS | PASS | Sends only through `this._account` (`_sendDeposit`). No key input. NEAR Confidential Balance (shield/s1): signs only with `this._account.sign(payload)` (`src/confidential-signers.js:signPayload`), never reads `keyPair`; one owner per instance, explained in API-SPEC 11.1. |
+| M8 Host's account | PASS | PASS | PASS | Sends only through `this._account` (`_sendDeposit`). No key input. NEAR Confidential Balance (shield/s1): signs only with `this._account.sign(payload)` (`src/confidential-signers.js:signPayload`), never reads `keyPair`; one owner per instance, explained in API-SPEC 11.1. Shield (shield/s2): the own-chain shield is the normal `_sendDeposit` of the bound account; `createShieldDeposit` only quotes, never calls `transfer`, `sendTransaction` or `sign` (test confidential-shield > createShieldDeposit > should return the deposit another account pays, without signing or sending anything), and API-SPEC 11.1 explains why (decision 4). |
 | M9 Honest status | PASS | PASS | PASS | Unknown status is `pending` (src/status.js); invalid id `ValueError`, 404 `NoSuchElementError`, failures `ProviderError`. |
 | M10 Fee caps | PASS | PASS | PASS | `checkFeeCaps` (src/fees.js) throws `MaximumFeeExceededError`; a set `maxNetworkFeeBps` with no estimate fails closed (`_prepareDeposit`). |
 | M11, M12 | N/A | N/A | N/A | Protocol module. |
@@ -40,9 +42,9 @@ Known upstream issue, being fixed by 1Click: quotes with Bitcoin on either side 
 | M14 Lint and types | FAIL | FAIL | PASS | `npm run lint` clean; `npm run check:types` clean; `types/` hand-written and synced with the JSDoc in this pass (no `build:types` script). |
 | M15 Dependencies | PASS | PASS | PASS | `@noble/curves`, `@noble/hashes`, `@scure/base`, `@tetherto/wdk-wallet` (src), `bare-wdk-runtime` (bare.js). |
 | M16 Packed install | NOT RUN | PASS | PASS | `npm run test:bare-packed`: offline install with `@tetherto/wdk@1.0.0-beta.24`, "one @tetherto/wdk-wallet (1.0.0-beta.28)". Not checked against the latest `@tetherto/wdk` (no network). |
-| M17 Tests | PASS | PASS | PASS | `npm test`: 770 passed (848 on shield/s1). `grep -rnE "(test\|it)\.todo" tests`: 0. All 22 reasons the module sets have a test (27 on shield/s1, with the 5 new ones). |
+| M17 Tests | PASS | PASS | PASS | `npm test`: 770 passed (848 on shield/s1, 916 on shield/s2). `grep -rnE "(test\|it)\.todo" tests`: 0. All 22 reasons the module sets have a test (27 on shield/s1, with the 5 new ones; 28 on shield/s2 with `CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED`). |
 | M18 Main flow on a fork or testnet | FAIL | FAIL | Cannot comply | See "Cannot comply". |
-| M19 Bare runtime, packed | FAIL | PASS | PASS | `tests/bare/packed-flow.js` (quote, swidge, status) from the installed tarball with `bare`. |
+| M19 Bare runtime, packed | FAIL | PASS | PASS | `tests/bare/packed-flow.js` (quote, swidge, status; on shield/s2 also the NEAR Confidential Balance sign-in, balance read and a shield quote with the session as Bearer) from the installed tarball with `bare`. |
 | M20 Disposal | N/A | N/A | PASS (shield/s1) | Before the slice: no per-account state. shield/s1 adds the NEAR Confidential Balance session (WeakMap keyed by the account, `src/confidential-session.js`). `tests/core-confidential.test.js` disposes through the account (`account.dispose()`) and through the manager (`wdk.dispose()`) with the real `@tetherto/wdk` and `@tetherto/wdk-wallet-evm`, and asserts the session is gone (`DisposalError`, no request); `confidential-balance.test.js` shows the dropped session stays gone (`CONFIDENTIAL_SESSION_REQUIRED`). The deposit registry and token cache stay process-wide (README "Disposal and state"). |
 | M21 Companion skills | done | done | done | This file. |
 | M22 README | FAIL | PASS | PASS | Install, example, configuration, chains and operations, errors with actions, fees, limitations, WDK versions, migration, support and security. Updated in this pass for the quote fee estimate and send error changes. |
@@ -152,6 +154,23 @@ Coverage on shield/s1 (`npm run test:coverage`): 99.24% lines, 97.33% branches, 
 
 Safety rules of the slice, each tested: sign only `account.sign(payload)` over the exact payload string (the tests assert the string passed to `sign` and the one submitted); `POST /v0/auth/authenticate` never retried (one call on HTTP 500); the access token and the signature never in results, errors or `JSON.stringify(protocol)` (exact serialisation asserted; echoed values `[redacted]`; private response bodies and parse errors kept off errors); refused families make zero requests; no live call (fixtures are synthetic, `tests/fixtures/confidential/README.md`).
 
+## NEAR Confidential Balance slice 2 (branch shield/s2)
+
+Scope: shield (`../shielding-build-plan.md` section 3, S2): the `toConfidentialBalance` option of `quoteSwidge` and `swidge`, and `createShieldDeposit`. Files checked: `src/confidential-shield.js` (new), the changed parts of `src/near-intents-swidge-protocol.js`, `src/confidential-balance.js` (`activeSessionToken`), `src/one-click-client.js` (`getQuote` Bearer), `src/errors.js`, `index.js`, `types/index.d.ts`, `types/src/{near-intents-swidge-protocol,errors}.d.ts`, `tests/confidential-shield.test.js` (new), the changed parts of `tests/readme-examples.test.js`, `tests/public-helpers.test.js`, `tests/types/usage.ts`, `tests/bare/packed-flow.js`, `examples/shield.js`. Same method as slice 1: the mechanical greps over the changed files, then a rule-by-rule read of every new block and test.
+
+| Skill | First pass | Fixed in | Now |
+|---|---|---|---|
+| wdk-review-module | 0 FAIL | | 0 FAIL. M3: the shield refusals inside `quoteSwidge`/`swidge` are `ConfidentialSwapError` (a `ProviderError`), `ValueError` or `ReadOnlyAccountRequiredError`, all declared; `UnsupportedOperationError` cannot occur there (`hasSigningStandard` is checked first). M4: the own-chain shield uses the unchanged send path; `createShieldDeposit` submits nothing. M5: the flag defaults to off; `id` stays the deposit address. M8: see the table above. M18 stays Cannot comply. |
+| wdk-review-errors | 1 (E5: `activeSessionToken` returned `undefined` for a missing session) | `fixes from the WDK skill rerun` | 0. It throws `NoSuchElementError`; the shield quote, for which no session is normal, wraps it in `findOptional`. A 1Click demand for user authentication on a shield quote is `CONFIDENTIAL_SESSION_REQUIRED` with the 1Click error as `cause` (`src/confidential-shield.js:mapShieldRejection`); any other quote error keeps its mapping. `createShieldDeposit` (no base definition) declares each error it can throw. |
+| wdk-review-dts | 0 | | 0. `ShieldDepositOptions`, `ShieldDeposit` in `types/index.d.ts` and `index.js`; `CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED` in `errors.d.ts`; `OneClickQuoteRequest.recipientType` widened in both; `ShieldTarget` and `QuoteDeposit` are `@internal` with no declaration (TD6); `SwidgeFee` imported in the declaration file. |
+| wdk-review-jsdocs | 3 (R17: merged `@throws` on the shield `ValueError`, the setup `ConfidentialSwapError` and `createShieldDeposit`; R26 same site as E5) | `fixes from the WDK skill rerun` | 0. One tag per condition in the JSDoc and `types/`. |
+| wdk-review-tests | 2 (R5: two dropped-session asserts checked the reason only; T004: `jest.fn()` created inside tests) plus M17 gaps (new tags without a test) | `fixes from the WDK skill rerun`, `test mocks at the top level, constants in their suites` | 0. Every rejection asserts class, reason and message; mocks are top-level; one test per new tag (`createShieldDeposit` slippage, chain, malformed asset, 1Click 400 and 500; swidge-side refusals). Quotes are synthetic echoes signed with the test key (no live shield quote exists); Tron deposit addresses are generated with base58check in the test. |
+| code-of-conduct | 1 (C005: `=== undefined` guards on the required `fromChain` and `refundAddress` of `createShieldDeposit`) | `fixes from the WDK skill rerun` | 0. The blank check on `refundAddress` stays (a value check). C001: the protocol file is 2,268 lines (2,009 before); of the 303 added lines 168 are JSDoc and typedefs, and the shield checks live in `src/confidential-shield.js`. |
+
+Coverage on shield/s2 (`npm run test:coverage`): 99.28% lines, 97.48% branches, 98.8% statements, 99.17% functions (thresholds 99 / 94). `npm test`: 916 passed (848 before the slice, +66 in `confidential-shield.test.js`, +2 README example cases). `npm run lint`, `npm run check:types`, `npm run test:bare` and `npm run test:bare-packed` (now with a shield quote) pass.
+
+Safety rules of the slice, each tested: own-chain shield keeps the balance check before the live quote and one quote one send (`INSUFFICIENT_TOKEN_BALANCE` with only the token list requested; `QuoteAlreadyUsedError` on a reused address); `createShieldDeposit` never calls `transfer`, `sendTransaction` or `sign`, and marks its deposit address used; the echoed `recipientType` and `recipient` are checked (`QUOTE_MISMATCH`); the session token is sent as Bearer only to the 1Click client, never to a `quoteProvider` (refused before any request), and is redacted from errors; the shield quote is never retried (one call on a network error and on HTTP 500); Bitcoin stays fail-closed at the signature check with no exception; keyless and `quoteProvider` setups and unsupported owners make zero requests.
+
 ## Cannot comply
 
 These rules cannot be met without breaking a hard safety rule. The safety rule is kept; each item goes to Tether as a question.
@@ -173,4 +192,5 @@ Nothing else is left as FAIL. Open with Tether, not violations: P002 consensus o
 - The signature check fails closed; Bitcoin is not special-cased.
 - The API key lives only in the client's private field (test constructor > should not expose the api key in the serialised protocol).
 - shield/s1: the NEAR Confidential Balance access token lives only in a closure in the per-account `WeakMap`, and is never in results, errors or `JSON.stringify(protocol)` (test confidential-balance > should keep the access token out of the result and the serialised protocol).
+- shield/s2: a shield is one quote and one send with the same balance checks; `createShieldDeposit` sends nothing; Bitcoin stays fail-closed (see "NEAR Confidential Balance slice 2").
 - No network in unit tests; no push.
