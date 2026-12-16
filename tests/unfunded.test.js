@@ -281,13 +281,17 @@ describe('NearIntentsSwidgeProtocol: quotes before funding', () => {
     })
 
     test.each([
-      ['PolicyViolationError', () => new PolicyViolationError('denied')],
-      ['DisposalError', () => new DisposalError('The account has been disposed.')]
-    ])('a %s from the estimate passes through unchanged', async (_, makeError) => {
+      ['PolicyViolationError', () => new PolicyViolationError('denied'), 'POLICY_VIOLATION', 'A wallet policy denied the request to estimate the network fee of the USDC deposit (denied). Nothing was sent.'],
+      ['DisposalError', () => new DisposalError('The account has been disposed.'), 'ACCOUNT_DISPOSED', 'The account has been disposed: it cannot estimate the network fee of the USDC deposit. Nothing was sent.']
+    ])('a %s from the estimate is a SwidgeError (outside the quoteSwidge contract)', async (_, makeError, reason, message) => {
       const error = makeError()
       const account = createAccount()
       account.quoteTransfer.mockRejectedValue(error)
-      await expect(setup({ account }).protocol.quoteSwidge(EXACT_IN)).rejects.toBe(error)
+
+      const promise = setup({ account }).protocol.quoteSwidge(EXACT_IN)
+
+      await expect(promise).rejects.toBeInstanceOf(SwidgeError)
+      await expect(promise).rejects.toMatchObject({ reason, message, cause: error })
     })
   })
 
@@ -393,20 +397,32 @@ describe('NearIntentsSwidgeProtocol: quotes before funding', () => {
       await expect(promise).rejects.toBeInstanceOf(ProviderError)
       await expect(promise).rejects.toMatchObject({
         reason: 'BALANCE_READ_FAILED',
-        message: "The wallet failed to read the '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913' balance: socket hang up. Nothing was sent.",
+        message: "The wallet failed to read the '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913' balance (socket hang up). Nothing was sent.",
         cause: raw
       })
       expect(fetch.callsTo('quote')).toHaveLength(0)
     })
 
-    test.each([
-      ['WdkError', () => new WdkError('typed')],
-      ['DisposalError', () => new DisposalError('The account has been disposed.')]
-    ])('a %s from the balance read passes through unchanged', async (_, makeError) => {
-      const thrown = makeError()
+    test('a DisposalError from the balance read passes through unchanged (declared by swidge)', async () => {
+      const thrown = new DisposalError('The account has been disposed.')
       const account = createAccount()
       account.getTokenBalance.mockRejectedValue(thrown)
       await expect(setup({ account }).protocol.swidge(EXACT_IN)).rejects.toBe(thrown)
+    })
+
+    test('an undeclared WdkError from the balance read is a ProviderError BALANCE_READ_FAILED', async () => {
+      const thrown = new WdkError('typed')
+      const account = createAccount()
+      account.getTokenBalance.mockRejectedValue(thrown)
+
+      const promise = setup({ account }).protocol.swidge(EXACT_IN)
+
+      await expect(promise).rejects.toBeInstanceOf(ProviderError)
+      await expect(promise).rejects.toMatchObject({
+        reason: 'BALANCE_READ_FAILED',
+        message: "The wallet failed to read the '0x833589fcd6edb6e08f4c7c32d4f71b54bda02913' balance (typed). Nothing was sent.",
+        cause: thrown
+      })
     })
   })
 
@@ -422,7 +438,7 @@ describe('NearIntentsSwidgeProtocol: quotes before funding', () => {
       await expect(promise).rejects.toBeInstanceOf(ProviderError)
       await expect(promise).rejects.toMatchObject({
         reason: 'NETWORK_FEE_ESTIMATE_FAILED',
-        message: `The deposit was not sent: the wallet failed to estimate the network fee (${MISSING_REVERT_DATA_MESSAGE}). Nothing was sent.`,
+        message: `The wallet failed to estimate the network fee of the USDC deposit (${MISSING_REVERT_DATA_MESSAGE}). Nothing was sent.`,
         cause: raw
       })
       nothingSent(account, fetch)
@@ -439,18 +455,26 @@ describe('NearIntentsSwidgeProtocol: quotes before funding', () => {
       await expect(promise).rejects.toBeInstanceOf(SwidgeError)
       await expect(promise).rejects.toMatchObject({
         reason: 'INSUFFICIENT_BALANCE',
-        message: `The wallet could not simulate the ETH deposit for lack of balance (${INSUFFICIENT_FUNDS_MESSAGE}). Nothing was sent.`,
+        message: `The wallet cannot estimate the network fee of the ETH deposit for lack of balance (${INSUFFICIENT_FUNDS_MESSAGE}). Nothing was sent.`,
         cause: raw
       })
       nothingSent(account, fetch)
     })
 
-    test('a TransferError passes through unchanged', async () => {
+    test('a TransferError (undeclared by swidge) is a SwidgeError with its balance reason', async () => {
       const account = createAccount()
       const typed = tronInsufficientToken()
       account.quoteTransfer.mockRejectedValue(typed)
       const { protocol, fetch } = setup({ account })
-      await expect(protocol.swidge(EXACT_IN)).rejects.toBe(typed)
+
+      const promise = protocol.swidge(EXACT_IN)
+
+      await expect(promise).rejects.toBeInstanceOf(SwidgeError)
+      await expect(promise).rejects.toMatchObject({
+        reason: 'INSUFFICIENT_TOKEN_BALANCE',
+        message: `The wallet cannot estimate the network fee of the USDC deposit for lack of balance (${typed.message}). Nothing was sent.`,
+        cause: typed
+      })
       nothingSent(account, fetch)
     })
   })
@@ -467,7 +491,7 @@ describe('NearIntentsSwidgeProtocol: quotes before funding', () => {
       await expect(promise).rejects.toBeInstanceOf(ProviderError)
       await expect(promise).rejects.toMatchObject({
         reason: 'DEPOSIT_SEND_FAILED',
-        message: `The deposit to '${DUMMY_DEPOSIT_ADDRESS}' failed (timeout after broadcast). It may have been broadcast: check getSwidgeStatus('${DUMMY_DEPOSIT_ADDRESS}') before retrying. The quote is marked used.`,
+        message: `The wallet failed to send the deposit to '${DUMMY_DEPOSIT_ADDRESS}' (timeout after broadcast). It may have been broadcast: check getSwidgeStatus('${DUMMY_DEPOSIT_ADDRESS}') before retrying. The quote is marked used.`,
         cause: raw,
         depositAddress: DUMMY_DEPOSIT_ADDRESS,
         id: DUMMY_DEPOSIT_ADDRESS
@@ -485,7 +509,7 @@ describe('NearIntentsSwidgeProtocol: quotes before funding', () => {
       await expect(promise).rejects.toBeInstanceOf(SwidgeError)
       await expect(promise).rejects.toMatchObject({
         reason: 'INSUFFICIENT_BALANCE',
-        message: `The wallet refused the deposit to '${DUMMY_DEPOSIT_ADDRESS}' for lack of balance (${INSUFFICIENT_FUNDS_MESSAGE}); it was most likely not broadcast. The quote is marked used: request a new quote.`,
+        message: `The wallet cannot send the deposit to '${DUMMY_DEPOSIT_ADDRESS}' for lack of balance (${INSUFFICIENT_FUNDS_MESSAGE}). It may have been broadcast: check getSwidgeStatus('${DUMMY_DEPOSIT_ADDRESS}') before retrying. The quote is marked used.`,
         cause: raw,
         depositAddress: DUMMY_DEPOSIT_ADDRESS
       })
@@ -502,22 +526,41 @@ describe('NearIntentsSwidgeProtocol: quotes before funding', () => {
       await expect(promise).rejects.toBeInstanceOf(SwidgeError)
       await expect(promise).rejects.toMatchObject({
         reason: 'INSUFFICIENT_TOKEN_BALANCE',
-        message: `The wallet refused the deposit to '${DUMMY_DEPOSIT_ADDRESS}' for lack of balance (execution reverted: ERC20: transfer amount exceeds balance); it was most likely not broadcast. The quote is marked used: request a new quote.`,
+        message: `The wallet cannot send the deposit to '${DUMMY_DEPOSIT_ADDRESS}' for lack of balance (execution reverted: ERC20: transfer amount exceeds balance). It may have been broadcast: check getSwidgeStatus('${DUMMY_DEPOSIT_ADDRESS}') before retrying. The quote is marked used.`,
         cause: raw,
         depositAddress: DUMMY_DEPOSIT_ADDRESS
       })
     })
 
+    test('a DisposalError on send passes through unchanged (declared by swidge), with id and address', async () => {
+      const thrown = new DisposalError('The account has been disposed.')
+      const account = createAccount()
+      account.transfer.mockRejectedValue(thrown)
+
+      const promise = setup({ account }).protocol.swidge(EXACT_IN)
+
+      await expect(promise).rejects.toBe(thrown)
+      await expect(promise).rejects.toMatchObject({ id: DUMMY_DEPOSIT_ADDRESS, depositAddress: DUMMY_DEPOSIT_ADDRESS })
+    })
+
     test.each([
-      ['a TransferError', tronInsufficientToken],
-      ['a PolicyViolationError', () => new PolicyViolationError('denied')],
-      ['a DisposalError', () => new DisposalError('The account has been disposed.')]
-    ])('%s on send passes through unchanged', async (_, makeError) => {
-      clearUsedDeposits()
+      ['a TransferError', tronInsufficientToken, 'INSUFFICIENT_TOKEN_BALANCE', (error) => `The wallet cannot send the deposit to '${DUMMY_DEPOSIT_ADDRESS}' for lack of balance (${error.message}).`],
+      ['a PolicyViolationError', () => new PolicyViolationError('denied'), 'POLICY_VIOLATION', () => `A wallet policy denied the request to send the deposit to '${DUMMY_DEPOSIT_ADDRESS}' (denied).`]
+    ])('%s on send is a SwidgeError with id and address', async (_, makeError, reason, start) => {
       const thrown = makeError()
       const account = createAccount()
       account.transfer.mockRejectedValue(thrown)
-      await expect(setup({ account }).protocol.swidge(EXACT_IN)).rejects.toBe(thrown)
+
+      const promise = setup({ account }).protocol.swidge(EXACT_IN)
+
+      await expect(promise).rejects.toBeInstanceOf(SwidgeError)
+      await expect(promise).rejects.toMatchObject({
+        reason,
+        message: `${start(thrown)} It may have been broadcast: check getSwidgeStatus('${DUMMY_DEPOSIT_ADDRESS}') before retrying. The quote is marked used.`,
+        cause: thrown,
+        id: DUMMY_DEPOSIT_ADDRESS,
+        depositAddress: DUMMY_DEPOSIT_ADDRESS
+      })
     })
   })
 
@@ -532,7 +575,7 @@ describe('NearIntentsSwidgeProtocol: quotes before funding', () => {
       await expect(promise).rejects.toBeInstanceOf(ProviderError)
       await expect(promise).rejects.toMatchObject({
         reason: 'NETWORK_FEE_ESTIMATE_FAILED',
-        message: `The max. amount cannot be computed: the wallet failed to estimate the network fee (${MISSING_REVERT_DATA_MESSAGE}). Nothing was sent.`,
+        message: `The wallet failed to estimate the gas reserve of a ETH send (${MISSING_REVERT_DATA_MESSAGE}). Nothing was sent.`,
         cause: raw
       })
       expect(account.quoteSendTransaction).toHaveBeenCalledTimes(2)
@@ -550,16 +593,24 @@ describe('NearIntentsSwidgeProtocol: quotes before funding', () => {
       await expect(promise).rejects.toBeInstanceOf(SwidgeError)
       await expect(promise).rejects.toMatchObject({
         reason: 'INSUFFICIENT_BALANCE',
-        message: 'The wallet could not estimate the gas of a ETH send: the balance (1000000000000000000000) does not cover the network fee. Nothing was sent.',
+        message: `The wallet cannot estimate the gas reserve of a ETH send for lack of balance (${INSUFFICIENT_FUNDS_MESSAGE}). Nothing was sent.`,
         cause: raw
       })
     })
 
-    test('a WDK error from the estimate passes through unchanged', async () => {
+    test('an undeclared WDK error from the estimate is a SwidgeError', async () => {
       const account = createAccount()
       const typed = new TransferError('nope', { reason: 'INSUFFICIENT_BALANCE' })
       account.quoteSendTransaction.mockRejectedValue(typed)
-      await expect(setup({ account }).protocol.getMaxSwidgeAmount({ fromToken: 'native' })).rejects.toBe(typed)
+
+      const promise = setup({ account }).protocol.getMaxSwidgeAmount({ fromToken: 'native' })
+
+      await expect(promise).rejects.toBeInstanceOf(SwidgeError)
+      await expect(promise).rejects.toMatchObject({
+        reason: 'INSUFFICIENT_BALANCE',
+        message: 'The wallet cannot estimate the gas reserve of a ETH send for lack of balance (nope). Nothing was sent.',
+        cause: typed
+      })
     })
 
     test('a raw balance read error: ProviderError BALANCE_READ_FAILED', async () => {
@@ -572,7 +623,7 @@ describe('NearIntentsSwidgeProtocol: quotes before funding', () => {
       await expect(promise).rejects.toBeInstanceOf(ProviderError)
       await expect(promise).rejects.toMatchObject({
         reason: 'BALANCE_READ_FAILED',
-        message: 'The wallet failed to read the native balance: rpc down. Nothing was sent.',
+        message: 'The wallet failed to read the native balance (rpc down). Nothing was sent.',
         cause: raw
       })
     })
@@ -587,7 +638,7 @@ describe('NearIntentsSwidgeProtocol: quotes before funding', () => {
       await expect(promise).rejects.toBeInstanceOf(ProviderError)
       await expect(promise).rejects.toMatchObject({
         reason: 'NETWORK_FEE_ESTIMATE_FAILED',
-        message: `The max. amount cannot be computed: the wallet failed to estimate the network fee (${MISSING_REVERT_DATA_MESSAGE}). Nothing was sent.`
+        message: `The wallet failed to estimate the gas reserve of a ETH send (${MISSING_REVERT_DATA_MESSAGE}). Nothing was sent.`
       })
       expect(fetch.callsTo('quote')).toHaveLength(0)
     })

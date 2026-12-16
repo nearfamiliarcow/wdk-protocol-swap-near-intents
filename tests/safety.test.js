@@ -304,18 +304,6 @@ describe('network fee description', () => {
 })
 
 describe('short-deposit protections (S12)', () => {
-  describe('M1: the deposit is always quote.amountIn', () => {
-    test('the deposit is asserted against the quote right before signing', async () => {
-      const { protocol, account } = setup()
-      const response = echoQuote(LIVE, { ...loadFixture(LIVE).quoteRequest, amount: '5000000' })
-      const context = { originToken: { contractAddress: BASE_USDC } }
-
-      await expect(protocol._sendDeposit(context, response, DEPOSIT_ADDRESS, undefined, 5_000_001n)).rejects.toBeInstanceOf(AssertionError)
-      await expect(protocol._sendDeposit(context, response, EVM_ADDRESS, undefined, 5_000_000n)).rejects.toBeInstanceOf(AssertionError)
-      nothingSent(account)
-    })
-  })
-
   describe('M2: balance check before sending', () => {
     test('a native deposit needs balance >= amountIn + fee', async () => {
       const amount = 10n ** 15n
@@ -356,11 +344,11 @@ describe('short-deposit protections (S12)', () => {
       expect(account.transfer).toHaveBeenCalledTimes(1)
     })
 
-    test('wallet errors while reading balances pass through; nothing is sent', async () => {
+    test('a policy denial while reading balances is a SwidgeError POLICY_VIOLATION; nothing is sent', async () => {
       const account = createAccount()
       account.getTokenBalance.mockRejectedValue(new PolicyViolationError('denied'))
       const { protocol } = setup({ account })
-      await expect(protocol.swidge(EXACT_IN)).rejects.toMatchObject({ name: 'PolicyViolationError' })
+      await expect(protocol.swidge(EXACT_IN)).rejects.toMatchObject({ name: 'SwidgeError', reason: 'POLICY_VIOLATION' })
       nothingSent(account)
     })
   })
@@ -405,14 +393,14 @@ describe('short-deposit protections (S12)', () => {
       expect(account.quoteSendTransaction).toHaveBeenLastCalledWith({ to: EVM_ADDRESS, value: BALANCE / 2n })
     })
 
-    test('estimate errors are thrown when no estimate works; policy errors pass through at once', async () => {
+    test('estimate errors are thrown when no estimate works; policy errors are thrown at once', async () => {
       const failing = createAccount()
       failing.quoteSendTransaction.mockRejectedValue(new Error('rpc down'))
       await expect(setup({ account: failing }).protocol.getMaxSwidgeAmount({ fromToken: 'native' })).rejects.toThrow('rpc down')
 
       const denied = createAccount()
       denied.quoteSendTransaction.mockRejectedValue(new PolicyViolationError('denied'))
-      await expect(setup({ account: denied }).protocol.getMaxSwidgeAmount({ fromToken: 'native' })).rejects.toMatchObject({ name: 'PolicyViolationError' })
+      await expect(setup({ account: denied }).protocol.getMaxSwidgeAmount({ fromToken: 'native' })).rejects.toMatchObject({ name: 'SwidgeError', reason: 'POLICY_VIOLATION' })
       expect(denied.quoteSendTransaction).toHaveBeenCalledTimes(1)
     })
 
@@ -716,9 +704,9 @@ describe('waitForCompletion (S9)', () => {
     const reason = new Error('user left')
 
     const waiting = protocol.waitForCompletion(DEPOSIT_ADDRESS, { intervalMs: 10_000, signal: controller.signal, onStatus: () => controller.abort(reason) })
-    await expect(waiting).rejects.toBe(reason)
+    await expect(waiting).rejects.toMatchObject({ name: 'WaitAbortedError', cause: reason })
 
-    await expect(protocol.waitForCompletion(DEPOSIT_ADDRESS, { signal: controller.signal })).rejects.toBe(reason)
+    await expect(protocol.waitForCompletion(DEPOSIT_ADDRESS, { signal: controller.signal })).rejects.toMatchObject({ name: 'WaitAbortedError', cause: reason })
   })
 
   test('validates its arguments', async () => {

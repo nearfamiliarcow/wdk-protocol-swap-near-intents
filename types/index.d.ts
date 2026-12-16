@@ -41,5 +41,5 @@ export type AppFee = import("./src/referral.js").AppFee;
 export type OneClickErrorDetails = import("./src/errors.js").OneClickErrorDetails;
 export { AccountRequiredError, BridgeError, BridgeErrorReason, DisposalError, InvalidTokenError, MaximumFeeExceededError, NoSuchElementError, ProviderError, ProviderRequiredError, ReadOnlyAccountRequiredError, SwapError, SwapErrorReason, SwidgeError, SwidgeErrorReason, ValueError } from "@tetherto/wdk-wallet/protocols";
 export { ProviderErrorReason, TimeoutError } from "@tetherto/wdk-wallet";
-export { ConfidentialSwapError, ConfidentialSwapErrorReason, OneClickApiError, OneClickRequestError, QuoteAlreadyUsedError, QuoteExpiredError, QuoteVerificationError, QuoteVerificationErrorReason } from "./src/errors.js";
+export { ConfidentialSwapError, ConfidentialSwapErrorReason, OneClickApiError, OneClickRequestError, QuoteAlreadyUsedError, QuoteExpiredError, QuoteVerificationError, QuoteVerificationErrorReason, WaitAbortedError } from "./src/errors.js";
 export { DEFAULT_QUOTE_SIGNING_PUBLIC_KEY, verifyQuoteSignature } from "./src/quote-signature.js";

@@ -85,7 +85,8 @@ export {
   QuoteAlreadyUsedError,
   QuoteExpiredError,
   QuoteVerificationError,
-  QuoteVerificationErrorReason
+  QuoteVerificationErrorReason,
+  WaitAbortedError
 } from './src/errors.js'
 
 export { DEFAULT_QUOTE_SIGNING_PUBLIC_KEY, verifyQuoteSignature } from './src/quote-signature.js'

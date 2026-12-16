@@ -14,7 +14,7 @@
 
 'use strict'
 
-import { ProviderError, ValueError } from '@tetherto/wdk-wallet/protocols'
+import { ProviderError, ValueError, WdkError } from '@tetherto/wdk-wallet/protocols'
 
 /**
  * Maximum number of characters of a response body kept on an error.
@@ -360,34 +360,57 @@ export function truncateBody (body) {
 }
 
 /**
- * Tells whether an error must cross this module untouched: policy violations from
- * `@tetherto/wdk-policies` and disposal errors from the wallet. Matched by name, so that a
- * second copy of either package does not break the check.
+ * Returns the class names of an error: its 'name' and the constructor names along its prototype
+ * chain. Classes are matched by name, so that errors from a second copy of
+ * `@tetherto/wdk-wallet` (or of `@tetherto/wdk-policies`) are recognised too.
  *
  * @internal
- * @param {unknown} error - The error to check.
- * @returns {boolean} True if the error must be rethrown as-is.
+ * @param {unknown} error - The error.
+ * @returns {Set<string>} The class names, empty for a value that is not an object.
  */
-export function isPassThroughError (error) {
-  const name = /** @type {any} */ (error)?.name
-  return name === 'PolicyViolationError' || name === 'DisposalError'
+export function errorClassNames (error) {
+  /** @type {Set<string>} */
+  const names = new Set()
+  if (error === null || typeof error !== 'object') return names
+
+  const name = /** @type {{ name?: unknown }} */ (error).name
+  if (typeof name === 'string') names.add(name)
+
+  for (let proto = Object.getPrototypeOf(error); proto !== null; proto = Object.getPrototypeOf(proto)) {
+    const constructorName = proto.constructor?.name
+    if (typeof constructorName === 'string' && constructorName !== '') names.add(constructorName)
+  }
+
+  return names
 }
 
 /**
- * Tells whether an error is a WDK error (a sub-class of `WdkError`). Matched by the class
- * name along the prototype chain, so that errors from a second copy of `@tetherto/wdk-wallet`
- * (e.g. bundled by a wallet package) count too.
+ * Tells whether an error is a WDK error (a sub-class of `WdkError`).
  *
  * @internal
  * @param {unknown} error - The error to check.
  * @returns {boolean} True if the error is a WDK error.
  */
 export function isWdkError (error) {
-  if (error === null || typeof error !== 'object') return false
-  for (let proto = Object.getPrototypeOf(error); proto !== null; proto = Object.getPrototypeOf(proto)) {
-    if (proto.constructor?.name === 'WdkError') return true
+  return errorClassNames(error).has('WdkError')
+}
+
+/**
+ * An error that represents a wait for a swidge to complete that the caller aborted through
+ * its abort signal. The signal's reason is the 'cause'.
+ */
+export class WaitAbortedError extends WdkError {
+  /**
+   * Creates a new wait aborted error.
+   *
+   * @param {string} message - The error's message.
+   * @param {{ cause?: unknown }} [options] - The error's options: the abort reason as 'cause'.
+   */
+  constructor (message, options) {
+    super(message, options)
+
+    this.name = 'WaitAbortedError'
   }
-  return false
 }
 
 /**

@@ -95,7 +95,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       await expect(promise).rejects.toBeInstanceOf(wdkProtocols.ProviderError)
       await expect(promise).rejects.toMatchObject({
         reason: 'BALANCE_READ_FAILED',
-        message: 'The wallet failed to read the paymaster token balance: dummy-paymaster-down. Nothing was sent.',
+        message: 'The wallet failed to read the paymaster token balance (dummy-paymaster-down). Nothing was sent.',
         cause: DUMMY_PAYMASTER_ERROR
       })
       expect(account.getPaymasterTokenBalance).toHaveBeenCalledWith()
@@ -103,7 +103,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       expect(account.sendTransaction).not.toHaveBeenCalled()
     })
 
-    test('should keep the swidge id and deposit address on a WDK error of the deposit send', async () => {
+    test('should map an undeclared WDK error of the deposit send to a SwidgeError with the swidge id and deposit address', async () => {
       const DUMMY_DEPOSIT_ADDRESS = '0xA3A80568DA19B015BAdC94C4Bb2c67e821D7f6d7'
       const DUMMY_TRANSFER_ERROR = new wdkWallet.TransferError('dummy-transfer-failed', { reason: 'DUMMY_REASON' })
       const account = createAccount()
@@ -111,10 +111,11 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       const promise = createProtocol(account).swidge(EXACT_IN)
 
-      await expect(promise).rejects.toBe(DUMMY_TRANSFER_ERROR)
+      await expect(promise).rejects.toBeInstanceOf(wdkProtocols.SwidgeError)
       await expect(promise).rejects.toMatchObject({
-        reason: 'DUMMY_REASON',
-        message: 'dummy-transfer-failed',
+        reason: 'DEPOSIT_SEND_FAILED',
+        message: `The wallet failed to send the deposit to '${DUMMY_DEPOSIT_ADDRESS}' (dummy-transfer-failed). It may have been broadcast: check getSwidgeStatus('${DUMMY_DEPOSIT_ADDRESS}') before retrying. The quote is marked used.`,
+        cause: DUMMY_TRANSFER_ERROR,
         id: DUMMY_DEPOSIT_ADDRESS,
         depositAddress: DUMMY_DEPOSIT_ADDRESS
       })

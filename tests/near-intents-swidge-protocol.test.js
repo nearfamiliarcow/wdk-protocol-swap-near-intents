@@ -904,29 +904,29 @@ describe('NearIntentsSwidgeProtocol', () => {
     })
 
     describe('policy-wrapped and disposed accounts (A9, A10)', () => {
-      test('a PolicyViolationError from the deposit passes through unchanged', async () => {
+      test('a PolicyViolationError from the deposit is a SwidgeError POLICY_VIOLATION', async () => {
         const violation = new PolicyViolationError('denied by policy')
         const account = createAccount()
         account.transfer.mockRejectedValue(violation)
         const { protocol, fetch } = setup({ account })
 
-        await expect(protocol.swidge(EXACT_IN)).rejects.toBe(violation)
+        await expect(protocol.swidge(EXACT_IN)).rejects.toMatchObject({ name: 'SwidgeError', reason: 'POLICY_VIOLATION', cause: violation })
         expect(fetch.callsTo('submit')).toHaveLength(0)
       })
 
-      test('a PolicyViolationError from the fee estimate passes through unchanged', async () => {
+      test('a PolicyViolationError from the fee estimate is a SwidgeError POLICY_VIOLATION', async () => {
         const violation = new PolicyViolationError('denied')
         const account = createAccount()
         account.quoteTransfer.mockRejectedValue(violation)
         const { protocol } = setup({ account })
 
-        await expect(protocol.quoteSwidge(EXACT_IN)).rejects.toBe(violation)
+        await expect(protocol.quoteSwidge(EXACT_IN)).rejects.toMatchObject({ name: 'SwidgeError', reason: 'POLICY_VIOLATION', cause: violation })
       })
 
-      test('a PolicyViolationError from a quoteProvider passes through unchanged', async () => {
+      test('a PolicyViolationError from a quoteProvider is a ProviderError QUOTE_PROVIDER_ERROR', async () => {
         const violation = new PolicyViolationError('denied')
         const { protocol } = setup({ config: { quoteProvider: async () => { throw violation } } })
-        await expect(protocol.quoteSwidge(EXACT_IN)).rejects.toBe(violation)
+        await expect(protocol.quoteSwidge(EXACT_IN)).rejects.toMatchObject({ name: 'ProviderError', reason: 'QUOTE_PROVIDER_ERROR', cause: violation })
       })
 
       test('a DisposalError from the account passes through unchanged', async () => {
@@ -1236,15 +1236,18 @@ describe('NearIntentsSwidgeProtocol', () => {
       expect(new Set(tokens.map(t => t.chain))).toEqual(new Set(['base']))
     })
 
-    test('throws ValueError for unknown chains and non-source fromChain', async () => {
+    test('throws ProviderError UNSUPPORTED_CHAIN for unknown chains and non-source fromChain', async () => {
       const { protocol } = setup()
-      await expect(protocol.getSupportedTokens({ toChain: 'spark' })).rejects.toBeInstanceOf(ValueError)
-      await expect(protocol.getSupportedTokens({ fromChain: 'near' })).rejects.toThrow(/not supported as a source chain/)
+      await expect(protocol.getSupportedTokens({ toChain: 'spark' })).rejects.toMatchObject({ name: 'ProviderError', reason: 'UNSUPPORTED_CHAIN' })
+      await expect(protocol.getSupportedTokens({ fromChain: 'near' })).rejects.toMatchObject({ reason: 'UNSUPPORTED_CHAIN', message: "The chain 'near' is not supported as a source chain." })
     })
 
-    test('throws InvalidTokenError for an unknown fromToken', async () => {
+    test('throws ProviderError UNSUPPORTED_TOKEN for an unknown fromToken', async () => {
       const { protocol } = setup()
-      await expect(protocol.getSupportedTokens({ fromChain: 'base', fromToken: '0x0000000000000000000000000000000000000001' })).rejects.toBeInstanceOf(InvalidTokenError)
+      const error = await protocol.getSupportedTokens({ fromChain: 'base', fromToken: '0x0000000000000000000000000000000000000001' }).catch(e => e)
+      expect(error).toBeInstanceOf(ProviderError)
+      expect(error.reason).toBe('UNSUPPORTED_TOKEN')
+      expect(error.cause).toBeInstanceOf(InvalidTokenError)
     })
   })
 
