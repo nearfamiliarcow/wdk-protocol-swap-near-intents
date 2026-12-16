@@ -498,9 +498,11 @@ describe('NearIntentsSwidgeProtocol', () => {
     })
 
     test.each([
-      ["'toTokenAmount'", { fromTokenAmount: undefined, toTokenAmount: 2_000_000n }, "A spend from a NEAR Confidential Balance is exact-in: use 'fromTokenAmount', not 'toTokenAmount' or 'useMaxAmount'."],
-      ["'useMaxAmount'", { fromTokenAmount: undefined, useMaxAmount: true }, "A spend from a NEAR Confidential Balance is exact-in: use 'fromTokenAmount', not 'toTokenAmount' or 'useMaxAmount'."],
-      ['the FLEX_INPUT swap type', { swapType: 'FLEX_INPUT' }, "A spend from a NEAR Confidential Balance supports only the swap type 'EXACT_INPUT', not 'FLEX_INPUT'."],
+      ["'toTokenAmount' with the swap type EXACT_INPUT", { fromTokenAmount: undefined, toTokenAmount: 2_000_000n, swapType: 'EXACT_INPUT' }, "The swap type 'EXACT_INPUT' does not match the amount option: use 'fromTokenAmount'."],
+      ["'fromTokenAmount' with the swap type EXACT_OUTPUT", { swapType: 'EXACT_OUTPUT' }, "The swap type 'EXACT_OUTPUT' does not match the amount option: use 'toTokenAmount'."],
+      ["a 'toTokenAmount' of zero", { fromTokenAmount: undefined, toTokenAmount: 0n }, "The 'toTokenAmount' option must be greater than zero."],
+      ["'useMaxAmount' (the quote reads no balance)", { fromTokenAmount: undefined, useMaxAmount: true }, "quoteSwidge() cannot quote 'useMaxAmount' for a spend from a NEAR Confidential Balance: the max. is the balance, which a quote does not read. Quote the amount getConfidentialBalances() returns instead."],
+      ['the FLEX_INPUT swap type', { swapType: 'FLEX_INPUT' }, "A spend from a NEAR Confidential Balance supports the swap types 'EXACT_INPUT' and 'EXACT_OUTPUT', not 'FLEX_INPUT': the signed transfer must be the exact quoted input."],
       ["'confidential: false'", { confidential: false }, "A spend from a NEAR Confidential Balance is always confidential: remove 'confidential: false'."],
       ["'fromChain'", { fromChain: 'arbitrum' }, "A spend from a NEAR Confidential Balance has the balance as its source and refunds into it: remove 'fromChain' and 'refundAddress'."],
       ["'refundAddress'", { refundAddress: EVM_ADDRESS }, "A spend from a NEAR Confidential Balance has the balance as its source and refunds into it: remove 'fromChain' and 'refundAddress'."],
@@ -521,7 +523,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       ["a malformed 'fromToken' asset id", { ...WITHDRAW, fromToken: 'nep141:' },"The 'fromToken' option of a spend from a NEAR Confidential Balance must be a 1Click asset id as getConfidentialBalances() returns it, e.g. 'nep141:usdt.tether-token.near'."],
       ["a private swap 'toToken' that is a contract address, without 'toChain'", { ...PRIVATE_SWAP, toToken: ARB_USDC }, "The 'toToken' option of a spend from a NEAR Confidential Balance must be a 1Click asset id as getConfidentialBalances() returns it, e.g. 'nep141:usdt.tether-token.near', or set 'toChain'."],
       ['a withdraw recipient that is not an address on the destination chain', { ...WITHDRAW, recipient: 'dummy-not-an-address' }, "The recipient 'dummy-not-an-address' is not a valid address on 'arb'."],
-      ['a private swap to another owner', { ...PRIVATE_SWAP, recipient: EVM_ADDRESS }, `A private swap delivers into the account's own NEAR Confidential Balance ('${EVM_ID}'); sending to another owner is not supported yet: remove the 'recipient' option '${EVM_ADDRESS}'.`],
+      ["a spend into another owner's balance in another token", { ...PRIVATE_SWAP, recipient: EVM_ADDRESS }, "A private send to another NEAR Confidential Balance moves one token as is: set 'toToken' to the 'fromToken' asset. Swapping into another owner's balance is not supported."],
       ['a private swap into the same asset', { ...PRIVATE_SWAP, toToken: NEAR_USDT_ASSET }, 'A private swap needs another token: the source and destination are the same asset in the same NEAR Confidential Balance.'],
       ["a 'toChain' 1Click does not list", { ...WITHDRAW, toChain: 'dummy-chain' }, "The 'toChain' option 'dummy-chain' is not a chain supported by 1Click."]
     ])('should throw a ValueError for %s, before the quote', async (_, options, message) => {
@@ -1332,12 +1334,305 @@ describe('NearIntentsSwidgeProtocol', () => {
         })
       })
 
-      test("should throw a ValueError for 'toTokenAmount'", async () => {
+      test('should throw a ValueError for the FLEX_INPUT swap type', async () => {
         const protocol = createProtocol(await signedInOwner())
 
-        await expectRefused(protocol.swidge({ ...WITHDRAW, fromTokenAmount: undefined, toTokenAmount: 2_000_000n }), ValueError, {
-          message: "A spend from a NEAR Confidential Balance is exact-in: use 'fromTokenAmount', not 'toTokenAmount' or 'useMaxAmount'."
+        await expectRefused(protocol.swidge({ ...WITHDRAW, swapType: 'FLEX_INPUT' }), ValueError, {
+          message: "A spend from a NEAR Confidential Balance supports the swap types 'EXACT_INPUT' and 'EXACT_OUTPUT', not 'FLEX_INPUT': the signed transfer must be the exact quoted input."
         })
+      })
+    })
+
+    describe('exact-out, max. and min. output (slice 4)', () => {
+      /** The recorded dry quote the router echoes for dry requests. */
+      const DRY_QUOTE = loadFixture('quote-dry-base-usdc-arb-usdc.json')
+
+      /** A withdraw of exactly 4.9 USDC on Arbitrum, paid from the USDT in the balance. */
+      const EXACT_OUT_WITHDRAW = { ...WITHDRAW, fromTokenAmount: undefined, toTokenAmount: 4_900_000n }
+
+      /** A max. withdraw: the whole USDT balance. */
+      const MAX_WITHDRAW = { ...WITHDRAW, fromTokenAmount: undefined, useMaxAmount: true }
+
+      /** The quoted input of the recorded quotes, which the router keeps for exact-out requests. */
+      const QUOTED_INPUT = LIVE_QUOTE.quote.amountIn
+
+      /** A balance read with the given USDT amount only. */
+      function usdtBalance (available) {
+        return () => ({ balances: [{ tokenId: NEAR_USDT_ASSET, available, source: 'private' }] })
+      }
+
+      test('should quote an exact-out withdraw: swap type EXACT_OUTPUT, the output as amount', async () => {
+        const protocol = createProtocol(await signedInOwner())
+
+        const quote = await protocol.quoteSwidge(EXACT_OUT_WITHDRAW)
+
+        expect(postedBodies(fetchMock, '/v0/quote')).toEqual([withdrawRequest({ swapType: 'EXACT_OUTPUT', amount: '4900000' })])
+        expect(quote.swapType).toBe('EXACT_OUTPUT')
+        expect(quote.fromTokenAmount).toBe(BigInt(DRY_QUOTE.quote.amountIn))
+        expect(signMock).not.toHaveBeenCalled()
+      })
+
+      test("should accept the explicit swap type EXACT_OUTPUT with 'toTokenAmount'", async () => {
+        const protocol = createProtocol(ownerAccount())
+
+        await protocol.quoteSwidge({ ...EXACT_OUT_WITHDRAW, swapType: 'EXACT_OUTPUT' })
+
+        expect(postedBodies(fetchMock, '/v0/quote')).toEqual([withdrawRequest({ swapType: 'EXACT_OUTPUT', amount: '4900000' })])
+      })
+
+      test('should withdraw exact-out: sign a transfer of the quoted input to the deposit address', async () => {
+        const protocol = createProtocol(await signedInOwner())
+
+        const result = await protocol.swidge(EXACT_OUT_WITHDRAW)
+
+        const payload = generatedPayload()
+        expect(JSON.parse(payload).intents[0]).toEqual({
+          intent: 'transfer',
+          receiver_id: liveQuote.quote.depositAddress,
+          tokens: { [`imt:${CONFIDENTIAL_TREASURY}:${NEAR_USDT_ASSET}`]: QUOTED_INPUT }
+        })
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate, URL_OF.submit])
+        expect(postedBodies(fetchMock, '/v0/quote')).toEqual([withdrawRequest({ dry: false, swapType: 'EXACT_OUTPUT', amount: '4900000' })])
+        expect(signMock).toHaveBeenCalledWith(payload)
+        expect(recoverSigner('Ethereum', payload, postedBodies(fetchMock, '/v0/submit-intent')[0].signedData.signature)).toBe(EVM.accountId)
+        expect(result).toEqual(spendResult(liveQuote, { swapType: 'EXACT_OUTPUT', fromTokenAmount: BigInt(QUOTED_INPUT), minAmountIn: BigInt(QUOTED_INPUT) }))
+      })
+
+      test('should refuse an exact-out intent that transfers the requested output instead of the quoted input (CONFIDENTIAL_INTENT_REJECTED), signing nothing', async () => {
+        routeSpend({
+          generateIntent: () => generateIntentResponse(spendPayload(liveQuote, owner.accountId, {
+            intents: [{ intent: 'transfer', receiver_id: liveQuote.quote.depositAddress, tokens: { [`imt:${CONFIDENTIAL_TREASURY}:${NEAR_USDT_ASSET}`]: '4900000' } }]
+          }), owner.standard)
+        })
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectRejection(protocol.swidge(EXACT_OUT_WITHDRAW), ConfidentialSwapError, {
+          reason: 'CONFIDENTIAL_INTENT_REJECTED',
+          message: `The intent 1Click generated for this spend is not the expected transfer: the transfer amount '4900000' is not the quoted input '${QUOTED_INPUT}' (correlationId: ${DUMMY_GENERATE_CORRELATION_ID}). Nothing was signed. The quote is marked used: request a new quote.`
+        })
+        expect(signMock).not.toHaveBeenCalled()
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate])
+      })
+
+      test("should throw a SwidgeError 'INSUFFICIENT_TOKEN_BALANCE' after the live quote if the balance is below the quoted input of an exact-out spend", async () => {
+        routeSpend({ balances: usdtBalance('4999999') })
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectRejection(protocol.swidge(EXACT_OUT_WITHDRAW), SwidgeError, {
+          reason: 'INSUFFICIENT_TOKEN_BALANCE',
+          message: `The NEAR Confidential Balance holds 4999999 of '${NEAR_USDT_ASSET}' (USDT), less than the quoted input ${QUOTED_INPUT} of this exact-out spend. Nothing was signed.`
+        })
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote])
+        expect(signMock).not.toHaveBeenCalled()
+      })
+
+      test.each([
+        ['an exact-out spend', { toTokenAmount: 1_000_000n }],
+        ['a max. spend', { useMaxAmount: true }]
+      ])("should throw a SwidgeError 'INSUFFICIENT_TOKEN_BALANCE' before the live quote for %s of a token the balance does not hold", async (_, amount) => {
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectRejection(protocol.swidge({ ...PRIVATE_SWAP, fromToken: NEAR_USDC_ASSET, toToken: NEAR_USDT_ASSET, fromTokenAmount: undefined, ...amount }), SwidgeError, {
+          reason: 'INSUFFICIENT_TOKEN_BALANCE',
+          message: `The NEAR Confidential Balance holds none of '${NEAR_USDC_ASSET}' (USDC). Nothing was quoted or signed.`
+        })
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances])
+        expect(signMock).not.toHaveBeenCalled()
+      })
+
+      test('should spend the whole balance of the token with useMaxAmount, read fresh before the live quote', async () => {
+        routeSpend({ balances: usdtBalance('3250000') })
+        const protocol = createProtocol(await signedInOwner())
+
+        const result = await protocol.swidge(MAX_WITHDRAW)
+
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate, URL_OF.submit])
+        expect(postedBodies(fetchMock, '/v0/quote')).toEqual([withdrawRequest({ dry: false, amount: '3250000' })])
+        expect(JSON.parse(generatedPayload()).intents[0].tokens).toEqual({ [`imt:${CONFIDENTIAL_TREASURY}:${NEAR_USDT_ASSET}`]: '3250000' })
+        expect(result).toEqual(spendResult(liveQuote, { fromTokenAmount: 3_250_000n, minAmountIn: 3_250_000n }))
+      })
+
+      test("should throw a SwidgeError 'COULD_NOT_MET_THRESHOLD' for a private swap whose quoted min. output is below 'minAmountOut'", async () => {
+        const protocol = createProtocol(ownerAccount())
+
+        await expectRejection(protocol.quoteSwidge({ ...PRIVATE_SWAP, minAmountOut: 5_000_000n }), SwidgeError, {
+          reason: 'COULD_NOT_MET_THRESHOLD',
+          message: "The quoted minimum output 4944241 is below the 'minAmountOut' option 5000000."
+        })
+      })
+
+      test("should stop a private swap before the intent if the live quote's min. output is below 'minAmountOut'", async () => {
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectRejection(protocol.swidge({ ...PRIVATE_SWAP, minAmountOut: 5_000_000n }), SwidgeError, {
+          reason: 'COULD_NOT_MET_THRESHOLD',
+          message: "The quoted minimum output 4944241 is below the 'minAmountOut' option 5000000."
+        })
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote])
+        expect(signMock).not.toHaveBeenCalled()
+      })
+
+      test('should pass a min. output guard the quote meets, for a withdraw', async () => {
+        const protocol = createProtocol(await signedInOwner())
+
+        const result = await protocol.swidge({ ...WITHDRAW, minAmountOut: 4_944_241n })
+
+        expect(result.toTokenAmountMin).toBe(4_944_241n)
+      })
+    })
+
+    describe('the public NEAR Intents balance (not supported)', () => {
+      const MESSAGE = "'toIntentsBalance' is not supported: this module does not move funds into a public NEAR Intents balance (1Click recipient type INTENTS). The NEAR Intents Agent API refuses moves from a confidential balance back to the public balance, and 1Click has not confirmed that the route stays. Withdraw to an address with 'toChain' and 'recipient' instead. Nothing was sent."
+
+      /** A plain Arbitrum USDC to ETH swap, not a spend. */
+      const PLAIN_SWAP = { fromToken: ARB_USDC, toToken: 'native', toChain: 'arbitrum', fromTokenAmount: 1_000_000n, toIntentsBalance: true }
+
+      test.each([
+        ['quoteSwidge of a spend', (protocol) => protocol.quoteSwidge({ ...WITHDRAW, toChain: undefined, recipient: undefined, toIntentsBalance: true })],
+        ['swidge of a spend', (protocol) => protocol.swidge({ ...WITHDRAW, toChain: undefined, recipient: undefined, toIntentsBalance: true })],
+        ['quoteSwidge of a plain swap', (protocol) => protocol.quoteSwidge(PLAIN_SWAP)],
+        ['swidge of a plain swap', (protocol) => protocol.swidge(PLAIN_SWAP)]
+      ])("should throw a ValueError for 'toIntentsBalance' on %s, before any request", async (_, call) => {
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectRefused(call(protocol), ValueError, { message: MESSAGE })
+      })
+
+      test("should ignore 'toIntentsBalance: false'", async () => {
+        const protocol = createProtocol(await signedInOwner())
+
+        await protocol.quoteSwidge({ ...WITHDRAW, toIntentsBalance: false })
+
+        expect(postedBodies(fetchMock, '/v0/quote')).toEqual([withdrawRequest()])
+      })
+    })
+
+    describe('private send to another owner (slice 5)', () => {
+      /** A private send of 2 USDT from the EVM owner's balance to the Solana owner's. */
+      const PRIVATE_SEND = { fromConfidentialBalance: true, toConfidentialBalance: true, fromToken: NEAR_USDT_ASSET, toToken: NEAR_USDT_ASSET, fromTokenAmount: 2_000_000n, recipient: SOLANA.accountId }
+
+      /** The quote request of a private send of USDT from `from` to the owner id `to`. */
+      function privateSendRequest (to, from = EVM, overrides = {}) {
+        return privateSwapRequest({ destinationAsset: NEAR_USDT_ASSET, recipient: to, refundTo: from.accountId, ...overrides })
+      }
+
+      /** The EIP-55 checksum casing of a lowercase 0x address, computed here. */
+      function checksummed (address) {
+        const digits = address.slice(2)
+        const hash = hex.encode(keccak256(utf8(digits)))
+        return `0x${[...digits].map((char, index) => Number.parseInt(hash[index], 16) >= 8 ? char.toUpperCase() : char).join('')}`
+      }
+
+      /** Flips the letter case of the first hex letter of an address. */
+      function flipFirstLetter (address) {
+        const index = address.slice(2).search(/[a-f]/i) + 2
+        const char = address[index]
+        return address.slice(0, index) + (char === char.toLowerCase() ? char.toUpperCase() : char.toLowerCase()) + address.slice(index + 1)
+      }
+
+      const NEAR_USDT_FEE = { ...PROTOCOL_FEE, token: NEAR_USDT_ASSET, chain: 'near' }
+
+      test("should quote a private send into another owner's balance: same asset, CONFIDENTIAL_INTENTS to CONFIDENTIAL_INTENTS", async () => {
+        const protocol = createProtocol(await signedInOwner())
+
+        const quote = await protocol.quoteSwidge(PRIVATE_SEND)
+
+        expectFetchCalls([URL_OF.tokens, fetchInit('GET')], [URL_OF.quote, fetchInit('POST', { body: privateSendRequest(SOLANA.accountId), bearer: DUMMY_ACCESS_TOKEN })])
+        expect(quote.fees).toEqual([NEAR_USDT_FEE])
+        expect(quote.swapType).toBe('EXACT_INPUT')
+        expect(signMock).not.toHaveBeenCalled()
+        expectNoChainActivity()
+      })
+
+      test('should send privately: one live quote, then the verified intent signed with account.sign and submitted once', async () => {
+        const protocol = createProtocol(await signedInOwner())
+
+        const result = await protocol.swidge(PRIVATE_SEND)
+
+        const payload = generatedPayload()
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate, URL_OF.submit])
+        expect(postedBodies(fetchMock, '/v0/quote')).toEqual([privateSendRequest(SOLANA.accountId, EVM, { dry: false })])
+        expect(JSON.parse(payload).intents[0].receiver_id).toBe(liveQuote.quote.depositAddress)
+        expect(signMock).toHaveBeenCalledTimes(1)
+        expect(signMock).toHaveBeenCalledWith(payload)
+        const [{ signedData }] = postedBodies(fetchMock, '/v0/submit-intent')
+        expect(recoverSigner('Ethereum', payload, signedData.signature)).toBe(EVM.accountId)
+        expect(result).toEqual(spendResult(liveQuote, { fees: [NEAR_USDT_FEE] }))
+        expectNoChainActivity()
+      })
+
+      test.each([
+        ['a Solana owner to an EVM owner id', SOLANA, EVM],
+        ['a Tron owner to a Solana owner id', TRON, SOLANA],
+        ['an EVM owner to a Tron owner id', EVM, TRON]
+      ])('should send privately from %s', async (_, from, to) => {
+        const protocol = createProtocol(await signedInOwner(from))
+
+        await protocol.swidge({ ...PRIVATE_SEND, recipient: to.accountId })
+
+        expect(postedBodies(fetchMock, '/v0/quote')).toEqual([privateSendRequest(to.accountId, from, { dry: false })])
+        const [{ signedData }] = postedBodies(fetchMock, '/v0/submit-intent')
+        expect(signedData.standard).toBe(from.standard)
+        expect(from.signedBy(signedData.payload, signedData)).toBe(from.accountId)
+      })
+
+      test('should accept an EIP-55 checksummed 0x owner id and send it in lowercase', async () => {
+        const recipient = checksummed(TRON.accountId)
+        expect(recipient).not.toBe(TRON.accountId)
+        const protocol = createProtocol(ownerAccount())
+
+        await protocol.quoteSwidge({ ...PRIVATE_SEND, recipient })
+
+        expect(postedBodies(fetchMock, '/v0/quote')).toEqual([privateSendRequest(TRON.accountId)])
+      })
+
+      test("should refuse a private send whose intent pays the recipient's owner id instead of the deposit address (CONFIDENTIAL_INTENT_REJECTED)", async () => {
+        routeSpend({
+          generateIntent: () => generateIntentResponse(spendPayload(liveQuote, owner.accountId, {
+            intents: [{ intent: 'transfer', receiver_id: SOLANA.accountId, tokens: { [`imt:${CONFIDENTIAL_TREASURY}:${NEAR_USDT_ASSET}`]: '2000000' } }]
+          }), owner.standard)
+        })
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectSettledRejection(protocol.swidge(PRIVATE_SEND), ConfidentialSwapError, () => ({
+          reason: 'CONFIDENTIAL_INTENT_REJECTED',
+          message: `The intent 1Click generated for this spend is not the expected transfer: the receiver '${SOLANA.accountId}' is not the quote's deposit address '${liveQuote.quote.depositAddress}' (correlationId: ${DUMMY_GENERATE_CORRELATION_ID}). Nothing was signed. The quote is marked used: request a new quote.`
+        }))
+        expect(signMock).not.toHaveBeenCalled()
+      })
+
+      test('should refuse a self send of the same asset (a no-op), before the quote', async () => {
+        const protocol = createProtocol(ownerAccount())
+
+        await expectRejection(protocol.quoteSwidge({ ...PRIVATE_SEND, recipient: EVM.address }), ValueError, {
+          message: 'A private swap needs another token: the source and destination are the same asset in the same NEAR Confidential Balance.'
+        })
+        expect(fetchedUrls()).toEqual([URL_OF.tokens])
+      })
+
+      test.each([
+        ['a Tron base58 address', () => TRON.address],
+        ['a Solana base58 address', () => SOLANA.address],
+        ['a 0x id with a wrong EIP-55 checksum', () => flipFirstLetter(checksummed(TRON.accountId))],
+        ['a Solana owner id in upper case', () => SOLANA.accountId.toUpperCase()],
+        ['a NEAR account name', () => 'dummy-alice.near'],
+        ['a 0x id of 39 hex characters', () => TRON.accountId.slice(0, -1)]
+      ])('should throw a ValueError for a recipient that is not an owner id (%s), before any request', async (_, recipientOf) => {
+        const recipient = recipientOf()
+        const message = `The recipient '${recipient}' is not a NEAR Confidential Balance owner id. Use the id the recipient's getConfidentialAccountId() returns: '0x' and 40 hex characters for an EVM or Tron owner, 64 lowercase hex characters for a Solana owner. A chain address such as a Tron 'T...' or a Solana base58 address is not an owner id.`
+
+        await expectRefused(createProtocol(ownerAccount()).quoteSwidge({ ...PRIVATE_SEND, recipient }), ValueError, { message })
+        await expectRefused(createProtocol(await signedInOwner()).swidge({ ...PRIVATE_SEND, recipient }), ValueError, { message })
+      })
+
+      test('should send privately with exact-out', async () => {
+        const protocol = createProtocol(await signedInOwner())
+
+        const result = await protocol.swidge({ ...PRIVATE_SEND, fromTokenAmount: undefined, toTokenAmount: 1_900_000n })
+
+        expect(postedBodies(fetchMock, '/v0/quote')).toEqual([privateSendRequest(SOLANA.accountId, EVM, { dry: false, swapType: 'EXACT_OUTPUT', amount: '1900000' })])
+        expect(result.swapType).toBe('EXACT_OUTPUT')
+        expect(result.fromTokenAmount).toBe(BigInt(liveQuote.quote.amountIn))
       })
     })
   })

@@ -117,6 +117,16 @@ export async function spend (): Promise<void> {
   const privateSwap: NearIntentsSwidgeOptions = { fromConfidentialBalance: true, toConfidentialBalance: true, fromToken: 'nep141:usdt.tether-token.near', toToken: 'nep141:wrap.near', fromTokenAmount: 1n }
   void (await protocol.swidge(privateSwap)).id
 
+  // Slices 4 and 5: exact-out and max. spends, a private send to another owner id.
+  const exactOut: NearIntentsSwidgeOptions = { ...withdraw, fromTokenAmount: undefined, toTokenAmount: 1_900_000n, swapType: 'EXACT_OUTPUT', minAmountOut: 1_900_000n }
+  const maxSpend: NearIntentsSwidgeOptions = { fromConfidentialBalance: true, fromToken: 'nep141:usdt.tether-token.near', toToken: '0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9', toChain: 'arbitrum', useMaxAmount: true, recipient: '0x0000000000000000000000000000000000000001' }
+  const privateSend: NearIntentsSwidgeOptions = { fromConfidentialBalance: true, toConfidentialBalance: true, fromToken: 'nep141:usdt.tether-token.near', toToken: 'nep141:usdt.tether-token.near', fromTokenAmount: 1n, recipient: '0x0000000000000000000000000000000000000002' }
+  const intentsBalance: NearIntentsSwidgeOptions = { ...withdraw, toIntentsBalance: false }
+  void (await protocol.swidge(exactOut)).swapType
+  void (await protocol.swidge(maxSpend)).fromTokenAmount
+  void (await protocol.swidge(privateSend)).intentHash
+  void intentsBalance
+
   try {
     await protocol.swidge(withdraw)
   } catch (error) {

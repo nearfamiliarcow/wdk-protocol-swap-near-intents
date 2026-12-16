@@ -16,6 +16,7 @@
 
 import { ProviderError, UnsupportedOperationError } from '@tetherto/wdk-wallet/protocols'
 import { sha256 } from '@noble/hashes/sha2.js'
+import { keccak_256 as keccak256 } from '@noble/hashes/sha3.js'
 import { base58, base58check, hex } from '@scure/base'
 
 import { detectAccountFamily } from './chains.js'
@@ -81,6 +82,9 @@ const TRON_BASE58CHECK = base58check(sha256)
 /** The length of the version prefix (0x41) of a decoded Tron address. */
 const TRON_PREFIX_LENGTH = 1
 
+/** A hex digit of the EIP-55 hash from which the address letter at its position is upper case. */
+const EIP55_UPPER_NIBBLE = 8
+
 /** The errors a wallet signature may pass through unchanged: the disposal of the account. */
 const SIGN_CONTRACT = ['DisposalError']
 
@@ -132,6 +136,43 @@ export async function getOwner (account, standard) {
   else accountId = `0x${hex.encode(TRON_BASE58CHECK.decode(address).subarray(TRON_PREFIX_LENGTH))}`
 
   return { standard, address, accountId }
+}
+
+/**
+ * Tells whether a 0x address in mixed letter case carries a valid EIP-55 checksum.
+ *
+ * @param {string} address - A '0x' address of 40 hex characters.
+ * @returns {boolean} True if the letter case matches the EIP-55 checksum of the address.
+ */
+function hasEip55Checksum (address) {
+  const digits = address.slice(2)
+  const hash = hex.encode(keccak256(new TextEncoder().encode(digits.toLowerCase())))
+  return [...digits].every((char, index) => {
+    if (!/[a-f]/i.test(char)) return true
+    const upper = Number.parseInt(hash[index], 16) >= EIP55_UPPER_NIBBLE
+    return upper ? char === char.toUpperCase() : char === char.toLowerCase()
+  })
+}
+
+/**
+ * Reads a NEAR Confidential Balance owner id given as a recipient, in one of the formats of the
+ * supported families: '0x' and 40 hex characters (an EVM owner, erc191, or a Tron owner,
+ * tip191), or 64 hex characters (a Solana owner, raw_ed25519). A 0x id in mixed letter case
+ * must carry a valid EIP-55 checksum; a 64-character id must be lowercase, as owner ids are.
+ * Chain addresses of other formats (a Tron 'T...' address, a Solana base58 address) are not owner
+ * ids.
+ *
+ * @internal
+ * @param {string} value - The recipient to read.
+ * @returns {string | undefined} The owner id in lowercase, or undefined if the value is not an owner id.
+ */
+export function parseOwnerId (value) {
+  if (/^[0-9a-f]{64}$/.test(value)) return value
+
+  if (!/^0x[0-9a-fA-F]{40}$/.test(value)) return undefined
+  const digits = value.slice(2)
+  const singleCase = digits === digits.toLowerCase() || digits === digits.toUpperCase()
+  return singleCase || hasEip55Checksum(value) ? value.toLowerCase() : undefined
 }
 
 /**
