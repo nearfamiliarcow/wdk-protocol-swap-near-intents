@@ -506,7 +506,10 @@ describe('NearIntentsSwidgeProtocol', () => {
       ["'refundAddress'", { refundAddress: EVM_ADDRESS }, "A spend from a NEAR Confidential Balance has the balance as its source and refunds into it: remove 'fromChain' and 'refundAddress'."],
       ["a withdraw without 'toChain'", { toChain: undefined }, "A withdraw from a NEAR Confidential Balance needs 'toChain' and 'recipient': the chain and the address that receive the output."],
       ["a withdraw without 'recipient'", { recipient: undefined }, "A withdraw from a NEAR Confidential Balance needs 'toChain' and 'recipient': the chain and the address that receive the output."],
-      ["a blank 'recipient'", { recipient: ' ' }, "The 'recipient' option must not be empty."]
+      ["a blank 'recipient'", { recipient: ' ' }, "The 'recipient' option must not be empty."],
+      ["a 'fromTokenAmount' of zero", { fromTokenAmount: 0n }, "The 'fromTokenAmount' option must be greater than zero."],
+      ["a 'minAmountOut' of zero", { minAmountOut: 0n }, "The 'minAmountOut' option must be greater than zero."],
+      ['a slippage of 1 (100%)', { slippage: 1 }, "The 'slippage' option must be a decimal between 0 and 1 (e.g. 0.01 for 1%)."]
     ])('should throw a ValueError for %s, before any request', async (_, overrides, message) => {
       const protocol = createProtocol(ownerAccount())
 
@@ -519,11 +522,21 @@ describe('NearIntentsSwidgeProtocol', () => {
       ["a private swap 'toToken' that is a contract address, without 'toChain'", { ...PRIVATE_SWAP, toToken: ARB_USDC }, "The 'toToken' option of a spend from a NEAR Confidential Balance must be a 1Click asset id as getConfidentialBalances() returns it, e.g. 'nep141:usdt.tether-token.near', or set 'toChain'."],
       ['a withdraw recipient that is not an address on the destination chain', { ...WITHDRAW, recipient: 'dummy-not-an-address' }, "The recipient 'dummy-not-an-address' is not a valid address on 'arb'."],
       ['a private swap to another owner', { ...PRIVATE_SWAP, recipient: EVM_ADDRESS }, `A private swap delivers into the account's own NEAR Confidential Balance ('${EVM_ID}'); sending to another owner is not supported yet: remove the 'recipient' option '${EVM_ADDRESS}'.`],
-      ['a private swap into the same asset', { ...PRIVATE_SWAP, toToken: NEAR_USDT_ASSET }, 'A private swap needs another token: the source and destination are the same asset in the same NEAR Confidential Balance.']
+      ['a private swap into the same asset', { ...PRIVATE_SWAP, toToken: NEAR_USDT_ASSET }, 'A private swap needs another token: the source and destination are the same asset in the same NEAR Confidential Balance.'],
+      ["a 'toChain' 1Click does not list", { ...WITHDRAW, toChain: 'dummy-chain' }, "The 'toChain' option 'dummy-chain' is not a chain supported by 1Click."]
     ])('should throw a ValueError for %s, before the quote', async (_, options, message) => {
       const protocol = createProtocol(ownerAccount())
 
       await expectRejection(protocol.quoteSwidge(options), ValueError, { message })
+      expect(fetchedUrls()).toEqual([URL_OF.tokens])
+    })
+
+    test("should throw an InvalidTokenError for a 'toToken' that is not on 'toChain', before the quote", async () => {
+      const protocol = createProtocol(ownerAccount())
+
+      await expectRejection(protocol.quoteSwidge({ ...WITHDRAW, toToken: NEAR_USDT_ASSET }), InvalidTokenError, {
+        message: "The 1Click asset 'nep141:usdt.tether-token.near' is on chain 'near', not 'arb'."
+      })
       expect(fetchedUrls()).toEqual([URL_OF.tokens])
     })
 
@@ -916,6 +929,17 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: '1Click no longer accepts the NEAR Confidential Balance session of this account: call authenticateConfidentialBalance() again.'
         })
         expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances])
+      })
+
+      test("should throw a ConfidentialSwapError 'CONFIDENTIAL_AUTH_REJECTED' if 1Click refuses the sign-in of the balance read, with 'cacheSession' false", async () => {
+        routeSpend({ auth: () => jsonResponse({ message: 'signature verification failed' }, 401) })
+        const protocol = createProtocol(ownerAccount(), { confidentialBalance: { cacheSession: false } })
+
+        await expectRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, {
+          reason: 'CONFIDENTIAL_AUTH_REJECTED',
+          message: '1Click refused the signed NEAR Confidential Balance authentication (signature verification failed). No session was opened.'
+        })
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, `${DUMMY_PROXY_URL}/v0/auth/authenticate`])
       })
 
       test("should sign in for the balance read and quote with that token, with 'cacheSession' false", async () => {
