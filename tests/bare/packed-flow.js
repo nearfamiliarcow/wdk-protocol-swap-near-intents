@@ -47,12 +47,23 @@ const ETH_USDT_ASSET = `nep141:eth-${ETH_USDT}.omft.near`
 const ARB_USDT0 = '0xfd086bc7cd5c481dcc9c85ebe478a1c0b69fcbb9'
 const ARB_USDT0_ASSET = `nep141:arb-${ARB_USDT0}.omft.near`
 
+const NEAR_USDT_ASSET = 'nep141:usdt.tether-token.near'
+
 const DUMMY_TOKENS = [
   { assetId: ETH_USDT_ASSET, decimals: 6, blockchain: 'eth', symbol: 'USDT', price: 1, contractAddress: ETH_USDT },
   { assetId: 'nep141:eth.omft.near', decimals: 18, blockchain: 'eth', symbol: 'ETH', price: 3000 },
   { assetId: ARB_USDT0_ASSET, decimals: 6, blockchain: 'arb', symbol: 'USDT0', price: 1, contractAddress: ARB_USDT0 },
-  { assetId: 'nep141:arb.omft.near', decimals: 18, blockchain: 'arb', symbol: 'ETH', price: 3000 }
+  { assetId: 'nep141:arb.omft.near', decimals: 18, blockchain: 'arb', symbol: 'ETH', price: 3000 },
+  { assetId: NEAR_USDT_ASSET, decimals: 6, blockchain: 'near', symbol: 'USDT', price: 1, contractAddress: 'usdt.tether-token.near' }
 ]
+
+/** The deposit address of a spend from the NEAR Confidential Balance: a NEAR implicit account. */
+const DUMMY_SPEND_DEPOSIT_ADDRESS = 'd'.repeat(64)
+
+/** The NEAR Confidential Balance treasury on intents.near. */
+const TREASURY = '51e8f94d77b5e90dc9852ca6113771e11e8382ce69473a75e313e41665de7cbe'
+
+const DUMMY_INTENT_HASH = 'dummy-intent-hash'
 
 /** Fakes Date at NOW (Bare has no jest clock). */
 class FixedDate extends Date {
@@ -118,9 +129,13 @@ function sign (response) {
   return response
 }
 
+/** The last live spend quote the fake 1Click answered: generate-intent builds the transfer from it. */
+let spendQuote
+
 function quote (request) {
   const live = !request.dry
-  return sign({
+  const depositAddress = request.depositType === 'CONFIDENTIAL_INTENTS' ? DUMMY_SPEND_DEPOSIT_ADDRESS : DUMMY_DEPOSIT_ADDRESS
+  const response = sign({
     quote: {
       amountIn: request.amount,
       minAmountIn: request.amount,
@@ -128,11 +143,24 @@ function quote (request) {
       minAmountOut: '4940000',
       withdrawFee: '5300',
       timeEstimate: 30,
-      ...(live ? { depositAddress: DUMMY_DEPOSIT_ADDRESS, deadline: new Date(Date.now() + 3_600_000).toISOString() } : {})
+      ...(live ? { depositAddress, deadline: new Date(Date.now() + 3_600_000).toISOString() } : {})
     },
     quoteRequest: { ...request, depositMode: 'SIMPLE' },
     timestamp: new Date().toISOString(),
     correlationId: 'dummy-correlation-id'
+  })
+  if (live && request.depositType === 'CONFIDENTIAL_INTENTS') spendQuote = response
+  return response
+}
+
+/** The payload 1Click generates for the last live spend quote: one transfer of its input to its deposit address. */
+function spendPayload () {
+  return JSON.stringify({
+    deadline: spendQuote.quote.deadline,
+    intents: [{ intent: 'transfer', receiver_id: spendQuote.quote.depositAddress, tokens: { [`imt:${TREASURY}:${spendQuote.quoteRequest.originAsset}`]: spendQuote.quote.amountIn } }],
+    nonce: base64.encode(new Uint8Array(32).fill(9)),
+    signer_id: OWNER_ID,
+    verifying_contract: 'intents.far'
   })
 }
 
@@ -161,6 +189,8 @@ async function fakeFetch (url, init = {}) {
   else if (pathname.endsWith('/v0/status')) result = DUMMY_STATUS
   else if (pathname.endsWith('/v0/auth/authenticate')) result = { accessToken: DUMMY_ACCESS_TOKEN, refreshToken: 'dummy-refresh-token', expiresIn: 3600, refreshExpiresIn: 2592000 }
   else if (pathname.endsWith('/v0/account/balances')) result = { balances: [{ tokenId: 'nep141:usdt.tether-token.near', available: '5000000', source: 'private' }] }
+  else if (pathname.endsWith('/v0/generate-intent')) result = { intent: { standard: 'erc191', payload: spendPayload() }, correlationId: 'dummy-generate-correlation-id' }
+  else if (pathname.endsWith('/v0/submit-intent')) result = { intentHash: DUMMY_INTENT_HASH, correlationId: 'dummy-submit-correlation-id' }
   else status = 404
 
   return { status, headers: { get: () => null }, text: async () => JSON.stringify(result) }
@@ -205,7 +235,7 @@ class WalletAccountEvmOwner extends WalletAccountEvm {
   }
 }
 
-/** Authenticates the owner, reads its NEAR Confidential Balance and quotes a shield into it from the packed entry. */
+/** Authenticates the owner, reads its NEAR Confidential Balance, quotes a shield into it and withdraws from it, from the packed entry. */
 async function confidentialBalance () {
   const owner = new WalletAccountEvmOwner()
   const protocol = new NearIntentsSwidgeProtocol(owner, { fetch: fakeFetch })
@@ -265,6 +295,67 @@ async function confidentialBalance () {
       confidentiality: 'basic'
     }
   }, 'shield quote request')
+
+  // Spend: withdraw 2 USDT from the balance to USDT0 on Arbitrum with one signed intent.
+  const beforeSpend = calls.length
+  const spend = await shielding.swidge({ fromConfidentialBalance: true, fromToken: NEAR_USDT_ASSET, toToken: ARB_USDT0, toChain: 'arbitrum', fromTokenAmount: 2_000_000n, recipient: ADDRESS })
+  checkEqual(spend, {
+    id: DUMMY_SPEND_DEPOSIT_ADDRESS,
+    hash: undefined,
+    hashType: 'intent',
+    fees: [WITHDRAW_FEE],
+    transactions: [],
+    fromTokenAmount: 2_000_000n,
+    toTokenAmount: 4_990_000n,
+    toTokenAmountMin: 4_940_000n,
+    depositAddress: DUMMY_SPEND_DEPOSIT_ADDRESS,
+    depositMemo: undefined,
+    swapType: 'EXACT_INPUT',
+    minAmountIn: 2_000_000n,
+    confidential: true,
+    confidentiality: 'basic',
+    networkFeeMode: 'sponsored',
+    appFeesEchoed: [],
+    depositSubmitted: true,
+    depositSubmitError: undefined,
+    correlationId: 'dummy-submit-correlation-id',
+    quoteSignature: spendQuote.signature,
+    quoteResponse: spendQuote,
+    expiry: 1_797_426_000,
+    estimatedDuration: 30,
+    requoted: false,
+    initialFromTokenAmount: undefined,
+    intentHash: DUMMY_INTENT_HASH
+  }, 'spend result')
+
+  const spendRequest = {
+    ...LIVE_REQUEST,
+    originAsset: NEAR_USDT_ASSET,
+    depositType: 'CONFIDENTIAL_INTENTS',
+    amount: '2000000',
+    refundTo: OWNER_ID,
+    refundType: 'CONFIDENTIAL_INTENTS',
+    confidentiality: 'basic'
+  }
+  // The token list is still cached from the shield quote: the balance read comes first.
+  const [balanceRead, live, generate, submit] = calls.slice(beforeSpend)
+  checkEqual([balanceRead.url, balanceRead.headers.Authorization, calls.length - beforeSpend],
+    [`${BASE_URL}/v0/account/balances`, `Bearer ${DUMMY_ACCESS_TOKEN}`, 4], 'spend requests')
+  checkEqual(live, { method: 'POST', url: `${BASE_URL}/v0/quote`, headers: { ...POST_HEADERS, Authorization: `Bearer ${DUMMY_ACCESS_TOKEN}` }, body: spendRequest }, 'spend quote request')
+  checkEqual(generate, {
+    method: 'POST',
+    url: `${BASE_URL}/v0/generate-intent`,
+    headers: POST_HEADERS,
+    body: { type: 'swap_transfer', standard: 'erc191', signerId: OWNER_ID, depositAddress: DUMMY_SPEND_DEPOSIT_ADDRESS }
+  }, 'generate-intent request')
+  check(submit.url === `${BASE_URL}/v0/submit-intent` && submit.body.type === 'swap_transfer', 'submit-intent request')
+
+  // The account signed exactly the generated payload; the signature recovers to the owner.
+  const signed = submit.body.signedData
+  check(signed.standard === 'erc191' && signed.payload === spendPayload(), 'signed payload is not the generated one')
+  const intentBytes = base58.decode(signed.signature.slice('secp256k1:'.length))
+  const signer = secp256k1.recoverPublicKey(new Uint8Array([intentBytes[64], ...intentBytes.subarray(0, 64)]), personalMessageHash(signed.payload), { prehash: false })
+  check(hex.encode(signer) === hex.encode(secp256k1.getPublicKey(OWNER_KEY)), 'intent signature does not recover to the owner')
 }
 
 const BASE_URL = 'https://1click.chaindefuser.com'
@@ -405,7 +496,7 @@ async function main () {
 
   await confidentialBalance()
 
-  console.log(`bare packed flow passed (Bare ${Bare.version}): quote, swidge, status, NEAR Confidential Balance session, balance and shield quote from the packed bare entry`) // eslint-disable-line no-undef
+  console.log(`bare packed flow passed (Bare ${Bare.version}): quote, swidge, status, NEAR Confidential Balance session, balance, shield quote and spend from the packed bare entry`) // eslint-disable-line no-undef
 }
 
 main().catch((error) => {
