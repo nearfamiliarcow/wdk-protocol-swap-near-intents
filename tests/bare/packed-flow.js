@@ -24,8 +24,10 @@
 import NearIntentsSwidgeProtocol from '@defuse-protocol/wdk-protocol-swidge-near-intents'
 
 import { ed25519 } from '@noble/curves/ed25519.js'
+import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { sha256 } from '@noble/hashes/sha2.js'
-import { base58 } from '@scure/base'
+import { keccak_256 as keccak256 } from '@noble/hashes/sha3.js'
+import { base58, base64, hex } from '@scure/base'
 
 const SIGNING_SEED = new Uint8Array(32).fill(7)
 const PUBLIC_KEY = `ed25519:${base58.encode(ed25519.getPublicKey(SIGNING_SEED))}`
@@ -157,6 +159,8 @@ async function fakeFetch (url, init = {}) {
   else if (pathname.endsWith('/v0/quote')) result = quote(body)
   else if (pathname.endsWith('/v0/deposit/submit')) result = { status: 'KNOWN_DEPOSIT_TX' }
   else if (pathname.endsWith('/v0/status')) result = DUMMY_STATUS
+  else if (pathname.endsWith('/v0/auth/authenticate')) result = { accessToken: DUMMY_ACCESS_TOKEN, refreshToken: 'dummy-refresh-token', expiresIn: 3600, refreshExpiresIn: 2592000 }
+  else if (pathname.endsWith('/v0/account/balances')) result = { balances: [{ tokenId: 'nep141:usdt.tether-token.near', available: '5000000', source: 'private' }] }
   else status = 404
 
   return { status, headers: { get: () => null }, text: async () => JSON.stringify(result) }
@@ -178,6 +182,53 @@ class WalletAccountEvm {
   async quoteSendTransaction (tx) { accountCalls.push(['quoteSendTransaction', tx]); return { fee: DUMMY_FEE } }
   async sendTransaction (tx) { accountCalls.push(['sendTransaction', tx]); return { hash: DUMMY_TX_HASH, fee: DUMMY_FEE } }
   async transfer (options) { accountCalls.push(['transfer', options]); return { hash: DUMMY_TX_HASH, fee: DUMMY_FEE } }
+}
+
+const DUMMY_ACCESS_TOKEN = 'dummy-access-token'
+
+/** The throwaway key of the NEAR Confidential Balance owner. */
+const OWNER_KEY = sha256(new TextEncoder().encode('dummy-evm-key'))
+const OWNER_ID = '0x724ade1293e8d4ea213920c2983b59b78bab8fad'
+
+/** The keccak256 hash of an EIP-191 personal message. */
+function personalMessageHash (text) {
+  const message = new TextEncoder().encode(text)
+  return keccak256(new Uint8Array([...new TextEncoder().encode(`\x19Ethereum Signed Message:\n${message.length}`), ...message]))
+}
+
+/** A dummy EVM account that signs messages like wdk-wallet-evm (0x r s v, v 27 or 28). */
+class WalletAccountEvmOwner extends WalletAccountEvm {
+  async getAddress () { return OWNER_ID.toUpperCase().replace('0X', '0x') }
+  async sign (message) {
+    const recovered = secp256k1.sign(personalMessageHash(message), OWNER_KEY, { prehash: false, format: 'recovered' })
+    return `0x${hex.encode(recovered.subarray(1))}${(recovered[0] + 27).toString(16)}`
+  }
+}
+
+/** Authenticates the owner and reads its NEAR Confidential Balance from the packed entry. */
+async function confidentialBalance () {
+  const protocol = new NearIntentsSwidgeProtocol(new WalletAccountEvmOwner(), { fetch: fakeFetch })
+  const first = calls.length
+
+  const session = await protocol.authenticateConfidentialBalance()
+  checkEqual(session, { accountId: OWNER_ID, standard: 'erc191', expiresAt: 1_797_426_000 }, 'session')
+
+  const balances = await protocol.getConfidentialBalances()
+  checkEqual(balances, [{ token: 'nep141:usdt.tether-token.near', amount: 5_000_000n }], 'balances')
+
+  const [auth, read] = calls.slice(first)
+  checkEqual(read, { method: 'GET', url: `${BASE_URL}/v0/account/balances`, headers: { ...GET_HEADERS, Authorization: `Bearer ${DUMMY_ACCESS_TOKEN}` }, body: undefined }, 'balances request')
+  check(auth.url === `${BASE_URL}/v0/auth/authenticate` && auth.body.signedData.standard === 'erc191', 'authentication request')
+
+  // The nonce has the runtime's random bytes: check its fixed fields, and the signature.
+  const { payload, signature } = auth.body.signedData
+  const fields = JSON.parse(payload)
+  const nonce = base64.decode(fields.nonce)
+  checkEqual([fields.signer_id, fields.verifying_contract, fields.deadline, nonce.length, hex.encode(nonce.subarray(0, 9))],
+    [OWNER_ID, 'intents.near', '2026-12-16T12:05:00.000Z', 32, '5628f6c600e110f317'], 'payload')
+  const bytes = base58.decode(signature.slice('secp256k1:'.length))
+  const publicKey = secp256k1.recoverPublicKey(new Uint8Array([bytes[64], ...bytes.subarray(0, 64)]), personalMessageHash(payload), { prehash: false })
+  check(hex.encode(publicKey) === hex.encode(secp256k1.getPublicKey(OWNER_KEY)), 'signature does not recover to the owner')
 }
 
 const BASE_URL = 'https://1click.chaindefuser.com'
@@ -316,7 +367,9 @@ async function main () {
     { method: 'GET', url: `${BASE_URL}/v0/status?depositAddress=${DUMMY_DEPOSIT_ADDRESS}`, headers: GET_HEADERS, body: undefined }
   ], 'fake API calls')
 
-  console.log(`bare packed flow passed (Bare ${Bare.version}): quote, swidge, status from the packed bare entry`) // eslint-disable-line no-undef
+  await confidentialBalance()
+
+  console.log(`bare packed flow passed (Bare ${Bare.version}): quote, swidge, status, NEAR Confidential Balance session and balance from the packed bare entry`) // eslint-disable-line no-undef
 }
 
 main().catch((error) => {

@@ -1,0 +1,6 @@
+{
+  "accessToken": "dummy-access-token-eyJhbGciOiJFUzI1NiJ9.e30.c2ln",
+  "refreshToken": "dummy-refresh-token-eyJhbGciOiJFUzI1NiJ9.e30.cmVm",
+  "expiresIn": 3600,
+  "refreshExpiresIn": 2592000
+}

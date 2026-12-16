@@ -1,0 +1,14 @@
+{
+  "balances": [
+    {
+      "tokenId": "nep141:usdt.tether-token.near",
+      "available": "5000000",
+      "source": "private"
+    },
+    {
+      "tokenId": "nep141:arb-0xaf88d065e77c8cc2239327c5edb3a432268e5831.omft.near",
+      "available": "1250000",
+      "source": "private"
+    }
+  ]
+}

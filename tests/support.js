@@ -146,10 +146,12 @@ export function jsonResponse (body, status = 200, headers = {}) {
 }
 
 /**
- * Stubs a fetch mock with a 1Click router: GET /v0/tokens, POST /v0/quote, GET /v0/status and
- * POST /v0/deposit/submit call the matching handler with the parsed body (POST) or query (GET)
- * and answer with what it returns: a Response, or a JSON body (status 200). Default handlers:
- * the recorded token list, quoteResponse(request), the recorded status and deposit submit.
+ * Stubs a fetch mock with a 1Click router: GET /v0/tokens, POST /v0/quote, GET /v0/status,
+ * POST /v0/deposit/submit, POST /v0/auth/authenticate and GET /v0/account/balances call the
+ * matching handler with the parsed body (POST) or query (GET) and answer with what it returns: a
+ * Response, or a JSON body (status 200). Default handlers: the recorded token list,
+ * quoteResponse(request), the recorded status and deposit submit, and the NEAR Confidential
+ * Balance fixtures.
  */
 export function routeFetch (fetchMock, handlers = {}) {
   const routes = {
@@ -157,6 +159,8 @@ export function routeFetch (fetchMock, handlers = {}) {
     quote: (request) => quoteResponse(request, { depositAddress: request.dry ? undefined : nextDepositAddress() }),
     status: () => loadFixture('status-pending-deposit.json'),
     submit: () => loadFixture('deposit-submit.json'),
+    auth: () => loadFixture('confidential/auth-response.json'),
+    balances: () => loadFixture('confidential/balances.json'),
     ...handlers
   }
 
@@ -168,6 +172,8 @@ export function routeFetch (fetchMock, handlers = {}) {
     else if (method === 'POST' && pathname.endsWith('/v0/quote')) route = 'quote'
     else if (method === 'GET' && pathname.endsWith('/v0/status')) route = 'status'
     else if (method === 'POST' && pathname.endsWith('/v0/deposit/submit')) route = 'submit'
+    else if (method === 'POST' && pathname.endsWith('/v0/auth/authenticate')) route = 'auth'
+    else if (method === 'GET' && pathname.endsWith('/v0/account/balances')) route = 'balances'
     if (!route) return jsonResponse({ message: 'dummy-not-found' }, 404)
 
     const result = await routes[route](init.body ? JSON.parse(init.body) : Object.fromEntries(searchParams))
@@ -179,9 +185,10 @@ export function routeFetch (fetchMock, handlers = {}) {
  * The fetch init the module sends: exact headers and body, any abort signal (its identity cannot
  * be known).
  */
-export function fetchInit (method, { body, apiKey } = {}) {
+export function fetchInit (method, { body, apiKey, bearer } = {}) {
   const headers = { Accept: 'application/json' }
   if (apiKey !== undefined) headers['X-API-Key'] = apiKey
+  if (bearer !== undefined) headers.Authorization = `Bearer ${bearer}`
   if (body !== undefined) headers['Content-Type'] = 'application/json'
   const init = { method, headers, signal: expect.any(AbortSignal) }
   if (body !== undefined) init.body = JSON.stringify(body)
