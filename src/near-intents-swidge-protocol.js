@@ -24,7 +24,6 @@ import {
   SwidgeError,
   SwidgeErrorReason,
   SwidgeProtocol,
-  UnsupportedOperationError,
   ValueError
 } from '@tetherto/wdk-wallet/protocols'
 
@@ -45,7 +44,7 @@ import {
   copyApiDetails,
   mapAuthRejection
 } from './errors.js'
-import { getOwner, getSigningStandard, signPayload } from './confidential-signers.js'
+import { getOwner, getSigningStandard, hasSigningStandard, signPayload } from './confidential-signers.js'
 import { DEFAULT_NONCE_SALT, buildAuthPayload } from './intents-nonce.js'
 import { dropIfDisposed, dropSession, readSession, saveSession } from './confidential-session.js'
 import { buildReferral, validateAppFees } from './referral.js'
@@ -243,8 +242,7 @@ import {
  */
 
 /**
- * A NEAR Confidential Balance session of the bound account. The access token is kept in memory
- * by the module and is never part of this object.
+ * A NEAR Confidential Balance session of the bound account.
  *
  * @typedef {Object} ConfidentialSession
  * @property {string} accountId - The owner id the session was opened for, as getConfidentialAccountId returns it.
@@ -1475,20 +1473,17 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * false, signs a new session for this call instead.
    *
    * @returns {Promise<ConfidentialBalanceEntry[]>} The tokens of the balance with their available amounts (empty if the balance holds nothing).
-   * @throws {ConfidentialSwapError} If the account has no NEAR Confidential Balance signing standard (reason CONFIDENTIAL_OWNER_UNSUPPORTED).
-   * @throws {ConfidentialSwapError} If no account is bound, or the account has no session (reason CONFIDENTIAL_SESSION_REQUIRED); call authenticateConfidentialBalance first.
-   * @throws {ConfidentialSwapError} If the session has expired, or 1Click no longer accepts its token (reason CONFIDENTIAL_SESSION_EXPIRED); call authenticateConfidentialBalance again.
+   * @throws {ConfidentialSwapError} If the balance cannot be read with a valid session: the account has no NEAR Confidential Balance signing standard (reason CONFIDENTIAL_OWNER_UNSUPPORTED), no account is bound or the account has no session (CONFIDENTIAL_SESSION_REQUIRED; call authenticateConfidentialBalance first), the session has expired or 1Click no longer accepts its token (CONFIDENTIAL_SESSION_EXPIRED; call authenticateConfidentialBalance again), or, with 'cacheSession' false, 1Click refuses the signed payload (CONFIDENTIAL_AUTH_REJECTED).
    * @throws {DisposalError} If the account has been disposed; its session is dropped.
    * @throws {OneClickApiError} If the 1Click API fails, or returns a malformed balance list.
    * @throws {AccountRequiredError} Only with 'cacheSession' false: if no account able to sign is bound.
    * @throws {SwidgeError} Only with 'cacheSession' false: if a wallet policy denies the signature (reason POLICY_VIOLATION).
    * @throws {ProviderError} Only with 'cacheSession' false: if the wallet fails to sign, or returns a signature in an unexpected format (reason INTENT_SIGN_FAILED).
-   * @throws {ConfidentialSwapError} Only with 'cacheSession' false: if 1Click refuses the signed payload (reason CONFIDENTIAL_AUTH_REJECTED).
    */
   async getConfidentialBalances () {
     const account = this._account
 
-    if (account !== undefined && getSigningStandard(account) === undefined) {
+    if (account !== undefined && !hasSigningStandard(account)) {
       throw new ConfidentialSwapError('This account has no NEAR Confidential Balance: only EVM, Solana and Tron accounts can own one. Nothing was sent.', {
         reason: ConfidentialSwapErrorReason.OWNER_UNSUPPORTED
       })
@@ -1543,12 +1538,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       throw new ReadOnlyAccountRequiredError(`${method}() requires a wallet account.`)
     }
 
-    const standard = getSigningStandard(this._account)
-    if (standard === undefined) {
-      throw new UnsupportedOperationError(`${method} (only EVM, Solana and Tron accounts own a NEAR Confidential Balance)`)
-    }
-
-    return getOwner(this._account, standard)
+    return getOwner(this._account, getSigningStandard(this._account, method))
   }
 
   /**
@@ -1600,13 +1590,12 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * Returns the access token of the bound account's session, if it is still valid.
    *
    * @private
-   * @param {IWalletAccountReadOnly | undefined} account - The bound account, if any.
+   * @param {IWalletAccountReadOnly} [account] - The bound account, if any (default: none, no session).
    * @returns {string} The access token.
-   * @throws {ConfidentialSwapError} If there is no account or no session (reason CONFIDENTIAL_SESSION_REQUIRED).
-   * @throws {ConfidentialSwapError} If the session expires within 30 seconds (reason CONFIDENTIAL_SESSION_EXPIRED); the session is dropped.
+   * @throws {ConfidentialSwapError} If there is no account or no session (reason CONFIDENTIAL_SESSION_REQUIRED), or the session expires within 30 seconds (CONFIDENTIAL_SESSION_EXPIRED; the session is dropped).
    */
   _sessionToken (account) {
-    const session = account === undefined ? undefined : readSession(account)
+    const session = account === undefined ? undefined : findOptional(() => readSession(account))
     if (session === undefined) {
       throw new ConfidentialSwapError('This account has no NEAR Confidential Balance session: call authenticateConfidentialBalance() first. Nothing was sent.', {
         reason: ConfidentialSwapErrorReason.SESSION_REQUIRED

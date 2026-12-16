@@ -20,6 +20,10 @@
 // access token is held in a closure, never in an enumerable property; no refresh token is kept.
 // A session is dropped when its account reports 'disposed', when it expires, and on request.
 
+import { NoSuchElementError } from '@tetherto/wdk-wallet'
+
+/** @typedef {import('@tetherto/wdk-wallet').IWalletAccountReadOnly} IWalletAccountReadOnly */
+
 /** @typedef {import('./near-intents-swidge-protocol.js').ConfidentialSigningStandard} ConfidentialSigningStandard */
 
 /**
@@ -55,7 +59,7 @@
 /**
  * The sessions of the process, by wallet account.
  *
- * @type {WeakMap<object, StoredSession>}
+ * @type {WeakMap<IWalletAccountReadOnly, StoredSession>}
  */
 const SESSIONS = new WeakMap()
 
@@ -63,7 +67,7 @@ const SESSIONS = new WeakMap()
  * Stores the session of an account, replacing any earlier one.
  *
  * @internal
- * @param {object} account - The wallet account the session belongs to.
+ * @param {IWalletAccountReadOnly} account - The wallet account the session belongs to.
  * @param {SessionGrant} grant - The owner, expiry and access token of the session.
  * @returns {void} Nothing; the session is stored.
  */
@@ -77,7 +81,7 @@ export function saveSession (account, { accountId, standard, expiresAtMs, access
  * and before every signature.
  *
  * @internal
- * @param {object} account - The wallet account.
+ * @param {IWalletAccountReadOnly} account - The wallet account.
  * @returns {boolean} True if the account reports 'disposed' (its session, if any, is gone), false otherwise.
  */
 export function dropIfDisposed (account) {
@@ -90,18 +94,21 @@ export function dropIfDisposed (account) {
  * Returns the stored session of an account.
  *
  * @internal
- * @param {object} account - The wallet account.
- * @returns {StoredSession | undefined} The session, or undefined if the account has none.
+ * @param {IWalletAccountReadOnly} account - The wallet account.
+ * @returns {StoredSession} The session.
+ * @throws {NoSuchElementError} If the account has no session.
  */
 export function readSession (account) {
-  return SESSIONS.get(account)
+  const session = SESSIONS.get(account)
+  if (session === undefined) throw new NoSuchElementError('The account has no NEAR Confidential Balance session.')
+  return session
 }
 
 /**
  * Drops the session of an account, if it has one.
  *
  * @internal
- * @param {object} account - The wallet account.
+ * @param {IWalletAccountReadOnly} account - The wallet account.
  * @returns {void} Nothing; the account has no session afterwards.
  */
 export function dropSession (account) {

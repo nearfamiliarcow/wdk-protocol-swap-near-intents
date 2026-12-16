@@ -14,7 +14,7 @@
 
 'use strict'
 
-import { ProviderError } from '@tetherto/wdk-wallet/protocols'
+import { ProviderError, UnsupportedOperationError } from '@tetherto/wdk-wallet/protocols'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { base58, base58check, hex } from '@scure/base'
 
@@ -78,23 +78,40 @@ const RECOVERY_OFFSET = 27
 /** The base58check coder of Tron addresses. */
 const TRON_BASE58CHECK = base58check(sha256)
 
+/** The length of the version prefix (0x41) of a decoded Tron address. */
+const TRON_PREFIX_LENGTH = 1
+
 /** The errors a wallet signature may pass through unchanged: the disposal of the account. */
 const SIGN_CONTRACT = ['DisposalError']
 
 /**
- * Returns the NEAR Confidential Balance signing standard of an account: erc191 for EVM accounts,
- * raw_ed25519 for Solana accounts and tip191 for Tron accounts. ERC-4337 smart accounts and every
- * other family (Bitcoin, TON, Aptos, unknown) have none.
+ * Tells whether an account can own a NEAR Confidential Balance: EVM, Solana and Tron accounts
+ * can; ERC-4337 smart accounts and every other family (Bitcoin, TON, Aptos, unknown) cannot.
  *
  * @internal
  * @param {IWalletAccountReadOnly} account - The wallet account.
- * @returns {ConfidentialSigningStandard | undefined} The signing standard, or undefined if the account has none.
+ * @returns {boolean} True if the account's family has a signing standard.
  */
-export function getSigningStandard (account) {
-  if (getAccountFeeProfile(account).kind === 'evm-erc-4337') return undefined
+export function hasSigningStandard (account) {
+  if (getAccountFeeProfile(account).kind === 'evm-erc-4337') return false
+  return Object.hasOwn(STANDARDS, detectAccountFamily(account) ?? '')
+}
 
-  const family = detectAccountFamily(account)
-  return family === undefined ? undefined : STANDARDS[family]
+/**
+ * Returns the NEAR Confidential Balance signing standard of an account: erc191 for EVM accounts,
+ * raw_ed25519 for Solana accounts and tip191 for Tron accounts.
+ *
+ * @internal
+ * @param {IWalletAccountReadOnly} account - The wallet account.
+ * @param {string} method - The calling public method, named in the error.
+ * @returns {ConfidentialSigningStandard} The signing standard.
+ * @throws {UnsupportedOperationError} If the account has no signing standard (see {@link hasSigningStandard}).
+ */
+export function getSigningStandard (account, method) {
+  if (!hasSigningStandard(account)) {
+    throw new UnsupportedOperationError(`${method} (only EVM, Solana and Tron accounts own a NEAR Confidential Balance)`)
+  }
+  return STANDARDS[/** @type {string} */ (detectAccountFamily(account))]
 }
 
 /**
@@ -112,7 +129,7 @@ export async function getOwner (account, standard) {
   let accountId
   if (standard === 'erc191') accountId = address.toLowerCase()
   else if (standard === 'raw_ed25519') accountId = hex.encode(base58.decode(address))
-  else accountId = `0x${hex.encode(TRON_BASE58CHECK.decode(address).subarray(1))}`
+  else accountId = `0x${hex.encode(TRON_BASE58CHECK.decode(address).subarray(TRON_PREFIX_LENGTH))}`
 
   return { standard, address, accountId }
 }

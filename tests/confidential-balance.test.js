@@ -146,6 +146,14 @@ function recoverSigner (prefix, payload, signature) {
   return `0x${hex.encode(keccak256(publicKey.subarray(1)).subarray(12))}`
 }
 
+const SESSION_REQUIRED_MESSAGE = 'This account has no NEAR Confidential Balance session: call authenticateConfidentialBalance() first. Nothing was sent.'
+
+/** Asserts that a balance read rejects for lack of a session: the account has none (any more). */
+async function expectSessionRequired (promise) {
+  await expect(promise).rejects.toBeInstanceOf(ConfidentialSwapError)
+  await expect(promise).rejects.toMatchObject({ reason: 'CONFIDENTIAL_SESSION_REQUIRED', message: SESSION_REQUIRED_MESSAGE })
+}
+
 function createProtocol (account, config = {}) {
   return new NearIntentsSwidgeProtocol(account, { fetch: fetchMock, retryDelayMs: 0, ...config })
 }
@@ -484,6 +492,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       const promise = protocol.authenticateConfidentialBalance()
 
+      await expect(promise).rejects.toBeInstanceOf(ConfidentialSwapError)
       await expect(promise).rejects.toMatchObject({
         reason: 'CONFIDENTIAL_AUTH_REJECTED',
         message: '1Click refused the signed NEAR Confidential Balance authentication (bad signature [redacted]). No session was opened.',
@@ -548,8 +557,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       const session = await protocol.authenticateConfidentialBalance()
 
       expect(session).toEqual({ accountId: EVM.accountId, standard: 'erc191', expiresAt: EXPIRES_AT })
-      const promise = createProtocol(account).getConfidentialBalances()
-      await expect(promise).rejects.toMatchObject({ reason: 'CONFIDENTIAL_SESSION_REQUIRED' })
+      await expectSessionRequired(createProtocol(account).getConfidentialBalances())
     })
   })
 
@@ -630,11 +638,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       const promise = protocol.getConfidentialBalances()
 
-      await expect(promise).rejects.toBeInstanceOf(ConfidentialSwapError)
-      await expect(promise).rejects.toMatchObject({
-        reason: 'CONFIDENTIAL_SESSION_REQUIRED',
-        message: 'This account has no NEAR Confidential Balance session: call authenticateConfidentialBalance() first. Nothing was sent.'
-      })
+      await expectSessionRequired(promise)
       expect(fetchMock).not.toHaveBeenCalled()
     })
 
@@ -643,8 +647,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       const promise = protocol.getConfidentialBalances()
 
-      await expect(promise).rejects.toBeInstanceOf(ConfidentialSwapError)
-      await expect(promise).rejects.toMatchObject({ reason: 'CONFIDENTIAL_SESSION_REQUIRED' })
+      await expectSessionRequired(promise)
       expect(fetchMock).not.toHaveBeenCalled()
     })
 
@@ -671,7 +674,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         reason: 'CONFIDENTIAL_SESSION_EXPIRED',
         message: 'The NEAR Confidential Balance session of this account has expired: call authenticateConfidentialBalance() again. Nothing was sent.'
       })
-      await expect(protocol.getConfidentialBalances()).rejects.toMatchObject({ reason: 'CONFIDENTIAL_SESSION_REQUIRED' })
+      await expectSessionRequired(protocol.getConfidentialBalances())
       expect(fetchMock).not.toHaveBeenCalled()
     })
 
@@ -693,7 +696,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         apiMessage: 'Unauthorized [redacted]',
         cause: { reason: 'UNAUTHORIZED', status: 401 }
       })
-      await expect(protocol.getConfidentialBalances()).rejects.toMatchObject({ reason: 'CONFIDENTIAL_SESSION_REQUIRED' })
+      await expectSessionRequired(protocol.getConfidentialBalances())
     })
 
     test('should throw a OneClickApiError without the token if 1Click keeps failing', async () => {
@@ -761,7 +764,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         message: 'The account has been disposed; its NEAR Confidential Balance session was dropped. Nothing was sent.'
       })
       account.disposed = false
-      await expect(protocol.getConfidentialBalances()).rejects.toMatchObject({ reason: 'CONFIDENTIAL_SESSION_REQUIRED' })
+      await expectSessionRequired(protocol.getConfidentialBalances())
       expect(fetchMock).not.toHaveBeenCalled()
     })
 
@@ -792,7 +795,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(fetchMock).toHaveBeenCalledTimes(4)
         expect(fetchMock).toHaveBeenNthCalledWith(3, AUTH_URL, fetchInit('POST', { body: { signedData: EVM_SIGNED_DATA } }))
         expect(fetchMock).toHaveBeenNthCalledWith(4, BALANCES_URL, fetchInit('GET', { bearer: DUMMY_ACCESS_TOKEN }))
-        await expect(createProtocol(account).getConfidentialBalances()).rejects.toMatchObject({ reason: 'CONFIDENTIAL_SESSION_REQUIRED' })
+        await expectSessionRequired(createProtocol(account).getConfidentialBalances())
       })
 
       test('should throw an AccountRequiredError for a read-only account', async () => {
@@ -814,7 +817,10 @@ describe('NearIntentsSwidgeProtocol', () => {
         const promise = protocol.getConfidentialBalances()
 
         await expect(promise).rejects.toBeInstanceOf(SwidgeError)
-        await expect(promise).rejects.toMatchObject({ reason: 'POLICY_VIOLATION' })
+        await expect(promise).rejects.toMatchObject({
+          reason: 'POLICY_VIOLATION',
+          message: 'A wallet policy denied the request to sign the NEAR Confidential Balance payload (Signing is not allowed.). Nothing was sent.'
+        })
         expect(fetchMock).not.toHaveBeenCalled()
       })
 
@@ -826,7 +832,10 @@ describe('NearIntentsSwidgeProtocol', () => {
         const promise = protocol.getConfidentialBalances()
 
         await expect(promise).rejects.toBeInstanceOf(ProviderError)
-        await expect(promise).rejects.toMatchObject({ reason: 'INTENT_SIGN_FAILED' })
+        await expect(promise).rejects.toMatchObject({
+          reason: 'INTENT_SIGN_FAILED',
+          message: 'The wallet failed to sign the NEAR Confidential Balance payload (The device was unplugged.). Nothing was sent.'
+        })
         expect(fetchMock).not.toHaveBeenCalled()
       })
 
@@ -837,7 +846,10 @@ describe('NearIntentsSwidgeProtocol', () => {
         const promise = protocol.getConfidentialBalances()
 
         await expect(promise).rejects.toBeInstanceOf(ConfidentialSwapError)
-        await expect(promise).rejects.toMatchObject({ reason: 'CONFIDENTIAL_AUTH_REJECTED' })
+        await expect(promise).rejects.toMatchObject({
+          reason: 'CONFIDENTIAL_AUTH_REJECTED',
+          message: '1Click refused the signed NEAR Confidential Balance authentication (Signature verification failed). No session was opened.'
+        })
         expect(fetchMock).toHaveBeenCalledTimes(1)
       })
     })
@@ -851,7 +863,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       createProtocol(account).clearConfidentialSession()
 
-      await expect(createProtocol(account).getConfidentialBalances()).rejects.toMatchObject({ reason: 'CONFIDENTIAL_SESSION_REQUIRED' })
+      await expectSessionRequired(createProtocol(account).getConfidentialBalances())
       expect(fetchMock).not.toHaveBeenCalled()
     })
 

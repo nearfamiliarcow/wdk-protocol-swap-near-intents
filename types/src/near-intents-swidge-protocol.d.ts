@@ -221,7 +221,7 @@ export type NearIntentsConfidentialBalanceConfig = {
 /** The signing standard of a NEAR Confidential Balance owner: 'erc191' (EVM accounts), 'raw_ed25519' (Solana accounts) or 'tip191' (Tron accounts). */
 export type ConfidentialSigningStandard = 'erc191' | 'raw_ed25519' | 'tip191'
 
-/** A NEAR Confidential Balance session of the bound account. The access token is kept in memory by the module and is never part of this object. */
+/** A NEAR Confidential Balance session of the bound account. */
 export type ConfidentialSession = {
   /** The owner id the session was opened for, as getConfidentialAccountId returns it. */
   accountId: string
@@ -782,15 +782,12 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * false, signs a new session for this call instead.
    *
    * @returns The tokens of the balance with their available amounts (empty if the balance holds nothing).
-   * @throws {ConfidentialSwapError} If the account has no NEAR Confidential Balance signing standard (reason CONFIDENTIAL_OWNER_UNSUPPORTED).
-   * @throws {ConfidentialSwapError} If no account is bound, or the account has no session (reason CONFIDENTIAL_SESSION_REQUIRED); call authenticateConfidentialBalance first.
-   * @throws {ConfidentialSwapError} If the session has expired, or 1Click no longer accepts its token (reason CONFIDENTIAL_SESSION_EXPIRED); call authenticateConfidentialBalance again.
+   * @throws {ConfidentialSwapError} If the balance cannot be read with a valid session: the account has no NEAR Confidential Balance signing standard (reason CONFIDENTIAL_OWNER_UNSUPPORTED), no account is bound or the account has no session (CONFIDENTIAL_SESSION_REQUIRED; call authenticateConfidentialBalance first), the session has expired or 1Click no longer accepts its token (CONFIDENTIAL_SESSION_EXPIRED; call authenticateConfidentialBalance again), or, with 'cacheSession' false, 1Click refuses the signed payload (CONFIDENTIAL_AUTH_REJECTED).
    * @throws {DisposalError} If the account has been disposed; its session is dropped.
    * @throws {OneClickApiError} If the 1Click API fails, or returns a malformed balance list.
    * @throws {AccountRequiredError} Only with 'cacheSession' false: if no account able to sign is bound.
    * @throws {SwidgeError} Only with 'cacheSession' false: if a wallet policy denies the signature (reason POLICY_VIOLATION).
    * @throws {ProviderError} Only with 'cacheSession' false: if the wallet fails to sign, or returns a signature in an unexpected format (reason INTENT_SIGN_FAILED).
-   * @throws {ConfidentialSwapError} Only with 'cacheSession' false: if 1Click refuses the signed payload (reason CONFIDENTIAL_AUTH_REJECTED).
    */
   getConfidentialBalances (): Promise<ConfidentialBalanceEntry[]>
 
