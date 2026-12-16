@@ -196,6 +196,25 @@ Safety rules of the slice (plan 2.4), each tested in `tests/confidential-spend.t
 4. Fresh balance read before the live quote: a short balance or a token the balance does not hold stops after the balance read; no session, an expiring session or a 401 stops before the quote.
 5. Token and signature never exposed: exact `JSON.stringify(protocol)` after a spend; a refusal that echoes the signature has it `[redacted]` in `body`; a transport error carrying it has it scrubbed from the `cause`.
 
+## NEAR Confidential Balance slices 4, 5 and 6 (branch shield/s4)
+
+Scope: spend variants (exact-out, max., min. output), `toIntentsBalance` refused, private send to another owner id, bridge style docs. Files checked: `git diff shield/s3..HEAD`: `src/confidential-spend.js`, `src/confidential-signers.js` (`parseOwnerId`, EIP-55), `src/near-intents-swidge-protocol.js` (`_planSpend`, `_quoteSpend`, `_spend`, option typedefs, `quoteSwidge`/`swidge` JSDoc), `src/utils.js` (`impliedSwapType`), `src/addresses.js` (`isNearImplicitAccount`), `types/src/near-intents-swidge-protocol.d.ts`, `tests/confidential-spend.test.js`, `tests/confidential-shield.test.js`, `tests/readme-examples.test.js`, `tests/types/usage.ts`, `tests/bare/packed-flow.js`, `examples/private-send.js`, `examples/bridge.js`. Method: each of the six skills run by an independent reviewer over the diff (reading the skill in full), fixes, then a second independent run of the four skills that had findings.
+
+| Skill | First pass | Fixed in | Second pass | Now |
+|---|---|---|---|---|
+| wdk-review-module | 1 (M3: a spend with `useMaxAmount` and `toTokenAmount` became an exact-out quote for the held input amount) | `fixes from the WDK skill run` | 0 | 0 FAIL. M3, M4 (exact-out balance check before the deposit address is marked used), M5, M8, M10, M17, M22 to M25 PASS. M18 stays Cannot comply. |
+| wdk-review-errors | 0 | | not rerun | 0. New throws are `ValueError` and `SwidgeError` `INSUFFICIENT_TOKEN_BALANCE`, both declared by `quoteSwidge` and `swidge`; every new `@throws` reachable. |
+| wdk-review-dts | 0 | | not rerun (d.ts edits mirrored after) | 0. `toIntentsBalance` and the changed texts and `@throws` mirrored in `types/`; no new public type; new helpers `@internal`. `check:types` passes. |
+| wdk-review-jsdocs | 7 (R17 merged tags x2, R25 inline object, R32 rationale x2, R28 x2) plus a merged `SwidgeError` tag | `fixes from the WDK skill run` | 2 (R25 repeated literal union, R28 tautology) | 0 after `fixes from the WDK skill recheck` (`ExactSwapType` alias, `SpendPlan.swapType` text). |
+| wdk-review-tests | 7 (R1 EIP-55 re-implemented in the test, R2, R3, R6, R11 swidge rows, naming, constants placement) | `fixes from the WDK skill run` | 3 (shield `swidge` FLEX_INPUT row missing, option B test ran two example functions, one constant at describe scope) | 0 after `fixes from the WDK skill recheck`. EIP-55 checked with the spec's test vector; every new `@throws` tested through `quoteSwidge` and `swidge`. |
+| code-of-conduct | 5 (C001 duplicated swap type check, duplicated regexes and `slice(2)`, flag argument, nested ternary; C004 `string` swap type) | `fixes from the WDK skill run` | 0 | 0. P001 (one PR per feature) noted: the slices are local branches with small commits; split per feature if submitted as PRs. Protocol file 2,586 lines (2,516 at shield/s3). |
+
+Totals: first pass 20 findings, second pass 5, now 0 new (M18 stays Cannot comply).
+
+Coverage on shield/s4 (`npm run test:coverage`): 99.38% lines, 97.51% branches (thresholds 99 / 94). `npm test`: 1107 passed (1055 before the slices; 5 slice 3 tests changed to the lifted refusals; 52 added in the spend, shield and README example tests). `npm run lint`, `npm run check:types`, `npm run test:bare` and `npm run test:bare-packed` (now with a private send quote) pass.
+
+Safety rules of the slices, each tested: the signed amount is the quote's `amountIn` and the receiver its deposit address for every variant (an exact-out intent for the requested output, and a private send intent paying the recipient directly, are refused with nothing signed); exact-out never signs when the balance read is below the quoted input; owner id recipients are checked before any request; `toIntentsBalance` makes zero requests; no live call (synthetic echoes signed with the test key).
+
 ## Cannot comply
 
 These rules cannot be met without breaking a hard safety rule. The safety rule is kept; each item goes to Tether as a question.
@@ -219,4 +238,5 @@ Nothing else is left as FAIL. Open with Tether, not violations: P002 consensus o
 - shield/s1: the NEAR Confidential Balance access token lives only in a closure in the per-account `WeakMap`, and is never in results, errors or `JSON.stringify(protocol)` (test confidential-balance > should keep the access token out of the result and the serialised protocol).
 - shield/s2: a shield is one quote and one send with the same balance checks; `createShieldDeposit` sends nothing; Bitcoin stays fail-closed (see "NEAR Confidential Balance slice 2").
 - shield/s3: a spend reads the balance fresh before its one live quote, marks the deposit address used before generate-intent, signs only a payload the verifier passed, and calls generate-intent and submit-intent once each; a submission without a clear refusal is `INTENT_OUTCOME_UNKNOWN` with `id` (see "NEAR Confidential Balance slice 3").
+- shield/s4: spend variants keep the intent check (signed amount = `amountIn`, receiver = deposit address); exact-out checks the balance against the quoted input before generate-intent; a mix of amount options and a recipient that is not an owner id are refused before any request; moving to the public NEAR Intents balance is refused (see "NEAR Confidential Balance slices 4, 5 and 6").
 - No network in unit tests; no push.

@@ -335,8 +335,8 @@ Brief: Tyler's slice 3 brief, with `../shielding-build-plan.md` sections 1, 2 (2
 |---|---|---|---|
 | `fromConfidentialBalance` on `quoteSwidge` and `swidge`; CONFIDENTIAL_INTENTS deposit and refund, owner id as `refundTo` | done | `P:quoteSwidge`, `P:swidge` (branch first), `P:_spendOwner`, `src/confidential-spend.js:buildSpendRequest` | request bodies asserted exactly for EVM, Solana and Tron owners |
 | Targets DESTINATION_CHAIN (withdraw: `toChain`, `toToken`, `recipient`) and CONFIDENTIAL_INTENTS (private swap) | done | `buildSpendRequest` | withdraw and private swap, dry and live; `toToken` by asset id or on `toChain` |
-| Private send to another owner (S5: docs and owner id validation on top) | refused for now | `buildSpendRequest` (`ValueError`) | "a private swap to another owner" |
-| INTENTS target (S4) | not built | | |
+| Private send to another owner (S5: docs and owner id validation on top) | refused in S3; done in S5 (see below) | `buildSpendRequest` (`ValueError`) | "a private swap to another owner" |
+| INTENTS target (S4) | not built; refused with `toIntentsBalance` in S4 (see below) | | |
 | Session token as Bearer; dry quote always allowed for the preview | done | `P:_requestQuote` (session path also for `depositType` CONFIDENTIAL_INTENTS), `P:_quoteSpend` | Bearer with a session, none without; read-only owner quotes |
 | Echo checks as for other quotes | done | unchanged `verifyQuoteResponse` (`depositType`, `refundType`, `refundTo`, `recipientType` were already echoed fields) | QUOTE_MISMATCH for each of the four |
 | `swidge`: fresh balance read first, short balance a typed error before the live quote | done | `readBalancesWithSession`, `checkPrivateBalance` | INSUFFICIENT_TOKEN_BALANCE (short, and token not held) with only tokens and balances requested |
@@ -382,6 +382,44 @@ Unverified until a live test (L3 private swap, L4 withdraw):
 - tip191 and raw_ed25519 intents end to end (L6, L7); only erc191 is in the first live run.
 - App fees on spend quotes: still sent and echo-checked; if 1Click drops them for confidential swaps the quote fails closed with `QUOTE_MISMATCH` (as for shields).
 - The confidential fee: read from the quote (`withdrawFee` and the amounts); its schedule (Q4) is not published.
+
+## NEAR Confidential Balance slices 4, 5 and 6 (branch shield/s4, 2026-12-16)
+
+Brief: Tyler's slices 4 to 6 brief, with `../shielding-build-plan.md` sections 1 to 4 and 6, `../shielding-decisions.md`, `../shielding-research2.md` (F3 to F5), and the open points of slice 3. Branch from shield/s3; main untouched. Skill results: `REVIEW-WDK.md`, "NEAR Confidential Balance slices 4, 5 and 6".
+
+| Requirement | Status | Where | Tests (`confidential-spend.test.js` unless named) |
+|---|---|---|---|
+| S4 exact-out spend (`EXACT_OUTPUT`), only if the verifier still binds the signed amount to `amountIn` and the receiver to the deposit address | done | `src/confidential-spend.js:checkSpendOptions`, `buildSpendRequest` (swap type), `P:_planSpend`, `P:_spend` (`requirePrivateBalance` before, `checkQuotedInputCovered` after the quote); verifier unchanged | exact-out quote and withdraw (signed amount = quoted input); an intent for the requested output instead of `amountIn` refused, nothing signed; balance below the quoted input after the quote; none held before |
+| S4 max. spend | done (`swidge` only) | `P:_spend` (whole balance from the fresh read, exact-in) | whole balance spent; none held; `quoteSwidge` refuses it |
+| S4 min. output guard for withdraws and private swaps (and sends) | done (was already in the spend path; now tested for each) | `P:_checkMinAmountOut` in `_quoteSpend` and `_spend` before generate-intent | private swap quote and swidge stopped before the intent; a guard the quote meets passes |
+| S4 unshield to the public Intents balance: not built | done (refused) | `src/confidential-spend.js:refuseIntentsBalance` called first in `quoteSwidge` and `swidge`; README "Not supported", API-SPEC 11.14 | `toIntentsBalance` on spend and plain quote/swidge: `ValueError`, zero requests; `false` ignored |
+| S5 private send: owner id validation before any request | done | `src/confidential-signers.js:parseOwnerId` (0x + 40 hex with EIP-55 when mixed case; 64 lowercase hex), `checkSpendOptions` | Tron base58, Solana base58, wrong EIP-55, upper-case 64 hex, NEAR name, 39 hex: zero requests, on `quoteSwidge` and `swidge`; EIP-55 test vector accepted and sent in lower case |
+| S5 self send only with another asset; same asset in and out for a transfer | done | `balanceRecipient` | self send of the same asset refused (no-op); another owner with another asset refused |
+| S5 same verifier and signing path as S3 | done | unchanged `generateSpendIntent`, `submitSpendIntent` | EVM to Solana, Solana to EVM, Tron to Solana, EVM to Tron: signatures verified independently; receiver = recipient instead of deposit address refused |
+| S5 docs: shield amounts and timing public, only as private as 1Click, recipient must control the id | done | README "Private send", API-SPEC 11.13, `examples/private-send.js` | readme-examples > private send |
+| S6 bridge style A and B, default recommendation, extras of B, fees only "the quote shows them" | done | README "Bridge style", API-SPEC 11.15, `examples/bridge.js` | readme-examples > bridge style (option A; option B step 1 and step 2) |
+| Types, exports, API-SPEC, README, CHANGELOG, AGENTS, packed Bare flow with a private send quote | done | `types/src/near-intents-swidge-protocol.d.ts` (`toIntentsBalance`, texts, `@throws`); no new export (no new public type); `tests/bare/packed-flow.js` | check:types; test:bare-packed |
+
+Plan points that were unclear, and the safer reading taken:
+
+- Which option refuses `INTENTS` (brief: "make the option throw"): no option existed, so the new boolean `toIntentsBalance` documents the move and throws `ValueError` before any request, on every `quoteSwidge` and `swidge` (not only spends). The brief names "1Click's Agent API"; research2 says the refusal is in the NEAR Intents Agent API, a different product, and that 1Click's support for the route is open (Q5). The docs say exactly that.
+- Max. amount on `quoteSwidge`: a max. spend needs the balance, and a spend preview needs no session and reads no balance (and with `cacheSession: false` reading it would sign). Taken: refused on `quoteSwidge` with `ValueError`, supported on `swidge` only. No `getMaxSwidgeAmount` for the balance: `getConfidentialBalances()` already gives the amount.
+- Exact-out balance check: the input is unknown before the live quote. Taken: the balance must hold some of `fromToken` before the quote (no deposit address for an empty balance) and at least the quoted `amountIn` after it, before generate-intent; the read is not repeated.
+- Mixed amount options on a spend (found by the module skill): `useMaxAmount` with `toTokenAmount` made the held input amount the exact-out output. Taken: more than one amount option throws `ValueError` before any request (a value check documented by `@throws`, C005). The non-spend path is unchanged (it resolves the mix as before; outside this brief).
+- "Self send is allowed only when the recipient equals the owner id and the same asset (reject a no-op)": read as "a recipient equal to the owner id is a private swap; with the same asset it is a no-op and is refused".
+- "Same asset in and out when the quote is a transfer": a send to another owner must keep the token; a swap into another owner's balance is refused (unverified flow; near.com classifies same asset as a transfer).
+- Owner id case: owner ids are lowercase. Taken: lowercase accepted; for 0x ids, all upper case is accepted (EIP-55 treats single case as unchecked) and mixed case must pass EIP-55; 64-hex ids must be lowercase. The id is sent in lowercase. An EVM and a Tron owner id have the same form; the module cannot tell them apart and does not check that the id ever signed in.
+- Shield into another owner's balance: still refused (S2); the brief scopes S5 to spends.
+- Bridge option B example withdraws USDT held as `nep141:eth-0xdac...omft.near` (the asset a shield of Ethereum USDT with the same token keeps). Fees: no figures, "the quote shows them".
+- Existing tests: 5 slice 3 tests encoded the refusals S4 and S5 lift (`toTokenAmount`, `useMaxAmount` on `swidge`, the FLEX_INPUT message, a private swap to another owner). They were changed to the new behaviour; none was deleted without a replacement.
+
+Unverified until a live test:
+
+- That 1Click generates the transfer of `amountIn` for an `EXACT_OUTPUT` spend quote, and refunds the unused input into the balance (`refundType` `CONFIDENTIAL_INTENTS`).
+- That 1Click accepts `CONFIDENTIAL_INTENTS` to `CONFIDENTIAL_INTENTS` with another owner id (L6), and what generate-intent returns for it (assumed the same `imt:` transfer to the deposit address).
+- That a Solana or Tron owner id as recipient works (only the formats are checked).
+- That the balance credited by a shield of Ethereum USDT is `nep141:eth-0xdac...omft.near` (bridge option B example).
+- Q5: whether `CONFIDENTIAL_INTENTS` to `INTENTS` stays for 1Click partners.
 
 ## Out of scope for code
 
