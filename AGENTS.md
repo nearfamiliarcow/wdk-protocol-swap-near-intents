@@ -12,6 +12,7 @@ WDK swidge module for NEAR Intents (1Click API). Package `@defuse-protocol/wdk-p
 ## Layout
 - `index.js` / `bare.js`: entry points (Node / Bare via `bare-wdk-runtime`).
 - `src/near-intents-swidge-protocol.js`: the protocol (quoteSwidge, swidge, getSwidgeStatus, getSupportedChains, getSupportedTokens, and the NEAR Confidential Balance methods).
+- `src/confidential-balance.js`: the NEAR Confidential Balance flows behind the protocol methods (config check, owner, sign-in, session token, balance read).
 - `src/confidential-signers.js`, `src/intents-nonce.js`, `src/confidential-session.js`: NEAR Confidential Balance owner id and `account.sign` payload signing per family, the versioned intents nonce and sign-in payload, and the per-account session store (a `WeakMap` keyed by the account; the token lives in a closure, never on the instance).
 - `src/wallet-errors.js`: maps wallet errors to the declared errors of each public method (`walletError`, `wrapSendError`, the contract lists).
 - `src/balances.js`: balance reads, the balance check before and after the live quote, the network fee estimate and the max. amount.

@@ -31,8 +31,6 @@ import { DisposalError, ProviderErrorReason, TimeoutError } from '@tetherto/wdk-
 
 import OneClickClient from './one-click-client.js'
 import {
-  ConfidentialSwapError,
-  ConfidentialSwapErrorReason,
   NearIntentsErrorReason,
   OneClickApiError,
   OneClickRequestError,
@@ -41,12 +39,15 @@ import {
   QuoteVerificationErrorReason,
   WaitAbortedError,
   balanceErrorReason,
-  copyApiDetails,
-  mapAuthRejection
+  copyApiDetails
 } from './errors.js'
-import { getOwner, getSigningStandard, hasSigningStandard, signPayload } from './confidential-signers.js'
-import { DEFAULT_NONCE_SALT, buildAuthPayload } from './intents-nonce.js'
-import { dropIfDisposed, dropSession, readSession, saveSession } from './confidential-session.js'
+import { dropSession, saveSession } from './confidential-session.js'
+import {
+  getConfidentialOwner,
+  openConfidentialSession,
+  readConfidentialBalances,
+  validateConfidentialBalanceConfig
+} from './confidential-balance.js'
 import { buildReferral, validateAppFees } from './referral.js'
 import { DEFAULT_QUOTE_SIGNING_PUBLIC_KEY, isValidPublicKey } from './quote-signature.js'
 import {
@@ -103,8 +104,7 @@ import {
 /** @typedef {import('./fees.js').FeeCaps} FeeCaps */
 /** @typedef {import('./source-chain.js').SourceChainCache} SourceChainCache */
 /** @typedef {import('./errors.js').DepositErrorDetails} DepositErrorDetails */
-/** @typedef {import('./confidential-signers.js').ConfidentialOwner} ConfidentialOwner */
-/** @typedef {import('./confidential-session.js').SessionGrant} SessionGrant */
+/** @typedef {import('./confidential-balance.js').ConfidentialRequest} ConfidentialRequest */
 
 /**
  * An app fee charged on a swidge, as sent to and returned by 1Click.
@@ -568,15 +568,6 @@ const DEFAULT_WAIT_TIMEOUT_MS = 60 * 60 * 1000
 /** How long waitForCompletion counts a 404 as pending by default: 2 minutes. */
 const DEFAULT_NOT_FOUND_GRACE_MS = 120_000
 
-/** The default validity of the signed authentication payload: 5 minutes. */
-const DEFAULT_SESSION_DEADLINE_MS = 300_000
-
-/** The longest validity of the signed authentication payload: 1 hour. */
-const MAX_SESSION_DEADLINE_MS = 3_600_000
-
-/** How long before its expiry an access token is no longer used: 30 seconds. */
-const SESSION_EXPIRY_MARGIN_MS = 30_000
-
 /** The statuses after which a swidge cannot change any more. */
 const FINAL_STATUSES = new Set(['completed', 'refunded', 'failed', 'expired'])
 
@@ -892,13 +883,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
      */
     this._sourceChainCache = {}
 
-    const { sessionDeadlineMs, nonceSalt } = config.confidentialBalance ?? {}
-    if (sessionDeadlineMs !== undefined && !(Number.isSafeInteger(sessionDeadlineMs) && sessionDeadlineMs > 0 && sessionDeadlineMs <= MAX_SESSION_DEADLINE_MS)) {
-      throw new ValueError(`The 'confidentialBalance.sessionDeadlineMs' option must be an integer from 1 to ${MAX_SESSION_DEADLINE_MS} (ms).`)
-    }
-    if (nonceSalt !== undefined && !/^[0-9a-f]{8}$/i.test(nonceSalt)) {
-      throw new ValueError("The 'confidentialBalance.nonceSalt' option must be 8 hex characters, e.g. 'e110f317'.")
-    }
+    validateConfidentialBalanceConfig(config.confidentialBalance)
   }
 
   /**
@@ -1424,7 +1409,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {UnsupportedOperationError} If the account has no NEAR Confidential Balance signing standard: ERC-4337 smart accounts and Bitcoin, TON, Aptos or unknown accounts.
    */
   async getConfidentialAccountId () {
-    const { accountId } = await this._getConfidentialOwner('getConfidentialAccountId')
+    const { accountId } = await getConfidentialOwner(this._account, 'getConfidentialAccountId')
     return accountId
   }
 
@@ -1453,7 +1438,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @see https://docs.near-intents.org/integration/distribution-channels/1click-api/authentication
    */
   async authenticateConfidentialBalance () {
-    const session = await this._openConfidentialSession('authenticateConfidentialBalance')
+    const session = await openConfidentialSession(this._confidentialRequest('authenticateConfidentialBalance'))
     if (this._config.confidentialBalance?.cacheSession !== false) {
       saveSession(/** @type {IWalletAccount} */ (this._account), session)
     }
@@ -1481,37 +1466,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ProviderError} Only with 'cacheSession' false: if the wallet fails to sign, or returns a signature in an unexpected format (reason INTENT_SIGN_FAILED).
    */
   async getConfidentialBalances () {
-    const account = this._account
-
-    if (account !== undefined && !hasSigningStandard(account)) {
-      throw new ConfidentialSwapError('This account has no NEAR Confidential Balance: only EVM, Solana and Tron accounts can own one. Nothing was sent.', {
-        reason: ConfidentialSwapErrorReason.OWNER_UNSUPPORTED
-      })
-    }
-
-    if (account !== undefined && dropIfDisposed(account)) {
-      throw new DisposalError('The account has been disposed; its NEAR Confidential Balance session was dropped. Nothing was sent.')
-    }
-
-    const accessToken = this._config.confidentialBalance?.cacheSession === false
-      ? (await this._openConfidentialSession('getConfidentialBalances')).accessToken
-      : this._sessionToken(account)
-
-    let entries
-    try {
-      entries = await this._client.getAccountBalances(accessToken)
-    } catch (error) {
-      if (!(error instanceof OneClickApiError) || error.status !== 401) throw error
-
-      if (account !== undefined) dropSession(account)
-      throw copyApiDetails(new ConfidentialSwapError('1Click no longer accepts the NEAR Confidential Balance session of this account: call authenticateConfidentialBalance() again.', {
-        reason: ConfidentialSwapErrorReason.SESSION_EXPIRED, cause: error
-      }), error)
-    }
-
-    return entries
-      .filter(entry => entry.source === 'private')
-      .map(entry => ({ token: entry.tokenId, amount: BigInt(entry.available) }))
+    return readConfidentialBalances(this._confidentialRequest('getConfidentialBalances'))
   }
 
   /**
@@ -1525,91 +1480,14 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
   }
 
   /**
-   * Returns the NEAR Confidential Balance owner of the bound account.
+   * Returns the account, client, settings and method of a NEAR Confidential Balance request.
    *
    * @private
    * @param {string} method - The calling public method, named in the errors.
-   * @returns {Promise<ConfidentialOwner>} The owner: signing standard, address and owner id.
-   * @throws {ReadOnlyAccountRequiredError} If no account is bound.
-   * @throws {UnsupportedOperationError} If the account has no NEAR Confidential Balance signing standard.
+   * @returns {ConfidentialRequest} The request context.
    */
-  async _getConfidentialOwner (method) {
-    if (this._account === undefined) {
-      throw new ReadOnlyAccountRequiredError(`${method}() requires a wallet account.`)
-    }
-
-    return getOwner(this._account, getSigningStandard(this._account, method))
-  }
-
-  /**
-   * Signs an authentication payload with the bound account and exchanges it with 1Click for a
-   * User-Session access token. Stores nothing.
-   *
-   * @private
-   * @param {string} method - The calling public method, named in the errors.
-   * @returns {Promise<SessionGrant>} The owner id, standard, expiry and access token of the new session.
-   */
-  async _openConfidentialSession (method) {
-    const account = /** @type {IWalletAccount | undefined} */ (this._account)
-    if (account === undefined || typeof account.sign !== 'function') {
-      throw new AccountRequiredError(`${method}() requires a wallet account that can sign (not read-only).`)
-    }
-
-    if (dropIfDisposed(account)) {
-      throw new DisposalError('The account has been disposed. Nothing was signed.')
-    }
-
-    const owner = await this._getConfidentialOwner(method)
-    const settings = this._config.confidentialBalance ?? {}
-    const startMs = Date.now()
-    const payload = buildAuthPayload({
-      signerId: owner.accountId,
-      salt: settings.nonceSalt ?? DEFAULT_NONCE_SALT,
-      deadlineMs: startMs + (settings.sessionDeadlineMs ?? DEFAULT_SESSION_DEADLINE_MS),
-      startMs
-    })
-
-    const signedData = await signPayload(account, owner, payload)
-
-    let token
-    try {
-      token = await this._client.authenticate(signedData)
-    } catch (error) {
-      throw mapAuthRejection(error)
-    }
-
-    return {
-      accountId: owner.accountId,
-      standard: owner.standard,
-      expiresAtMs: Date.now() + token.expiresIn * MS_PER_SECOND,
-      accessToken: token.accessToken
-    }
-  }
-
-  /**
-   * Returns the access token of the bound account's session, if it is still valid.
-   *
-   * @private
-   * @param {IWalletAccountReadOnly} [account] - The bound account, if any (default: none, no session).
-   * @returns {string} The access token.
-   * @throws {ConfidentialSwapError} If there is no account or no session (reason CONFIDENTIAL_SESSION_REQUIRED), or the session expires within 30 seconds (CONFIDENTIAL_SESSION_EXPIRED; the session is dropped).
-   */
-  _sessionToken (account) {
-    const session = account === undefined ? undefined : findOptional(() => readSession(account))
-    if (session === undefined) {
-      throw new ConfidentialSwapError('This account has no NEAR Confidential Balance session: call authenticateConfidentialBalance() first. Nothing was sent.', {
-        reason: ConfidentialSwapErrorReason.SESSION_REQUIRED
-      })
-    }
-
-    if (Date.now() >= session.expiresAtMs - SESSION_EXPIRY_MARGIN_MS) {
-      dropSession(/** @type {IWalletAccountReadOnly} */ (account))
-      throw new ConfidentialSwapError('The NEAR Confidential Balance session of this account has expired: call authenticateConfidentialBalance() again. Nothing was sent.', {
-        reason: ConfidentialSwapErrorReason.SESSION_EXPIRED
-      })
-    }
-
-    return session.accessToken()
+  _confidentialRequest (method) {
+    return { account: this._account, client: this._client, settings: this._config.confidentialBalance ?? {}, method }
   }
 
   /**
