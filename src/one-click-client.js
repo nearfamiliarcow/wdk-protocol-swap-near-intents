@@ -19,11 +19,12 @@ import { ValueError } from '@tetherto/wdk-wallet/protocols'
 
 import { MS_PER_SECOND } from './constants.js'
 import { NearIntentsErrorReason, OneClickApiError, OneClickRequestError, truncateBody } from './errors.js'
-import { sleep, toIntegerOption } from './utils.js'
+import { asRecord, sleep, toIntegerOption } from './utils.js'
 
 /** @typedef {import('./near-intents-swidge-protocol.js').OneClickQuoteRequest} OneClickQuoteRequest */
 /** @typedef {import('./near-intents-swidge-protocol.js').OneClickQuoteResponse} OneClickQuoteResponse */
 /** @typedef {import('./errors.js').OneClickApiPath} OneClickApiPath */
+/** @typedef {import('./confidential-signers.js').SignedPayload} SignedPayload */
 
 /**
  * A fetch implementation with the signature of the global `fetch`.
@@ -106,6 +107,34 @@ import { sleep, toIntegerOption } from './utils.js'
  */
 
 /**
+ * The body of a NEAR Confidential Balance authentication (POST /v0/auth/authenticate).
+ *
+ * @internal
+ * @typedef {Object} OneClickAuthenticateRequest
+ * @property {SignedPayload} signedData - The authentication payload, signed by the account.
+ */
+
+/**
+ * The User-Session access token 1Click issued, as far as the module keeps it. The refresh token
+ * of the response is dropped.
+ *
+ * @internal
+ * @typedef {Object} OneClickAccessToken
+ * @property {string} accessToken - The User-Session access token.
+ * @property {number} expiresIn - How long the access token is valid, in seconds.
+ */
+
+/**
+ * A NEAR Confidential Balance entry (GET /v0/account/balances).
+ *
+ * @internal
+ * @typedef {Object} OneClickBalanceEntry
+ * @property {string} tokenId - The 1Click asset id of the token.
+ * @property {string} available - The available amount, in base units, as a decimal string.
+ * @property {string} source - The balance source: 'private'.
+ */
+
+/**
  * An abort signal that fires after a timeout, with a function that releases its timer.
  *
  * @internal
@@ -119,9 +148,12 @@ import { sleep, toIntegerOption } from './utils.js'
  *
  * @internal
  * @typedef {Object} OneClickRequestOptions
- * @property {OneClickQuoteRequest | OneClickDepositSubmitRequest} [body] - The request body, sent as JSON.
+ * @property {OneClickQuoteRequest | OneClickDepositSubmitRequest | OneClickAuthenticateRequest} [body] - The request body, sent as JSON.
  * @property {string} [query] - The url-encoded query string, without the leading '?'.
  * @property {number} [timeoutMs] - The timeout of the request, in milliseconds (default: the client's timeout).
+ * @property {string} [bearer] - A User-Session access token, sent as 'Authorization: Bearer <token>' (default: none).
+ * @property {string[]} [secrets] - Values removed from every error of the request, like the API key (default: none).
+ * @property {boolean} [privateResponse] - True if a successful response holds private data: an error about its body carries neither the body nor the parse error (default: false).
  */
 
 /**
@@ -168,6 +200,20 @@ const MAX_RETRY_DELAY_MS = 5_000
 const RETRYABLE = new WeakSet()
 
 /**
+ * Tells whether a value of a balances response is a well-formed balance entry: a non-empty
+ * 'tokenId', an integer string 'available' and a string 'source'.
+ *
+ * @param {unknown} value - An element of the 'balances' list.
+ * @returns {boolean} True if the entry has the expected shape.
+ */
+function isBalanceEntry (value) {
+  const { tokenId, available, source } = asRecord(value)
+  return typeof tokenId === 'string' && tokenId !== '' &&
+    typeof available === 'string' && /^\d+$/.test(available) &&
+    typeof source === 'string'
+}
+
+/**
  * Creates an abort signal that fires after the given time. Uses `AbortSignal.timeout` when
  * the runtime has it, and falls back to an `AbortController` with `setTimeout` otherwise.
  *
@@ -191,7 +237,8 @@ export function createTimeoutSignal (ms) {
  * key are keyless; POST requests are never retried.
  *
  * The API key never appears in the object's enumerable properties, in `JSON.stringify`
- * output or in error messages.
+ * output or in error messages; neither do the signatures and access tokens of NEAR
+ * Confidential Balance requests, which the client never stores.
  *
  * @internal
  */
@@ -349,12 +396,65 @@ export default class OneClickClient {
   }
 
   /**
+   * Opens a NEAR Confidential Balance session with a signed authentication payload (POST
+   * /v0/auth/authenticate). Never retried. The signature and the issued tokens never appear in
+   * errors; the refresh token is dropped.
+   *
+   * @param {SignedPayload} signedData - The authentication payload, signed by the account.
+   * @returns {Promise<OneClickAccessToken>} The access token and its lifetime.
+   * @throws {OneClickRequestError} If 1Click rejects the request as invalid (HTTP 400 or 422).
+   * @throws {OneClickApiError} If the request fails with an error.
+   * @throws {OneClickApiError} If the response has no access token or no positive lifetime.
+   */
+  async authenticate (signedData) {
+    const path = '/v0/auth/authenticate'
+    const response = asRecord(await this._request('POST', path, {
+      body: { signedData },
+      secrets: [signedData.signature],
+      privateResponse: true
+    }))
+
+    const { accessToken, expiresIn } = response
+    if (typeof accessToken !== 'string' || accessToken === '' || typeof expiresIn !== 'number' || !(expiresIn > 0)) {
+      throw this._invalidResponse('POST', path, 'expected an access token and a positive expiresIn')
+    }
+
+    return { accessToken, expiresIn }
+  }
+
+  /**
+   * Fetches the NEAR Confidential Balance of a session (GET /v0/account/balances), with the
+   * access token sent as 'Authorization: Bearer <token>'. Retried like every GET request. The
+   * access token never appears in errors.
+   *
+   * @param {string} accessToken - The User-Session access token.
+   * @returns {Promise<OneClickBalanceEntry[]>} The balance entries, as 1Click returns them, checked for shape.
+   * @throws {OneClickApiError} If the request fails with an error (HTTP 401 for an invalid or expired token).
+   * @throws {OneClickApiError} If the response is not a list of balance entries.
+   */
+  async getAccountBalances (accessToken) {
+    const path = '/v0/account/balances'
+    const response = asRecord(await this._request('GET', path, {
+      bearer: accessToken,
+      secrets: [accessToken],
+      privateResponse: true
+    }))
+
+    const balances = response.balances
+    if (!Array.isArray(balances) || !balances.every(isBalanceEntry)) {
+      throw this._invalidResponse('GET', path, 'expected a list of balance entries')
+    }
+
+    return /** @type {OneClickBalanceEntry[]} */ (balances)
+  }
+
+  /**
    * Performs a request with timeout and, for GET only, bounded retries with backoff.
    *
    * @private
    * @param {'GET' | 'POST'} method - The HTTP method of the request; only GET requests are retried.
    * @param {OneClickApiPath} path - The API path (e.g., '/v0/quote').
-   * @param {OneClickRequestOptions} [options] - The body, query and timeout of the request.
+   * @param {OneClickRequestOptions} [options] - The body, query, timeout, access token and secrets of the request.
    * @returns {Promise<unknown>} The parsed JSON body of the response.
    */
   async _request (method, path, options = {}) {
@@ -379,17 +479,18 @@ export default class OneClickClient {
    * @private
    * @param {'GET' | 'POST'} method - The HTTP method of the request.
    * @param {OneClickApiPath} path - The API path (e.g., '/v0/quote').
-   * @param {OneClickRequestOptions} options - The body, query and timeout of the request.
+   * @param {OneClickRequestOptions} options - The body, query, timeout, access token and secrets of the request.
    * @returns {Promise<unknown>} The parsed JSON body of the response.
    * @throws {OneClickApiError} If the request fails with an error.
    * @throws {OneClickRequestError} If 1Click rejects the request as invalid (HTTP 400 or 422).
    */
-  async _attempt (method, path, { body, query, timeoutMs = this.timeoutMs }) {
+  async _attempt (method, path, { body, query, timeoutMs = this.timeoutMs, bearer, secrets = [], privateResponse = false }) {
     const url = `${this.baseUrl}${path}${query ? `?${query}` : ''}`
 
     /** @type {Record<string, string>} */
     const headers = { Accept: 'application/json' }
     if (this.#apiKey !== undefined) headers['X-API-Key'] = this.#apiKey
+    if (bearer !== undefined) headers.Authorization = `Bearer ${bearer}`
 
     /** @type {RequestInit} */
     const init = { method, headers }
@@ -427,14 +528,14 @@ export default class OneClickClient {
     } catch (cause) {
       if (signal.aborted) {
         const error = new OneClickApiError(`1Click API ${method} ${path} timed out after ${timeoutMs} ms.`, {
-          reason: ProviderErrorReason.REQUEST_TIMEOUT, method, path, cause: this._scrubCause(cause)
+          reason: ProviderErrorReason.REQUEST_TIMEOUT, method, path, cause: this._scrubCause(cause, secrets)
         })
         RETRYABLE.add(error)
         throw error
       }
 
       const error = new OneClickApiError(`1Click API ${method} ${path} could not be reached.`, {
-        reason: ProviderErrorReason.NETWORK_ERROR, method, path, cause: this._scrubCause(cause)
+        reason: ProviderErrorReason.NETWORK_ERROR, method, path, cause: this._scrubCause(cause, secrets)
       })
       RETRYABLE.add(error)
       throw error
@@ -442,7 +543,7 @@ export default class OneClickClient {
       clear()
     }
 
-    const safeText = this._scrub(text)
+    const safeText = this._scrub(text, secrets)
 
     if (status < 200 || status >= 300) {
       throw this._httpError(method, path, status, safeText, retryAfter)
@@ -451,6 +552,9 @@ export default class OneClickClient {
     try {
       return JSON.parse(safeText)
     } catch (cause) {
+      // A private body (session tokens, balances) stays off the error, and so does the parse
+      // error, whose message may quote the body.
+      if (privateResponse) throw this._invalidResponse(method, path, 'the body is not valid JSON', status)
       throw this._invalidResponse(method, path, 'the body is not valid JSON', status, safeText, cause)
     }
   }
@@ -522,28 +626,35 @@ export default class OneClickClient {
   }
 
   /**
-   * Removes the API key from a string, in case a proxy or the API echoes it.
+   * Removes the API key and the secrets of a request from a string, in case a proxy or the API
+   * echoes them.
    *
    * @private
    * @param {string} text - The text to scrub.
-   * @returns {string} The text, with every occurrence of the API key replaced by '[redacted]'.
+   * @param {string[]} [secrets] - The secrets of the request: a signature or an access token (default: none).
+   * @returns {string} The text, with every occurrence of the API key and of each secret replaced by '[redacted]'.
    */
-  _scrub (text) {
-    if (this.#apiKey === undefined || !text.includes(this.#apiKey)) return text
-    return text.split(this.#apiKey).join('[redacted]')
+  _scrub (text, secrets = []) {
+    let result = text
+    for (const secret of [this.#apiKey, ...secrets]) {
+      if (secret && result.includes(secret)) result = result.split(secret).join('[redacted]')
+    }
+    return result
   }
 
   /**
-   * Keeps the cause of a transport error, unless its message contains the API key.
+   * Keeps the cause of a transport error, unless its message contains the API key or a secret of
+   * the request.
    *
    * @private
    * @param {unknown} cause - The error raised by the transport.
-   * @returns {unknown} The cause, or a new error with the API key removed from its message.
+   * @param {string[]} secrets - The secrets of the request: a signature or an access token.
+   * @returns {unknown} The cause, or a new error with the API key and the secrets removed from its message.
    */
-  _scrubCause (cause) {
+  _scrubCause (cause, secrets) {
     const message = /** @type {Error | undefined} */ (cause)?.message
-    if (this.#apiKey !== undefined && typeof message === 'string' && message.includes(this.#apiKey)) {
-      return new Error(this._scrub(message))
+    if (typeof message === 'string' && this._scrub(message, secrets) !== message) {
+      return new Error(this._scrub(message, secrets))
     }
     return cause
   }
