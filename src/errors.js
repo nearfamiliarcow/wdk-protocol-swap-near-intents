@@ -463,7 +463,9 @@ export const ConfidentialSwapErrorReason = {
   /** 1Click refused the signed authentication payload of the account. */
   AUTH_REJECTED: 'CONFIDENTIAL_AUTH_REJECTED',
   /** The account's wallet family has no signing standard for a NEAR Confidential Balance. */
-  OWNER_UNSUPPORTED: 'CONFIDENTIAL_OWNER_UNSUPPORTED'
+  OWNER_UNSUPPORTED: 'CONFIDENTIAL_OWNER_UNSUPPORTED',
+  /** A NEAR Confidential Balance flow was requested with a 'quoteProvider', which cannot carry the session token. */
+  QUOTE_PROVIDER_UNSUPPORTED: 'CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED'
 }
 
 /**

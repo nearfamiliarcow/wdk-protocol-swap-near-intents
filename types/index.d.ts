@@ -78,6 +78,8 @@ export type {
   OneClickQuoteRequest,
   OneClickQuoteResponse,
   QuoteProvider,
+  ShieldDeposit,
+  ShieldDepositOptions,
   SwidgeStatusListener,
   WaitForCompletionOptions
 } from './src/near-intents-swidge-protocol.js'

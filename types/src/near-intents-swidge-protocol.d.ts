@@ -19,6 +19,7 @@ import type {
   SwidgeCommonOptions,
   SwidgeExactInOptions,
   SwidgeExactOutOptions,
+  SwidgeFee,
   SwidgeProtocolConfig,
   SwidgeQuote,
   SwidgeResult,
@@ -69,10 +70,10 @@ export type OneClickQuoteRequest = {
   refundTo: string
   /** Where refunds are paid: always the source chain. */
   refundType: 'ORIGIN_CHAIN'
-  /** The address on the destination chain that receives the output. */
+  /** The address on the destination chain that receives the output, or the owner id of the NEAR Confidential Balance for a shield. */
   recipient: string
-  /** Where the output is paid: always the destination chain. */
-  recipientType: 'DESTINATION_CHAIN'
+  /** Where the output is paid: the destination chain, or a NEAR Confidential Balance ('CONFIDENTIAL_INTENTS') for a shield. */
+  recipientType: 'DESTINATION_CHAIN' | 'CONFIDENTIAL_INTENTS'
   /** When the deposit address stops accepting deposits (ISO 8601). */
   deadline: string
   /** The referral tag: 'tether-wdk' or '<appname>-tether-wdk'. */
@@ -256,6 +257,60 @@ export type NearIntentsSwidgeExtraOptions = {
   swapType?: NearIntentsSwapType
   /** True for a confidential ('basic') swap, false for a public one (default: the 'confidential' configuration). */
   confidential?: boolean
+  /** True to shield: deliver the output into the bound account's NEAR Confidential Balance instead of an address on 'toChain'; the deposit is sent from the account's chain as usual. Needs 'apiKey' or 'baseUrl', an exact-in amount, and a 'recipient' that is unset or the owner id (default: false). */
+  toConfidentialBalance?: boolean
+}
+
+/** The options of {@link NearIntentsSwidgeProtocol#createShieldDeposit}. */
+export type ShieldDepositOptions = {
+  /** The chain the deposit is paid on: a WDK blockchain name, 1Click chain id or EVM chain id. */
+  fromChain: string | number
+  /** The token paid: 'native', a contract address or a 1Click asset id on 'fromChain'. */
+  fromToken: string
+  /** The token the NEAR Confidential Balance receives: 'native', a contract address or a 1Click asset id on 'toChain'. */
+  toToken: string
+  /** The chain of 'toToken' (default: 'fromChain'). */
+  toChain?: string | number
+  /** The exact amount to pay, in base units. */
+  fromTokenAmount: number | bigint
+  /** The address on 'fromChain' that receives refunds: usually the paying account's address. */
+  refundAddress: string
+  /** The slippage tolerance, as a decimal from 0 to below 1 (default: the 'defaultSlippage' configuration, else 0.01). */
+  slippage?: number
+}
+
+/** A shield deposit: a live 1Click quote into the bound account's NEAR Confidential Balance, for another account or wallet to pay. */
+export type ShieldDeposit = {
+  /** The swidge id, for getSwidgeStatus and waitForCompletion: the deposit address, or '<address>#<memo>'. */
+  id: string
+  /** The one-time 1Click deposit address to pay. */
+  depositAddress: string
+  /** The memo the payment must carry, if the quote has one. */
+  depositMemo?: string
+  /** The 1Click id of the chain the payment is made on. */
+  fromChain: string
+  /** The 1Click asset id of the token to pay. */
+  fromToken: string
+  /** The contract address of the token to pay, or undefined for the native token. */
+  fromTokenAddress?: string
+  /** The exact amount to pay, in base units. */
+  amountIn: bigint
+  /** The 1Click asset id the NEAR Confidential Balance receives. */
+  toToken: string
+  /** The expected amount the NEAR Confidential Balance receives, in base units. */
+  toTokenAmount: bigint
+  /** The amount the NEAR Confidential Balance receives at least, after slippage, in base units. */
+  toTokenAmountMin: bigint
+  /** The owner id of the NEAR Confidential Balance that receives the output. */
+  recipient: string
+  /** The itemised 1Click and app fees; the payer's network fee is not included. */
+  fees: SwidgeFee[]
+  /** Unix timestamp (seconds) of the quote deadline; later payments are refunded. */
+  expiry: number
+  /** The 1Click correlation id, for support requests. */
+  correlationId?: string
+  /** The verified 1Click quote response. */
+  quoteResponse: OneClickQuoteResponse
 }
 
 /** The amount options of a max. send. */
@@ -560,6 +615,10 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * {@link getMaxSwidgeAmount}. Without 'apiKey', 'baseUrl' or 'quoteProvider', quotes are keyless
    * and public only. The quote request is never retried.
    *
+   * With 'toConfidentialBalance', the quote is a shield into the bound account's NEAR
+   * Confidential Balance (recipient type CONFIDENTIAL_INTENTS, recipient the owner id, swap type
+   * EXACT_INPUT); the account's session token, if it has a valid one, is sent with the quote.
+   *
    * @example
    * const quote = await protocol.quoteSwidge({
    *   fromToken: '0xdAC17F958D2ee523a2206206994597C13D831ec7', // USDT on Ethereum
@@ -567,15 +626,20 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    *   toChain: 'arbitrum',
    *   fromTokenAmount: 10_000_000n
    * })
-   * @param options - The tokens, chains and amount (exact-in, exact-out or max. send) to quote, and the optional recipient, refund address, slippage, min. output, swap type and confidentiality.
+   * @param options - The tokens, chains and amount (exact-in, exact-out or max. send) to quote, and the optional recipient, refund address, slippage, min. output, swap type, confidentiality and shield flag.
    * @returns The quoted swidge details: the input and output amounts, the itemised fees, the expiry, and the swap type, confidentiality and network fee estimate of the quote.
    * @throws {ReadOnlyAccountRequiredError} If no account is bound and the 'refundAddress' option is missing.
    * @throws {ReadOnlyAccountRequiredError} If 'useMaxAmount' is set and no account is bound.
+   * @throws {ReadOnlyAccountRequiredError} If 'toConfidentialBalance' is set and no account is bound.
    * @throws {ValueError} If the swidge options are not valid (including recipient and refund address formats).
+   * @throws {ValueError} If 'toConfidentialBalance' is set with 'toTokenAmount', a swap type other than EXACT_INPUT, 'confidential: false', or a 'recipient' other than the owner id.
    * @throws {OneClickRequestError} If 1Click rejects the request (unsupported pair, amount too low, invalid recipient).
    * @throws {InvalidTokenError} If the from or to token is not supported by 1Click on its chain.
    * @throws {QuoteVerificationError} If the quote is malformed (reason INVALID_RESPONSE), its signature is invalid (INVALID_SIGNATURE) or it does not match the request (QUOTE_MISMATCH).
    * @throws {ConfidentialSwapError} If 1Click refuses a confidential quote.
+   * @throws {ConfidentialSwapError} If 'toConfidentialBalance' is set with a 'quoteProvider' (reason CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED) or without 'apiKey' or 'baseUrl' (CONFIDENTIAL_AUTHENTICATION_REQUIRED); nothing is requested.
+   * @throws {ConfidentialSwapError} If 'toConfidentialBalance' is set and the account cannot own a NEAR Confidential Balance (reason CONFIDENTIAL_OWNER_UNSUPPORTED).
+   * @throws {ConfidentialSwapError} If 'toConfidentialBalance' is set and 1Click requires a NEAR Confidential Balance session for the quote (reason CONFIDENTIAL_SESSION_REQUIRED); call authenticateConfidentialBalance first.
    * @throws {ProviderError} If the 1Click API (or the quote provider) fails.
    * @throws {ProviderError} If an EVM account's provider fails to return its chain id (reason CHAIN_ID_READ_FAILED).
    * @throws {ProviderError} If the wallet fails the fee estimate with an error that is not a failed simulation of the deposit (a revert, a balance error, a transaction or transfer error): a ProviderError of the wallet passes through unchanged, any other error becomes a ProviderError with reason NETWORK_FEE_ESTIMATE_FAILED and the wallet's error as 'cause'.
@@ -601,17 +665,28 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * 'quoteProvider', quotes are keyless and public only. The quote and deposit-submit requests
    * are never retried.
    *
-   * @param options - The tokens, chains and amount (exact-in, exact-out or max. send) to swidge, and the optional recipient, refund address, slippage, min. output, swap type and confidentiality.
+   * With 'toConfidentialBalance', the swidge is a shield: the output goes into the bound
+   * account's NEAR Confidential Balance (recipient type CONFIDENTIAL_INTENTS, recipient the owner
+   * id, swap type EXACT_INPUT), and the deposit is sent from the account's chain with the same
+   * checks. The account's session token, if it has a valid one, is sent with the quote. Follow
+   * the shield with {@link getSwidgeStatus}, then read the balance with
+   * {@link getConfidentialBalances}.
+   *
+   * @param options - The tokens, chains and amount (exact-in, exact-out or max. send) to swidge, and the optional recipient, refund address, slippage, min. output, swap type, confidentiality and shield flag.
    * @param config - Optional fee caps for this call (maxNetworkFeeBps, maxProtocolFeeBps).
    * @returns The swidge execution result: the swidge id, the deposit hash, the input and output amounts, the itemised fees, and the deposit address and verified 1Click quote of the deposit.
    * @throws {AccountRequiredError} If no account able to send transactions is bound.
    * @throws {DisposalError} If the account has been disposed: checked before any quote when the account exposes 'disposed', otherwise the wallet's error is passed through unchanged.
    * @throws {ValueError} If the swidge options are not valid.
+   * @throws {ValueError} If 'toConfidentialBalance' is set with 'toTokenAmount', a swap type other than EXACT_INPUT, 'confidential: false', or a 'recipient' other than the owner id.
    * @throws {ValueError} If the deposit needs a memo the account cannot attach.
    * @throws {OneClickRequestError} If 1Click rejects the request (unsupported pair, amount too low, invalid recipient).
    * @throws {InvalidTokenError} If the from or to token is not supported by 1Click on its chain.
    * @throws {QuoteVerificationError} If the quote is malformed (reason INVALID_RESPONSE), its signature is invalid (INVALID_SIGNATURE), it does not match the request (QUOTE_MISMATCH) or its deposit address is not valid (INVALID_DEPOSIT_ADDRESS).
    * @throws {ConfidentialSwapError} If 1Click refuses a confidential quote.
+   * @throws {ConfidentialSwapError} If 'toConfidentialBalance' is set with a 'quoteProvider' (reason CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED) or without 'apiKey' or 'baseUrl' (CONFIDENTIAL_AUTHENTICATION_REQUIRED); nothing is requested.
+   * @throws {ConfidentialSwapError} If 'toConfidentialBalance' is set and the account cannot own a NEAR Confidential Balance (reason CONFIDENTIAL_OWNER_UNSUPPORTED).
+   * @throws {ConfidentialSwapError} If 'toConfidentialBalance' is set and 1Click requires a NEAR Confidential Balance session for the quote (reason CONFIDENTIAL_SESSION_REQUIRED); call authenticateConfidentialBalance first.
    * @throws {QuoteExpiredError} If the quote is past its deadline or older than 'maxQuoteAgeMs'; request a new quote.
    * @throws {QuoteAlreadyUsedError} If a deposit was already sent to the quote's deposit address in this process.
    * @throws {ProviderError} If the 1Click API (or the quote provider) fails.
@@ -790,6 +865,46 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ProviderError} Only with 'cacheSession' false: if the wallet fails to sign, or returns a signature in an unexpected format (reason INTENT_SIGN_FAILED).
    */
   getConfidentialBalances (): Promise<ConfidentialBalanceEntry[]>
+
+  /**
+   * Requests a live shield quote into the bound account's NEAR Confidential Balance for another
+   * account or wallet to pay: a different account of the host app (e.g. its Tron or Bitcoin
+   * account) or an external wallet sends 'amountIn' of 'fromToken' to 'depositAddress' on
+   * 'fromChain'. The bound account is the owner; it signs nothing and sends nothing. Works with
+   * read-only accounts. Track the shield with {@link getSwidgeStatus} and its 'id'.
+   *
+   * The quote is EXACT_INPUT, with recipient type CONFIDENTIAL_INTENTS and the owner id as
+   * recipient, and is verified like a swidge quote (signature, echoed request, amounts, deposit
+   * address, age). The account's session token, if it has a valid one, is sent with the quote.
+   * The deposit address is marked used in this process: pay it once. The quote request is never
+   * retried.
+   *
+   * @example
+   * const deposit = await protocol.createShieldDeposit({
+   *   fromChain: 'tron',
+   *   fromToken: 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t', // USDT on Tron
+   *   toToken: 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t',
+   *   fromTokenAmount: 5_000_000n,
+   *   refundAddress: await tronAccount.getAddress()
+   * })
+   * await tronAccount.transfer({ token: deposit.fromTokenAddress, recipient: deposit.depositAddress, amount: deposit.amountIn })
+   * @param options - The chain, token and exact amount of the payment, the token the balance receives, and the refund address on the paying chain.
+   * @returns The deposit address, memo, token and exact amount to pay, the expected output, the fees, the expiry and the verified quote.
+   * @throws {ReadOnlyAccountRequiredError} If no account is bound.
+   * @throws {DisposalError} If the account has been disposed.
+   * @throws {ValueError} If 'fromChain' or 'refundAddress' is missing, or 'fromTokenAmount' is not a positive integer amount.
+   * @throws {ValueError} If a chain is not supported by 1Click, 'fromChain' is not a supported source chain, a token reference is empty or malformed, or the refund address is not valid on 'fromChain'.
+   * @throws {ConfidentialSwapError} If a 'quoteProvider' is configured (reason CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED) or neither 'apiKey' nor 'baseUrl' is (CONFIDENTIAL_AUTHENTICATION_REQUIRED); nothing is requested.
+   * @throws {ConfidentialSwapError} If the account cannot own a NEAR Confidential Balance (reason CONFIDENTIAL_OWNER_UNSUPPORTED).
+   * @throws {ConfidentialSwapError} If 1Click requires a NEAR Confidential Balance session for the quote (reason CONFIDENTIAL_SESSION_REQUIRED); call authenticateConfidentialBalance first.
+   * @throws {OneClickRequestError} If 1Click rejects the request (unsupported pair, amount too low).
+   * @throws {InvalidTokenError} If a token is not supported by 1Click on its chain.
+   * @throws {QuoteVerificationError} If the quote is malformed (reason INVALID_RESPONSE), its signature is invalid (INVALID_SIGNATURE; quotes with Bitcoin on either side currently fail here), it does not match the request (QUOTE_MISMATCH) or its deposit address is not valid on 'fromChain' (INVALID_DEPOSIT_ADDRESS).
+   * @throws {QuoteExpiredError} If the quote is already past its deadline or older than 'maxQuoteAgeMs'.
+   * @throws {QuoteAlreadyUsedError} If 1Click returned a deposit address that was already used in this process.
+   * @throws {OneClickApiError} If the 1Click API fails.
+   */
+  createShieldDeposit (options: ShieldDepositOptions): Promise<ShieldDeposit>
 
   /**
    * Drops the NEAR Confidential Balance session of the bound account, for every protocol

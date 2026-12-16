@@ -32,6 +32,8 @@ import NearIntentsSwidgeProtocol, {
   type NearIntentsSwidgeStatusResult,
   type OneClickQuoteResponse,
   type QuoteProvider,
+  type ShieldDeposit,
+  type ShieldDepositOptions,
   type ConfidentialBalanceEntry,
   type ConfidentialSession,
   type ConfidentialSigningStandard
@@ -64,6 +66,27 @@ export async function confidentialBalance (): Promise<void> {
   })
   void ConfidentialSwapErrorReason.SESSION_REQUIRED
   void new UnsupportedOperationError('getConfidentialAccountId')
+}
+
+// Shield: own chain through swidge, or a deposit another account pays.
+export async function shield (): Promise<void> {
+  const protocol = coreAccount.getSwidgeProtocol('near-intents') as NearIntentsSwidgeProtocol
+
+  const options: NearIntentsSwidgeOptions = { fromToken: 'native', toToken: 'native', fromTokenAmount: 1n, toConfidentialBalance: true }
+  const quote: NearIntentsSwidgeQuote = await protocol.quoteSwidge(options)
+  const result: NearIntentsSwidgeResult = await protocol.swidge(options)
+  const recipientType: 'DESTINATION_CHAIN' | 'CONFIDENTIAL_INTENTS' = result.quoteResponse.quoteRequest.recipientType
+  void quote
+  void recipientType
+
+  const depositOptions: ShieldDepositOptions = { fromChain: 'tron', fromToken: 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t', toToken: 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t', fromTokenAmount: 5_000_000n, refundAddress: 'T...' }
+  const deposit: ShieldDeposit = await protocol.createShieldDeposit(depositOptions)
+  const amountIn: bigint = deposit.amountIn
+  const token: string | undefined = deposit.fromTokenAddress
+  void (await protocol.getSwidgeStatus(deposit.id)).status
+  void amountIn
+  void token
+  void ConfidentialSwapErrorReason.QUOTE_PROVIDER_UNSUPPORTED
 }
 
 const quoteProvider: QuoteProvider = async (request) => {

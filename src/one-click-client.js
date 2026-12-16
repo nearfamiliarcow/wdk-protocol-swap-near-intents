@@ -356,16 +356,23 @@ export default class OneClickClient {
 
   /**
    * Requests a quote (POST /v0/quote). Never retried. The timeout is extended by the
-   * request's 'quoteWaitingTimeMs'.
+   * request's 'quoteWaitingTimeMs'. A NEAR Confidential Balance access token, if given, is sent
+   * as 'Authorization: Bearer <token>' and never appears in errors.
    *
    * @param {OneClickQuoteRequest} request - The body to send to POST /v0/quote.
+   * @param {string} [accessToken] - The User-Session access token to send with the quote (default: none).
    * @returns {Promise<OneClickQuoteResponse>} The quote response, as 1Click returns it (not verified).
    * @throws {OneClickRequestError} If 1Click rejects the request as invalid (HTTP 400 or 422).
    * @throws {OneClickApiError} If the request fails with an error.
    */
-  async getQuote (request) {
+  async getQuote (request, accessToken) {
     const waitMs = request.quoteWaitingTimeMs ?? 0
-    return /** @type {Promise<OneClickQuoteResponse>} */ (this._request('POST', '/v0/quote', { body: request, timeoutMs: this.timeoutMs + waitMs }))
+    return /** @type {Promise<OneClickQuoteResponse>} */ (this._request('POST', '/v0/quote', {
+      body: request,
+      timeoutMs: this.timeoutMs + waitMs,
+      bearer: accessToken,
+      secrets: accessToken === undefined ? [] : [accessToken]
+    }))
   }
 
   /**

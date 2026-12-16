@@ -304,6 +304,8 @@ export const ConfidentialSwapErrorReason: {
   readonly AUTH_REJECTED: 'CONFIDENTIAL_AUTH_REJECTED'
   /** The account's wallet family has no signing standard for a NEAR Confidential Balance. */
   readonly OWNER_UNSUPPORTED: 'CONFIDENTIAL_OWNER_UNSUPPORTED'
+  /** A NEAR Confidential Balance flow was requested with a 'quoteProvider', which cannot carry the session token. */
+  readonly QUOTE_PROVIDER_UNSUPPORTED: 'CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED'
 }
 
 /** The reasons of a {@link ConfidentialSwapError}. */

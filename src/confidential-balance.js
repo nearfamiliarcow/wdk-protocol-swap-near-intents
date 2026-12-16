@@ -160,6 +160,28 @@ function sessionToken (account) {
 }
 
 /**
+ * Returns the access token of the account's session if it has a valid one. A session that
+ * expires within 30 seconds, or whose account has been disposed, is dropped instead.
+ *
+ * @internal
+ * @param {IWalletAccountReadOnly} [account] - The bound account, if any (default: none, no session).
+ * @returns {string | undefined} The access token, or undefined if the account has no valid session.
+ */
+export function activeSessionToken (account) {
+  if (account === undefined || dropIfDisposed(account)) return undefined
+
+  const session = findOptional(() => readSession(account))
+  if (session === undefined) return undefined
+
+  if (Date.now() >= session.expiresAtMs - SESSION_EXPIRY_MARGIN_MS) {
+    dropSession(account)
+    return undefined
+  }
+
+  return session.accessToken()
+}
+
+/**
  * Reads the NEAR Confidential Balance of the bound account with its session (or, with
  * 'cacheSession' false, a new one), and keeps the entries with source 'private'.
  *
