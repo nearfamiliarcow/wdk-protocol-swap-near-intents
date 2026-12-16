@@ -276,7 +276,11 @@ describe('NearIntentsSwidgeProtocol', () => {
 
     const PROTOCOL_FEE = { type: 'protocol', amount: 5300n, token: ARB_USDC_ASSET, chain: 'arb', included: true, description: '1Click withdrawal fee.' }
 
+    /** The end of the message of a deposit send whose outcome is unknown. */
     const SEND_SUFFIX = (id) => ` It may have been broadcast: check getSwidgeStatus('${id}') before retrying. The quote is marked used.`
+
+    /** The end of the message of a deposit send the wallet refused. */
+    const NOT_SENT_SUFFIX = ' The deposit was not made. The quote is marked used: request a new quote.'
 
     function userOperationNotReported () {
       return new ProviderError('The wallet returned a UserOperation hash, not an on-chain transaction hash, so the deposit was not reported to 1Click. 1Click detects it at the deposit address on its own; to speed this up, report the on-chain hash with reportDepositTransaction().', { reason: 'NOT_A_CHAIN_TX_HASH' })
@@ -705,6 +709,27 @@ describe('NearIntentsSwidgeProtocol', () => {
         expectTonAccountReads()
         expect(getBalanceMock).toHaveBeenCalledWith()
         expect(quoteSendTransactionMock).toHaveBeenCalledWith({ to: DUMMY_TON_DEPOSIT_ADDRESS, value: 5_000_000_000n })
+        expectNothingSent()
+      })
+
+      test('should throw MaximumFeeExceededError when a network cap is set and the wallet returns no fee estimate', async () => {
+        const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
+        stubEvmReads()
+        getTokenBalanceMock.mockResolvedValue(DUMMY_TOKEN_BALANCE)
+        quoteTransferMock.mockResolvedValue({})
+        stubQuote(DUMMY_DEPOSIT_ADDRESS)
+        const protocol = createProtocol(new WalletAccountEvm())
+
+        const promise = protocol.swidge(EXACT_IN, { maxNetworkFeeBps: 50 })
+
+        await expect(promise).rejects.toBeInstanceOf(MaximumFeeExceededError)
+        await expect(promise).rejects.toMatchObject({ message: "The network fee cannot be checked against 'maxNetworkFeeBps': the wallet returned no fee estimate. Nothing was sent." })
+        expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST))
+        expectEvmAccountReads()
+        expect(getTokenBalanceMock).toHaveBeenCalledTimes(1)
+        expect(getTokenBalanceMock).toHaveBeenCalledWith(BASE_USDC)
+        expect(quoteTransferMock).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
+        expect(getBalanceMock).not.toHaveBeenCalled()
         expectNothingSent()
       })
 
@@ -1219,7 +1244,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         await expect(promise).rejects.toBeInstanceOf(ProviderError)
         await expect(promise).rejects.toMatchObject({
-          reason: 'DEPOSIT_SEND_FAILED',
+          reason: 'DEPOSIT_OUTCOME_UNKNOWN',
           message: `The wallet failed to send the deposit to '${DUMMY_TON_DEPOSIT_ADDRESS}' (dummy-timeout).${SEND_SUFFIX(ID)}`,
           cause: DUMMY_ERROR,
           id: ID,
@@ -1358,7 +1383,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         })
         expect(firstError).toBeInstanceOf(ProviderError)
         expect(firstError).toMatchObject({
-          reason: 'DEPOSIT_SEND_FAILED',
+          reason: 'DEPOSIT_OUTCOME_UNKNOWN',
           message: `The wallet failed to send the deposit to '${DUMMY_DEPOSIT_ADDRESS}' (dummy-timeout).${SEND_SUFFIX(DUMMY_DEPOSIT_ADDRESS)}`,
           cause: DUMMY_ERROR
         })
@@ -1970,7 +1995,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expect(promise).rejects.toBeInstanceOf(SwidgeError)
         await expect(promise).rejects.toMatchObject({
           reason: 'POLICY_VIOLATION',
-          message: `A wallet policy denied the request to send the deposit to '${DUMMY_DEPOSIT_ADDRESS}' (dummy-denied).${SEND_SUFFIX(DUMMY_DEPOSIT_ADDRESS)}`,
+          message: `A wallet policy denied the request to send the deposit to '${DUMMY_DEPOSIT_ADDRESS}' (dummy-denied).${NOT_SENT_SUFFIX}`,
           cause: DUMMY_ERROR,
           id: DUMMY_DEPOSIT_ADDRESS,
           depositAddress: DUMMY_DEPOSIT_ADDRESS
@@ -2060,7 +2085,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expect(promise).rejects.toBeInstanceOf(SwidgeError)
         await expect(promise).rejects.toMatchObject({
           reason,
-          message: `The wallet cannot send the deposit to '${DUMMY_DEPOSIT_ADDRESS}' for lack of balance (${DUMMY_ERROR.message}).${SEND_SUFFIX(DUMMY_DEPOSIT_ADDRESS)}`,
+          message: `The wallet cannot send the deposit to '${DUMMY_DEPOSIT_ADDRESS}' for lack of balance (${DUMMY_ERROR.message}).${NOT_SENT_SUFFIX}`,
           cause: DUMMY_ERROR,
           id: DUMMY_DEPOSIT_ADDRESS,
           depositAddress: DUMMY_DEPOSIT_ADDRESS
@@ -2099,7 +2124,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expect(promise).rejects.toBeInstanceOf(SwidgeError)
         await expect(promise).rejects.toMatchObject({
           reason: 'ACCOUNT_DISPOSED',
-          message: `The account has been disposed: it cannot send the deposit to '${DUMMY_DEPOSIT_ADDRESS}'.${SEND_SUFFIX(DUMMY_DEPOSIT_ADDRESS)}`,
+          message: `The account has been disposed: it cannot send the deposit to '${DUMMY_DEPOSIT_ADDRESS}'.${NOT_SENT_SUFFIX}`,
           cause: DUMMY_ERROR,
           id: DUMMY_DEPOSIT_ADDRESS,
           depositAddress: DUMMY_DEPOSIT_ADDRESS
@@ -2140,7 +2165,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expect(promise).rejects.toBeInstanceOf(SwidgeError)
         await expect(promise).rejects.toMatchObject({
           reason: 'DEPOSIT_SEND_FAILED',
-          message: `The wallet failed to send the deposit to '${DUMMY_DEPOSIT_ADDRESS}' (dummy-transfer-failed).${SEND_SUFFIX(DUMMY_DEPOSIT_ADDRESS)}`,
+          message: `The wallet failed to send the deposit to '${DUMMY_DEPOSIT_ADDRESS}' (dummy-transfer-failed).${NOT_SENT_SUFFIX}`,
           cause: DUMMY_ERROR,
           id: DUMMY_DEPOSIT_ADDRESS,
           depositAddress: DUMMY_DEPOSIT_ADDRESS
@@ -2172,7 +2197,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       test.each([
         ['a raw error', () => new Error('dummy-timeout'), 'dummy-timeout'],
         ['a thrown string', () => 'dummy-boom', 'dummy-boom']
-      ])('should throw ProviderError DEPOSIT_SEND_FAILED with the swidge id for %s of the deposit send', async (_, createError, shown) => {
+      ])('should throw ProviderError DEPOSIT_OUTCOME_UNKNOWN with the swidge id for %s of the deposit send', async (_, createError, shown) => {
         const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
         const DUMMY_ERROR = createError()
         stubEvmTokenAccount()
@@ -2184,7 +2209,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         await expect(promise).rejects.toBeInstanceOf(ProviderError)
         await expect(promise).rejects.toMatchObject({
-          reason: 'DEPOSIT_SEND_FAILED',
+          reason: 'DEPOSIT_OUTCOME_UNKNOWN',
           message: `The wallet failed to send the deposit to '${DUMMY_DEPOSIT_ADDRESS}' (${shown}).${SEND_SUFFIX(DUMMY_DEPOSIT_ADDRESS)}`,
           cause: DUMMY_ERROR,
           id: DUMMY_DEPOSIT_ADDRESS,

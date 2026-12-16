@@ -1670,6 +1670,20 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(quote.networkFeeEstimate.cause).toBe(DUMMY_ERROR)
       })
 
+      test('should throw a ProviderError of the fee estimate unchanged (a provider outage is not a missing balance)', async () => {
+        const DUMMY_ERROR = new ProviderError('dummy-rpc-down', { reason: 'NETWORK_ERROR' })
+        stubEvmAccount()
+        quoteTransferMock.mockRejectedValue(DUMMY_ERROR)
+        routeFetch(fetchMock)
+        const protocol = createProtocol(new WalletAccountEvm())
+
+        const promise = protocol.quoteSwidge(EXACT_IN)
+
+        await expect(promise).rejects.toBe(DUMMY_ERROR)
+        expectRequests(quoteRequestBody())
+        expectTokenDeposit()
+      })
+
       test.each([
         ['no fee', {}],
         ['a fee that is not a safe integer', { fee: 2 ** 60 }]

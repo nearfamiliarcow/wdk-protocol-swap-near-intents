@@ -256,9 +256,11 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
       'SwapErrorReason',
       'SwidgeError',
       'SwidgeErrorReason',
+      'SwidgeProtocol',
       'TimeoutError',
       'ValueError',
       'WaitAbortedError',
+      'WdkError',
       'default',
       'isValidAddress',
       'verifyQuoteSignature'
@@ -284,7 +286,9 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
     ['SwapErrorReason', wdkProtocols.SwapErrorReason],
     ['SwidgeError', wdkProtocols.SwidgeError],
     ['SwidgeErrorReason', wdkProtocols.SwidgeErrorReason],
+    ['SwidgeProtocol', wdkProtocols.SwidgeProtocol],
     ['ValueError', wdkProtocols.ValueError],
+    ['WdkError', wdkProtocols.WdkError],
     ['ProviderErrorReason', wdkWallet.ProviderErrorReason],
     ['TimeoutError', wdkWallet.TimeoutError]
   ])('should re-export %s from @tetherto/wdk-wallet', (name, expected) => {

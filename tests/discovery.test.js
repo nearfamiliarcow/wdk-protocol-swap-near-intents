@@ -97,6 +97,15 @@ class WalletAccountReadOnlyTon {
   }
 }
 
+const getNetworkMock = jest.fn()
+
+// An EVM account: the source chain is read from its provider, as for the real wdk-wallet-evm account.
+class WalletAccountReadOnlyEvm {
+  constructor () {
+    this._provider = { getNetwork: getNetworkMock }
+  }
+}
+
 /** A protocol without an account; the token cache is disabled unless the config sets a ttl. */
 function createProtocol (config = {}, account = undefined) {
   return new NearIntentsSwidgeProtocol(account, { fetch: fetchMock, tokenCacheTtlMs: 0, ...config })
@@ -860,6 +869,26 @@ describe('NearIntentsSwidgeProtocol', () => {
       expect(error).toMatchObject({ reason: 'UNSUPPORTED_CHAIN', message: "The source chain 'base' does not match the account's chain family 'ton'." })
       expect(error.cause).toBeInstanceOf(ValueError)
       expect(error.cause.message).toBe("The source chain 'base' does not match the account's chain family 'ton'.")
+      expect(fetchMock).toHaveBeenCalledTimes(1)
+      expect(fetchMock).toHaveBeenCalledWith(TOKENS_URL, fetchInit('GET'))
+    })
+
+    test("should throw a CHAIN_ID_READ_FAILED error when the EVM account's provider fails to return its chain id", async () => {
+      const DUMMY_ERROR = new Error('dummy-rpc-down')
+      getNetworkMock.mockReset()
+      getNetworkMock.mockRejectedValue(DUMMY_ERROR)
+      fetchMock.mockResolvedValue(jsonResponse(DUMMY_TOKENS))
+
+      const error = await catchRejection(createProtocol({}, new WalletAccountReadOnlyEvm()).getSupportedTokens({ fromToken: 'native' }))
+
+      expect(error).toBeInstanceOf(ProviderError)
+      expect(error).toMatchObject({
+        reason: 'CHAIN_ID_READ_FAILED',
+        message: "The account's provider failed to return its chain id (dummy-rpc-down); set the 'fromChain' option or retry.",
+        cause: DUMMY_ERROR
+      })
+      expect(getNetworkMock).toHaveBeenCalledTimes(1)
+      expect(getNetworkMock).toHaveBeenCalledWith()
       expect(fetchMock).toHaveBeenCalledTimes(1)
       expect(fetchMock).toHaveBeenCalledWith(TOKENS_URL, fetchInit('GET'))
     })

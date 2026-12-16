@@ -16,7 +16,7 @@
 
 import {
   AccountRequiredError,
-  InvalidTokenError,
+  MaximumFeeExceededError,
   NoSuchElementError,
   ProviderError,
   ReadOnlyAccountRequiredError,
@@ -905,9 +905,13 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If the swidge options are not valid (including recipient and refund address formats).
    * @throws {OneClickRequestError} If 1Click rejects the request (unsupported pair, amount too low, invalid recipient).
    * @throws {InvalidTokenError} If the from or to token is not supported by 1Click on its chain.
-   * @throws {QuoteVerificationError} If the quote's signature is invalid or the quote does not match the request.
+   * @throws {QuoteVerificationError} If the quote is malformed (reason INVALID_RESPONSE), its signature is invalid (INVALID_SIGNATURE) or it does not match the request (QUOTE_MISMATCH).
+   * @throws {ConfidentialSwapError} If 1Click refuses a confidential quote.
    * @throws {ProviderError} If the 1Click API (or the quote provider) fails.
+   * @throws {ProviderError} If an EVM account's provider fails to return its chain id (reason CHAIN_ID_READ_FAILED).
+   * @throws {ProviderError} If the wallet fails the fee estimate with a provider error, which is passed through unchanged.
    * @throws {ProviderError} If 'useMaxAmount' is set and the wallet fails to read the balance (reason BALANCE_READ_FAILED) or to estimate the gas reserve (NETWORK_FEE_ESTIMATE_FAILED); the wallet's error is the 'cause'.
+   * @throws {ProviderRequiredError} If the wallet account is not connected to a provider (the wallet's error, passed through unchanged).
    * @throws {SwidgeError} If the swidge fails with an error: the quoted minimum output is below 'minAmountOut' (reason COULD_NOT_MET_THRESHOLD), the max. amount is zero or the balance does not cover the gas reserve (INSUFFICIENT_BALANCE, INSUFFICIENT_TOKEN_BALANCE), a wallet policy denies the fee estimate (POLICY_VIOLATION), the account has been disposed (ACCOUNT_DISPOSED), or the wallet fails to estimate the gas reserve with a transaction or transfer error (NETWORK_FEE_ESTIMATE_FAILED). The wallet's error is the 'cause'.
    */
   async quoteSwidge (options) {
@@ -936,6 +940,10 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
             action: `estimate the network fee of the ${context.originToken.symbol} deposit`
           })
         }
+        // A failure the quote contract declares (e.g. a provider outage) is not a missing
+        // balance: it is thrown. Unfunded-wallet failures (reverts, transaction or transfer
+        // errors) leave the quote without the network fee.
+        if (names.has('WdkError') && QUOTE_CONTRACT.some(name => names.has(name))) throw error
         networkFeeEstimate = {
           available: false,
           reason: balanceErrorReason(error, isNativeToken(context.originToken)) ? 'INSUFFICIENT_BALANCE' : 'ESTIMATE_FAILED',
@@ -980,14 +988,20 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If the deposit needs a memo the account cannot attach.
    * @throws {OneClickRequestError} If 1Click rejects the request (unsupported pair, amount too low, invalid recipient).
    * @throws {InvalidTokenError} If the from or to token is not supported by 1Click on its chain.
-   * @throws {QuoteVerificationError} If the quote's signature is invalid, the quote does not match the request, or the deposit address is not valid.
+   * @throws {QuoteVerificationError} If the quote is malformed (reason INVALID_RESPONSE), its signature is invalid (INVALID_SIGNATURE), it does not match the request (QUOTE_MISMATCH) or its deposit address is not valid (INVALID_DEPOSIT_ADDRESS).
+   * @throws {ConfidentialSwapError} If 1Click refuses a confidential quote.
    * @throws {QuoteExpiredError} If the quote is past its deadline or older than 'maxQuoteAgeMs'; request a new quote.
-   * @throws {QuoteAlreadyUsedError} If this instance already sent a deposit to the quote's deposit address.
+   * @throws {QuoteAlreadyUsedError} If a deposit was already sent to the quote's deposit address in this process.
    * @throws {ProviderError} If the 1Click API (or the quote provider) fails.
+   * @throws {ProviderError} If an EVM account's provider fails to return its chain id (reason CHAIN_ID_READ_FAILED).
+   * @throws {ProviderError} If the deposit send fails with an error that does not tell whether it was broadcast (reason DEPOSIT_OUTCOME_UNKNOWN); 'id' and 'depositAddress' are set, check getSwidgeStatus before a new quote.
+   * @throws {ProviderRequiredError} If the wallet account is not connected to a provider (the wallet's error, passed through unchanged).
    * @throws {SwidgeError} If the swidge fails with an error: the quoted minimum output is below 'minAmountOut' (COULD_NOT_MET_THRESHOLD), the token balance does not cover the input (INSUFFICIENT_TOKEN_BALANCE), the native balance does not cover the input and gas (INSUFFICIENT_BALANCE), a wallet policy denies a wallet call (POLICY_VIOLATION), or the wallet fails a fee estimate or the deposit send with a transaction or transfer error (NETWORK_FEE_ESTIMATE_FAILED, DEPOSIT_SEND_FAILED). The balance is checked before the live quote, so an account that cannot pay gets no deposit address. The wallet's error is the 'cause'; after the deposit send, 'id' and 'depositAddress' are set.
-   * @throws {ProviderError} If the wallet fails to read a balance (reason BALANCE_READ_FAILED), to estimate the deposit's network fee (NETWORK_FEE_ESTIMATE_FAILED) or to send the deposit (DEPOSIT_SEND_FAILED) with an error that is not a WDK error; the original error is the 'cause'. WDK errors of the wallet that the base swidge contract declares pass through unchanged.
+   * @throws {ProviderError} If the wallet fails to read a balance (reason BALANCE_READ_FAILED) or to estimate the deposit's network fee (NETWORK_FEE_ESTIMATE_FAILED) with an error that is not a WDK error; the original error is the 'cause'. WDK errors of the wallet that the base swidge contract declares pass through unchanged.
    * @throws {MaximumFeeExceededError} Only when a fee cap is set ('maxNetworkFeeBps' or 'maxProtocolFeeBps', per call or in the configuration): if the capped fee exceeds it.
    * @throws {MaximumFeeExceededError} Only when a fee cap is set: if a capped fee in another token than the input cannot be priced (1Click has no USD price for it).
+   * @throws {MaximumFeeExceededError} Only when 'maxNetworkFeeBps' is set: if the wallet returns no network fee estimate to check it against.
+   * @throws {MaximumFeeExceededError} If the wallet's own fee cap refuses the deposit (the wallet's error, passed through unchanged).
    */
   async swidge (options, config = {}) {
     if (!this._account || typeof this._account.sendTransaction !== 'function') {
@@ -1119,7 +1133,9 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'fromToken' is empty or a malformed 1Click asset id.
    * @throws {InvalidTokenError} If the token is not supported by 1Click on the source chain.
    * @throws {ProviderError} If the 1Click API fails to return the token list.
+   * @throws {ProviderError} If an EVM account's provider fails to return its chain id (reason CHAIN_ID_READ_FAILED).
    * @throws {ProviderError} If the wallet fails to read the balance (reason BALANCE_READ_FAILED) or to estimate the gas reserve (NETWORK_FEE_ESTIMATE_FAILED) with an error that is not a WDK error ('cause' holds it), or returns no fee estimate (NETWORK_FEE_ESTIMATE_FAILED).
+   * @throws {ProviderRequiredError} If the wallet account is not connected to a provider (the wallet's error, passed through unchanged).
    * @throws {SwidgeError} If the estimate of the gas reserve fails: the balance does not cover the gas (INSUFFICIENT_BALANCE), a wallet policy denies the call (POLICY_VIOLATION), the account has been disposed (ACCOUNT_DISPOSED), or the wallet fails with a transaction or transfer error (NETWORK_FEE_ESTIMATE_FAILED). The wallet's error is the 'cause'.
    */
   async getMaxSwidgeAmount (options) {
@@ -1305,6 +1321,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @param {SwidgeSupportedTokensOptions} [options] - The chain and route filters (default: none, every listed token).
    * @returns {Promise<NearIntentsSupportedToken[]>} The supported tokens; 'token' is the 1Click asset id, accepted by quoteSwidge and swidge.
    * @throws {ProviderError} If the 1Click API fails to return the token list.
+   * @throws {ProviderError} If an EVM account's provider fails to return its chain id (reason CHAIN_ID_READ_FAILED).
    * @throws {ProviderError} If a chain filter is unknown, 'fromChain' is not a supported source chain, or the source chain cannot be determined (reason UNSUPPORTED_CHAIN; the ValueError is the 'cause').
    * @throws {ProviderError} If 'fromToken' is not supported on the source chain (reason UNSUPPORTED_TOKEN; the InvalidTokenError or ValueError is the 'cause').
    */
@@ -1339,10 +1356,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       try {
         snapshot.resolve(/** @type {string} */ (fromChain), options.fromToken)
       } catch (error) {
-        if (error instanceof ValueError || error instanceof InvalidTokenError) {
-          throw new ProviderError(error.message, { reason: 'UNSUPPORTED_TOKEN', cause: error })
-        }
-        throw error
+        // resolve throws only ValueError and InvalidTokenError.
+        throw new ProviderError(/** @type {Error} */ (error).message, { reason: 'UNSUPPORTED_TOKEN', cause: error })
       }
     }
 
@@ -1768,6 +1783,11 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
         action: `estimate the network fee of the ${context.originToken.symbol} deposit`
       })
     }
+    // A set network fee cap cannot be checked without a fee estimate: fail closed.
+    if (caps.maxNetworkFeeBps !== undefined && networkFee === undefined) {
+      throw new MaximumFeeExceededError("The network fee cannot be checked against 'maxNetworkFeeBps': the wallet returned no fee estimate. Nothing was sent.", {})
+    }
+
     const fees = buildFees(this._account, context, response, networkFee, this._appFees)
 
     checkFeeCaps(caps, fees, context, amountIn)
@@ -1895,8 +1915,9 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    */
   async _readBalance (token, contract = SWIDGE_CONTRACT) {
     const account = /** @type {IWalletAccountReadOnly} */ (this._account)
+    let balance
     try {
-      return BigInt(await (token === undefined ? account.getBalance() : account.getTokenBalance(token)))
+      balance = await (token === undefined ? account.getBalance() : account.getTokenBalance(token))
     } catch (error) {
       throw this._walletError(error, {
         contract,
@@ -1905,6 +1926,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
         action: `read the ${token === undefined ? 'native' : `'${token}'`} balance`
       })
     }
+    return BigInt(balance)
   }
 
   /**
@@ -1915,11 +1937,13 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @returns {Promise<bigint>} The paymaster token balance, in base units.
    */
   async _readPaymasterBalance (account) {
+    let balance
     try {
-      return BigInt(await /** @type {() => Promise<bigint>} */ (account.getPaymasterTokenBalance)())
+      balance = await /** @type {() => Promise<bigint>} */ (account.getPaymasterTokenBalance)()
     } catch (error) {
       throw this._walletError(error, { contract: SWIDGE_CONTRACT, reason: 'BALANCE_READ_FAILED', native: false, action: 'read the paymaster token balance' })
     }
+    return BigInt(balance)
   }
 
   /**
@@ -1930,7 +1954,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    *   'INSUFFICIENT_TOKEN_BALANCE';
    * - an undeclared DisposalError becomes a SwidgeError 'ACCOUNT_DISPOSED';
    * - an undeclared TransactionError or TransferError becomes a SwidgeError with the given reason;
-   * - any other error becomes a ProviderError with the given reason.
+   * - any other error becomes a ProviderError with the given reason, or with 'unknownReason' and
+   *   'unknownSuffix' when they are set (a send whose outcome is unknown).
    * The original error is the 'cause' of every new error.
    *
    * @private
@@ -1941,9 +1966,11 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @param {boolean} options.native - True if the source token is the native token.
    * @param {string} options.action - What the wallet was asked to do, for the message (e.g. 'read the native balance').
    * @param {string} [options.suffix] - The end of the message (default: ' Nothing was sent.').
+   * @param {string} [options.unknownReason] - The reason of an error that does not tell whether the operation happened (default: 'reason').
+   * @param {string} [options.unknownSuffix] - The end of the message of such an error (default: 'suffix').
    * @returns {unknown} The error to throw: the wallet's error if the contract declares it, else a new SwidgeError or ProviderError.
    */
-  _walletError (error, { contract, reason, native, action, suffix = ' Nothing was sent.' }) {
+  _walletError (error, { contract, reason, native, action, suffix = ' Nothing was sent.', unknownReason = reason, unknownSuffix = suffix }) {
     const names = errorClassNames(error)
     const message = errorMessage(error)
 
@@ -1966,7 +1993,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       return new SwidgeError(`The wallet failed to ${action} (${message}).${suffix}`, { reason, cause: error })
     }
 
-    return new ProviderError(`The wallet failed to ${action} (${message}).${suffix}`, { reason, cause: error })
+    return new ProviderError(`The wallet failed to ${action} (${message}).${unknownSuffix}`, { reason: unknownReason, cause: error })
   }
 
   /**
@@ -1996,8 +2023,11 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
   /**
    * Types a failed deposit send with {@link _walletError}, then adds the swidge 'id' and
    * 'depositAddress' to the error (a declared WDK error of the wallet keeps its instance). A
-   * send may have been broadcast before it failed (e.g. a timeout), so the message says to
-   * check the status before requesting a new quote; the deposit address stays marked used.
+   * failure the wallet reports as such (a policy denial, a missing balance, a transaction or
+   * transfer error) means the deposit was not made: reason DEPOSIT_SEND_FAILED or the balance
+   * reason. Any other error leaves the outcome unknown (e.g. a timeout after the broadcast):
+   * ProviderError 'DEPOSIT_OUTCOME_UNKNOWN', and the message says to check the status first. The
+   * deposit address stays marked used either way.
    *
    * @private
    * @param {unknown} error - The wallet's error of the send.
@@ -2012,7 +2042,9 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       reason: 'DEPOSIT_SEND_FAILED',
       native: isNativeToken(context.originToken),
       action: `send the deposit to '${depositAddress}'`,
-      suffix: ` It may have been broadcast: check getSwidgeStatus('${id}') before retrying. The quote is marked used.`
+      suffix: ' The deposit was not made. The quote is marked used: request a new quote.',
+      unknownReason: 'DEPOSIT_OUTCOME_UNKNOWN',
+      unknownSuffix: ` It may have been broadcast: check getSwidgeStatus('${id}') before retrying. The quote is marked used.`
     })
 
     return Object.assign(/** @type {object} */ (mapped), { id, depositAddress })
@@ -2192,7 +2224,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
         from ??= snapshot.getByAssetId(quoteRequest.originAsset)?.blockchain
         to ??= snapshot.getByAssetId(quoteRequest.destinationAsset)?.blockchain
       } catch (error) {
-        // Labels are optional; a token list failure must not hide the status.
+        // Labels are optional; a failed token list request must not hide the status.
+        if (!(error instanceof OneClickApiError)) throw error
       }
     }
 

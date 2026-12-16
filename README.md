@@ -504,11 +504,12 @@ Fee caps: `maxNetworkFeeBps` and `maxProtocolFeeBps` (config or per `swidge` cal
 | `SwidgeError` | `INSUFFICIENT_BALANCE`, `INSUFFICIENT_TOKEN_BALANCE` (from the balance checks, or a wallet balance error during the fee estimate or the send, kept as `cause`), `COULD_NOT_MET_THRESHOLD` | Fund the wallet, or lower the amount or `minAmountOut` |
 | `SwidgeError` `POLICY_VIOLATION` | A wallet policy (`@tetherto/wdk-policies`) denied a wallet call; the `PolicyViolationError` is the `cause` | Show the policy message (`error.cause.message`) |
 | `SwidgeError` `ACCOUNT_DISPOSED` | `quoteSwidge` or `getMaxSwidgeAmount` with a disposed account; the wallet's `DisposalError` is the `cause` | Use a live account |
-| `SwidgeError` `NETWORK_FEE_ESTIMATE_FAILED`, `DEPOSIT_SEND_FAILED` | The wallet failed the fee estimate or the send with a `TransactionError` or `TransferError` (`cause`). After the send, it has `id` and `depositAddress`. | As for the `ProviderError` with the same reason |
+| `SwidgeError` `NETWORK_FEE_ESTIMATE_FAILED` | The wallet failed the fee estimate with a `TransactionError` or `TransferError` (`cause`). Nothing was sent. | Retry, or check the wallet |
+| `SwidgeError` `DEPOSIT_SEND_FAILED` | The wallet refused the deposit with a `TransactionError` or `TransferError` (`cause`): the deposit was not made. Has `id` and `depositAddress`. | Get a new quote |
 | `ProviderError` `BALANCE_READ_FAILED`, `NETWORK_FEE_ESTIMATE_FAILED`, `CHAIN_ID_READ_FAILED` | The wallet failed to read a balance, estimate the fee or (EVM) return its chain id with an untyped error (`cause`), or returned no fee estimate. Nothing was sent. | Retry, check the wallet's RPC, or set `fromChain` |
-| `ProviderError` `DEPOSIT_SEND_FAILED` | The wallet's send failed with an untyped error (`cause`). It may have been broadcast. Has `id` and `depositAddress`. | Check `getSwidgeStatus(error.id)` before a new swap |
+| `ProviderError` `DEPOSIT_OUTCOME_UNKNOWN` | The wallet's send failed with an error that does not say whether the deposit was broadcast, for example a timeout (`cause`). Has `id` and `depositAddress`. | Check `getSwidgeStatus(error.id)` before a new swap |
 | `ProviderError` `UNSUPPORTED_CHAIN`, `UNSUPPORTED_TOKEN` | `getSupportedTokens`: a chain filter or `fromToken` that 1Click does not list (the `ValueError` or `InvalidTokenError` is the `cause`) | Fix the filter |
-| `MaximumFeeExceededError` | Fee above a cap | Retry later or raise the cap |
+| `MaximumFeeExceededError` | Fee above a cap, a capped fee that cannot be priced, or a `maxNetworkFeeBps` cap with no network fee estimate from the wallet | Retry later or raise the cap |
 | `QuoteVerificationError` | Bad signature (today: every quote with Bitcoin on either side, and `(DEPRECATED)` assets), mismatch, bad deposit address | Do not retry blindly. Report the `correlationId`. |
 | `QuoteExpiredError` | `QUOTE_EXPIRED` or `QUOTE_STALE` | Get a new quote |
 | `QuoteAlreadyUsedError` | Second send to one deposit address | Get a new quote |
@@ -520,7 +521,7 @@ Fee caps: `maxNetworkFeeBps` and `maxProtocolFeeBps` (config or per `swidge` cal
 | `WaitAbortedError` | `waitForCompletion`: its `signal` aborted (the signal's reason is the `cause`) | Nothing to do |
 | `DisposalError` | `swidge` with a disposed account: checked before any request when the account has `disposed: true`, else the wallet's own error | Use a live account |
 
-Every method throws only the errors its base `SwidgeProtocol` definition declares, or sub-classes of them. A wallet error that the method declares (for example `ProviderError`, `MaximumFeeExceededError`, or `DisposalError` from `swidge`) passes through as the same instance; any other wallet error is mapped as in the table above, with the original as `cause`. When the deposit send fails, the error has `id` and `depositAddress`, so you can check `getSwidgeStatus(error.id)` before a new swap. No raw library error escapes `quoteSwidge`, `swidge` or `getMaxSwidgeAmount`.
+Every method throws only the errors its base `SwidgeProtocol` definition declares, or sub-classes of them. A wallet error that the method declares (for example `ProviderError`, `MaximumFeeExceededError`, or `DisposalError` from `swidge`) passes through as the same instance; any other wallet error is mapped as in the table above, with the original as `cause`. When the deposit send fails, the error has `id` and `depositAddress`, so you can check `getSwidgeStatus(error.id)` before a new swap. Errors of the wallet, the provider and 1Click are always translated (or passed through when the method declares them); an argument of the wrong type (for example `null` where the types say a string) is a caller bug and is not checked at runtime. `quoteSwidge` returns a quote without the network fee when the wallet cannot simulate the deposit (a revert, a transaction or transfer error, a balance error), but throws a provider error of the wallet (for example an RPC outage) unchanged.
 
 Error `reason` values:
 
@@ -531,7 +532,7 @@ Error `reason` values:
 | `QuoteExpiredError` | `QUOTE_EXPIRED`, `QUOTE_STALE` |
 | `QuoteAlreadyUsedError` | `QUOTE_ALREADY_USED` |
 | `OneClickApiError` | `NETWORK_ERROR`, `REQUEST_TIMEOUT`, `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `RATE_LIMITED`, `INTERNAL_SERVER_ERROR`, `INVALID_RESPONSE` |
-| `ProviderError` | `QUOTE_PROVIDER_ERROR` (your `quoteProvider` threw), `BALANCE_READ_FAILED`, `NETWORK_FEE_ESTIMATE_FAILED`, `CHAIN_ID_READ_FAILED`, `DEPOSIT_SEND_FAILED`, `UNSUPPORTED_CHAIN`, `UNSUPPORTED_TOKEN` |
+| `ProviderError` | `QUOTE_PROVIDER_ERROR` (your `quoteProvider` threw), `BALANCE_READ_FAILED`, `NETWORK_FEE_ESTIMATE_FAILED`, `CHAIN_ID_READ_FAILED`, `DEPOSIT_OUTCOME_UNKNOWN`, `UNSUPPORTED_CHAIN`, `UNSUPPORTED_TOKEN` |
 | `depositSubmitError` on a result | `MISSING_TX_HASH`, `NOT_A_CHAIN_TX_HASH`, or the `OneClickApiError` reason |
 | `SwidgeError` | `INSUFFICIENT_BALANCE`, `INSUFFICIENT_TOKEN_BALANCE`, `COULD_NOT_MET_THRESHOLD` (the base library's spelling), `POLICY_VIOLATION`, `ACCOUNT_DISPOSED`, `NETWORK_FEE_ESTIMATE_FAILED`, `DEPOSIT_SEND_FAILED` |
 
@@ -585,7 +586,7 @@ export function explain (error) {
 - The quote signature does not cover `confidentiality` or `appFees` (observed 2026-12-08 on production signatures and in the 1Click SDK; differs from the NEAR Intents docs, which describe the whole request as signed). The module checks both against the echoed request instead. A `quoteProvider` or proxy is trusted for these fields.
 - Quote age counts from receipt and from the signed `timestamp`. A device clock more than about 2 minutes ahead causes `QUOTE_STALE`. Raise `maxQuoteAgeMs` if needed.
 - A token max send keeps no gas: the native balance must cover the gas.
-- The TON gasless wallet throws a plain `Error` when its own `transferMaxFee` is exceeded. It passes through unchanged.
+- The TON gasless wallet throws a plain `Error` when its own `transferMaxFee` is exceeded. The module cannot tell it from a failure after the broadcast, so it arrives as `ProviderError` `DEPOSIT_OUTCOME_UNKNOWN` with the wallet's error as `cause`.
 - Address checks: EVM addresses are not checked for the EIP-55 checksum. Bitcoin is mainnet only. Aptos needs the long form (`0x` and 64 hex characters). Other destination chains get a basic format check, and 1Click checks the rest.
 - Not supported: limit orders, [reusable deposit addresses](https://docs.near-intents.org/integration/distribution-channels/1click-api/reusable-deposit-addresses) (authorized partners only), Confidential Intents balances, `ANY_INPUT`, NEAR Intents accounts as recipient or refund address.
 

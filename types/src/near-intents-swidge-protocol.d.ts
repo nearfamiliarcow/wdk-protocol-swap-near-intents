@@ -445,9 +445,13 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If the swidge options are not valid (including recipient and refund address formats).
    * @throws {OneClickRequestError} If 1Click rejects the request (unsupported pair, amount too low, invalid recipient).
    * @throws {InvalidTokenError} If the from or to token is not supported by 1Click on its chain.
-   * @throws {QuoteVerificationError} If the quote's signature is invalid or the quote does not match the request.
+   * @throws {QuoteVerificationError} If the quote is malformed (reason INVALID_RESPONSE), its signature is invalid (INVALID_SIGNATURE) or it does not match the request (QUOTE_MISMATCH).
+   * @throws {ConfidentialSwapError} If 1Click refuses a confidential quote.
    * @throws {ProviderError} If the 1Click API (or the quote provider) fails.
-   * @throws {ProviderError} If 'useMaxAmount' is set and the wallet fails to read the balance (reason BALANCE_READ_FAILED) or to estimate the gas reserve (NETWORK_FEE_ESTIMATE_FAILED).
+   * @throws {ProviderError} If an EVM account's provider fails to return its chain id (reason CHAIN_ID_READ_FAILED).
+   * @throws {ProviderError} If the wallet fails the fee estimate with a provider error, which is passed through unchanged.
+   * @throws {ProviderError} If 'useMaxAmount' is set and the wallet fails to read the balance (reason BALANCE_READ_FAILED) or to estimate the gas reserve (NETWORK_FEE_ESTIMATE_FAILED); the wallet's error is the 'cause'.
+   * @throws {ProviderRequiredError} If the wallet account is not connected to a provider (the wallet's error, passed through unchanged).
    * @throws {SwidgeError} If the swidge fails with an error (reasons COULD_NOT_MET_THRESHOLD, INSUFFICIENT_BALANCE, INSUFFICIENT_TOKEN_BALANCE, POLICY_VIOLATION, ACCOUNT_DISPOSED, NETWORK_FEE_ESTIMATE_FAILED).
    */
   quoteSwidge (options: NearIntentsSwidgeOptions): Promise<NearIntentsSwidgeQuote>
@@ -463,14 +467,20 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If the deposit needs a memo the account cannot attach.
    * @throws {OneClickRequestError} If 1Click rejects the request (unsupported pair, amount too low, invalid recipient).
    * @throws {InvalidTokenError} If the from or to token is not supported by 1Click on its chain.
-   * @throws {QuoteVerificationError} If the quote's signature is invalid, the quote does not match the request, or the deposit address is not valid.
-   * @throws {QuoteExpiredError} If the quote is past its deadline or older than 'maxQuoteAgeMs'.
-   * @throws {QuoteAlreadyUsedError} If a deposit was already sent to the quote's deposit address.
+   * @throws {QuoteVerificationError} If the quote is malformed (reason INVALID_RESPONSE), its signature is invalid (INVALID_SIGNATURE), it does not match the request (QUOTE_MISMATCH) or its deposit address is not valid (INVALID_DEPOSIT_ADDRESS).
+   * @throws {ConfidentialSwapError} If 1Click refuses a confidential quote.
+   * @throws {QuoteExpiredError} If the quote is past its deadline or older than 'maxQuoteAgeMs'; request a new quote.
+   * @throws {QuoteAlreadyUsedError} If a deposit was already sent to the quote's deposit address in this process.
    * @throws {ProviderError} If the 1Click API (or the quote provider) fails.
-   * @throws {SwidgeError} If the swidge fails with an error (reasons COULD_NOT_MET_THRESHOLD, INSUFFICIENT_BALANCE, INSUFFICIENT_TOKEN_BALANCE, POLICY_VIOLATION, NETWORK_FEE_ESTIMATE_FAILED, DEPOSIT_SEND_FAILED).
-   * @throws {ProviderError} If the wallet fails to read a balance (reason BALANCE_READ_FAILED), to estimate the network fee (NETWORK_FEE_ESTIMATE_FAILED) or to send the deposit (DEPOSIT_SEND_FAILED).
-   * @throws {MaximumFeeExceededError} Only when a fee cap is set: if the capped fee exceeds it.
-   * @throws {MaximumFeeExceededError} Only when a fee cap is set: if a capped fee in another token than the input cannot be priced.
+   * @throws {ProviderError} If an EVM account's provider fails to return its chain id (reason CHAIN_ID_READ_FAILED).
+   * @throws {ProviderError} If the deposit send fails with an error that does not tell whether it was broadcast (reason DEPOSIT_OUTCOME_UNKNOWN); 'id' and 'depositAddress' are set, check getSwidgeStatus before a new quote.
+   * @throws {ProviderRequiredError} If the wallet account is not connected to a provider (the wallet's error, passed through unchanged).
+   * @throws {SwidgeError} If the swidge fails with an error (reasons COULD_NOT_MET_THRESHOLD, INSUFFICIENT_BALANCE, INSUFFICIENT_TOKEN_BALANCE, POLICY_VIOLATION, NETWORK_FEE_ESTIMATE_FAILED, DEPOSIT_SEND_FAILED). After the deposit send, 'id' and 'depositAddress' are set.
+   * @throws {ProviderError} If the wallet fails to read a balance (reason BALANCE_READ_FAILED) or to estimate the deposit's network fee (NETWORK_FEE_ESTIMATE_FAILED) with an error that is not a WDK error; the original error is the 'cause'.
+   * @throws {MaximumFeeExceededError} Only when a fee cap is set ('maxNetworkFeeBps' or 'maxProtocolFeeBps', per call or in the configuration): if the capped fee exceeds it.
+   * @throws {MaximumFeeExceededError} Only when a fee cap is set: if a capped fee in another token than the input cannot be priced (1Click has no USD price for it).
+   * @throws {MaximumFeeExceededError} Only when 'maxNetworkFeeBps' is set: if the wallet returns no network fee estimate to check it against.
+   * @throws {MaximumFeeExceededError} If the wallet's own fee cap refuses the deposit (the wallet's error, passed through unchanged).
    */
   swidge (options: NearIntentsSwidgeOptions, config?: SwidgeProtocolConfig): Promise<NearIntentsSwidgeResult>
 
@@ -485,7 +495,9 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'fromToken' is empty or a malformed 1Click asset id.
    * @throws {InvalidTokenError} If the token is not supported by 1Click on the source chain.
    * @throws {ProviderError} If the 1Click API fails to return the token list.
-   * @throws {ProviderError} If the wallet fails to read the balance or to estimate the gas reserve, or returns no fee estimate.
+   * @throws {ProviderError} If an EVM account's provider fails to return its chain id (reason CHAIN_ID_READ_FAILED).
+   * @throws {ProviderError} If the wallet fails to read the balance (reason BALANCE_READ_FAILED) or to estimate the gas reserve (NETWORK_FEE_ESTIMATE_FAILED) with an error that is not a WDK error ('cause' holds it), or returns no fee estimate (NETWORK_FEE_ESTIMATE_FAILED).
+   * @throws {ProviderRequiredError} If the wallet account is not connected to a provider (the wallet's error, passed through unchanged).
    * @throws {SwidgeError} If the estimate of the gas reserve fails (reasons INSUFFICIENT_BALANCE, POLICY_VIOLATION, ACCOUNT_DISPOSED, NETWORK_FEE_ESTIMATE_FAILED).
    */
   getMaxSwidgeAmount (options: MaxSwidgeAmountOptions): Promise<bigint>

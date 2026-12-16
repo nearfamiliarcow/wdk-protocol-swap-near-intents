@@ -101,7 +101,9 @@ export {
   SwapErrorReason,
   SwidgeError,
   SwidgeErrorReason,
-  ValueError
+  SwidgeProtocol,
+  ValueError,
+  WdkError
 } from '@tetherto/wdk-wallet/protocols'
 
 export { ProviderErrorReason, TimeoutError } from '@tetherto/wdk-wallet'
