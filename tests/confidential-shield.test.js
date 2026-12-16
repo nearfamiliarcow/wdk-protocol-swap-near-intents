@@ -181,6 +181,16 @@ function expectNothingSent () {
   expect(transferMock).not.toHaveBeenCalled()
 }
 
+/** Asserts that a balance read rejects for lack of a session: the account has none (any more). */
+async function expectNoSession (protocol) {
+  const promise = protocol.getConfidentialBalances()
+  await expect(promise).rejects.toBeInstanceOf(ConfidentialSwapError)
+  await expect(promise).rejects.toMatchObject({
+    reason: 'CONFIDENTIAL_SESSION_REQUIRED',
+    message: 'This account has no NEAR Confidential Balance session: call authenticateConfidentialBalance() first. Nothing was sent.'
+  })
+}
+
 /** Asserts a rejection made before any request: the error class, reason and message, zero requests, nothing sent. */
 async function expectRefused (promise, ErrorClass, fields) {
   await expect(promise).rejects.toBeInstanceOf(ErrorClass)
@@ -327,7 +337,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       const request = { ...SHIELD_REQUEST, deadline: '2026-12-16T13:29:30.000Z' }
       expect(fetchMock).toHaveBeenNthCalledWith(2, QUOTE_URL, fetchInit('POST', { body: request }))
-      await expect(protocol.getConfidentialBalances()).rejects.toMatchObject({ reason: 'CONFIDENTIAL_SESSION_REQUIRED' })
+      await expectNoSession(protocol)
     })
 
     test('should not send the session of a disposed account', async () => {
@@ -451,7 +461,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         correlationId: 'dummy-correlation-id',
         body: '{"message":"Confidential quotes need user authentication, got [redacted]","correlationId":"dummy-correlation-id"}'
       })
-      await expect(protocol.getConfidentialBalances()).rejects.toMatchObject({ reason: 'CONFIDENTIAL_SESSION_REQUIRED' })
+      await expectNoSession(protocol)
     })
 
     test('should throw a ConfidentialSwapError CONFIDENTIAL_SESSION_REQUIRED for an HTTP 400 that asks for user authentication', async () => {
@@ -650,6 +660,40 @@ describe('NearIntentsSwidgeProtocol', () => {
       expect(getTokenBalanceMock).not.toHaveBeenCalled()
     })
 
+    test.each([
+      ['an exact-out amount', { toTokenAmount: 4_000_000n, fromTokenAmount: undefined }, "A shield into a NEAR Confidential Balance is exact-in: use 'fromTokenAmount' or 'useMaxAmount', not 'toTokenAmount'."],
+      ["'confidential: false'", { confidential: false }, "A shield into a NEAR Confidential Balance is always confidential: remove 'confidential: false'."],
+      ['a recipient other than the owner id', { recipient: EVM_ADDRESS }, `A shield delivers into the account's own NEAR Confidential Balance ('${EVM.accountId}'): remove the 'recipient' option '${EVM_ADDRESS}'.`]
+    ])('should throw a ValueError for %s, with zero requests', async (_, OPTIONS, MESSAGE) => {
+      const protocol = createProtocol(fundedOwner())
+
+      const promise = protocol.swidge({ ...SHIELD, ...OPTIONS })
+
+      await expectRefused(promise, ValueError, { message: MESSAGE })
+    })
+
+    test("should throw a ConfidentialSwapError CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED with a 'quoteProvider', with zero requests", async () => {
+      const protocol = createProtocol(fundedOwner(), { quoteProvider: jest.fn() })
+
+      const promise = protocol.swidge(SHIELD)
+
+      await expectRefused(promise, ConfidentialSwapError, {
+        reason: 'CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED',
+        message: "swidge() cannot shield into a NEAR Confidential Balance with a 'quoteProvider': the session token is never handed to it. Configure 'apiKey' or a 'baseUrl' proxy instead. Nothing was sent."
+      })
+    })
+
+    test('should throw a ConfidentialSwapError CONFIDENTIAL_OWNER_UNSUPPORTED for an ERC-4337 account, with zero requests', async () => {
+      const protocol = createProtocol(new WalletAccountEvmErc4337())
+
+      const promise = protocol.swidge(SHIELD)
+
+      await expectRefused(promise, ConfidentialSwapError, {
+        reason: 'CONFIDENTIAL_OWNER_UNSUPPORTED',
+        message: 'This account has no NEAR Confidential Balance: only EVM, Solana and Tron accounts can own one. Nothing was sent.'
+      })
+    })
+
     test('should throw a ConfidentialSwapError CONFIDENTIAL_SESSION_REQUIRED if 1Click requires user authentication, and send nothing', async () => {
       routeFetch(fetchMock, { quote: () => jsonResponse(loadFixture('error-confidential-unauthenticated.json'), 401) })
       const protocol = createProtocol(fundedOwner())
@@ -838,9 +882,7 @@ describe('NearIntentsSwidgeProtocol', () => {
     })
 
     test.each([
-      ['fromChain is missing', { fromChain: undefined }, "createShieldDeposit() requires the 'fromChain' option: the chain the deposit is paid on."],
-      ['refundAddress is missing', { refundAddress: undefined }, "createShieldDeposit() requires the 'refundAddress' option: an address on the paying chain that receives refunds."],
-      ['refundAddress is blank', { refundAddress: ' ' }, "createShieldDeposit() requires the 'refundAddress' option: an address on the paying chain that receives refunds."],
+      ['refundAddress is blank', { refundAddress: ' ' }, "The 'refundAddress' option of createShieldDeposit() must not be blank: it receives refunds on the paying chain."],
       ['fromTokenAmount is zero', { fromTokenAmount: 0n }, "The 'fromTokenAmount' option must be greater than zero."]
     ])('should throw a ValueError if %s, with zero requests', async (_, OVERRIDES, MESSAGE) => {
       const protocol = createProtocol(evmOwner())
@@ -848,6 +890,54 @@ describe('NearIntentsSwidgeProtocol', () => {
       const promise = protocol.createShieldDeposit({ ...OPTIONS, ...OVERRIDES })
 
       await expectRefused(promise, ValueError, { message: MESSAGE })
+    })
+
+    test('should throw a ValueError if the slippage is out of range, before the token list', async () => {
+      const protocol = createProtocol(evmOwner())
+
+      const promise = protocol.createShieldDeposit({ ...OPTIONS, slippage: 1 })
+
+      await expectRefused(promise, ValueError, { message: "The 'slippage' option must be a decimal between 0 and 1 (e.g. 0.01 for 1%)." })
+    })
+
+    test.each([
+      ['fromChain is not a chain 1Click lists', { fromChain: 'dummy-chain' }, "The 'fromChain' option 'dummy-chain' is not a chain supported by 1Click."],
+      ['fromChain is not a supported source chain', { fromChain: 'near' }, "The chain 'near' is not supported as a source chain (supported: EVM chains, Bitcoin, Solana, TON, Tron, Aptos)."],
+      ['fromToken is a malformed 1Click asset id', { fromToken: 'nep141:' }, "The 1Click asset id 'nep141:' is not well-formed (expected 'nep141:...', 'nep245:...' or 'nep171:...')."]
+    ])('should throw a ValueError if %s', async (_, OVERRIDES, MESSAGE) => {
+      const protocol = createProtocol(evmOwner())
+
+      const promise = protocol.createShieldDeposit({ ...OPTIONS, ...OVERRIDES })
+
+      await expect(promise).rejects.toBeInstanceOf(ValueError)
+      await expect(promise).rejects.toMatchObject({ message: MESSAGE })
+      expectFetchCalls([TOKENS_URL, fetchInit('GET')])
+    })
+
+    test('should throw a OneClickRequestError if 1Click rejects the request', async () => {
+      routeFetch(fetchMock, { quote: () => jsonResponse({ message: 'Temporary swap limits: minimum swap amount is $100' }, 400) })
+      const protocol = createProtocol(evmOwner())
+
+      const promise = protocol.createShieldDeposit(OPTIONS)
+
+      await expect(promise).rejects.toBeInstanceOf(OneClickRequestError)
+      await expect(promise).rejects.toMatchObject({
+        message: "The amount is too low for USDT on 'tron' -> USDT on 'tron': Temporary swap limits: minimum swap amount is $100"
+      })
+    })
+
+    test('should throw a OneClickApiError for a server error, without a retry', async () => {
+      routeFetch(fetchMock, { quote: () => jsonResponse({ message: 'dummy-internal-error' }, 500) })
+      const protocol = createProtocol(evmOwner())
+
+      const promise = protocol.createShieldDeposit(OPTIONS)
+
+      await expect(promise).rejects.toBeInstanceOf(OneClickApiError)
+      await expect(promise).rejects.toMatchObject({
+        reason: 'INTERNAL_SERVER_ERROR',
+        message: '1Click API POST /v0/quote failed with HTTP 500: dummy-internal-error.'
+      })
+      expectFetchCalls([TOKENS_URL, fetchInit('GET')], [QUOTE_URL, fetchInit('POST', { body: REQUEST })])
     })
 
     test('should throw a ValueError if the refund address is not valid on the paying chain', async () => {

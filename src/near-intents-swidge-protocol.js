@@ -977,12 +977,15 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ReadOnlyAccountRequiredError} If 'useMaxAmount' is set and no account is bound.
    * @throws {ReadOnlyAccountRequiredError} If 'toConfidentialBalance' is set and no account is bound.
    * @throws {ValueError} If the swidge options are not valid (including recipient and refund address formats).
-   * @throws {ValueError} If 'toConfidentialBalance' is set with 'toTokenAmount', a swap type other than EXACT_INPUT, 'confidential: false', or a 'recipient' other than the owner id.
+   * @throws {ValueError} If 'toConfidentialBalance' is set with 'toTokenAmount' or a swap type other than EXACT_INPUT.
+   * @throws {ValueError} If 'toConfidentialBalance' is set with 'confidential: false'.
+   * @throws {ValueError} If 'toConfidentialBalance' is set with a 'recipient' other than the owner id.
    * @throws {OneClickRequestError} If 1Click rejects the request (unsupported pair, amount too low, invalid recipient).
    * @throws {InvalidTokenError} If the from or to token is not supported by 1Click on its chain.
    * @throws {QuoteVerificationError} If the quote is malformed (reason INVALID_RESPONSE), its signature is invalid (INVALID_SIGNATURE) or it does not match the request (QUOTE_MISMATCH).
    * @throws {ConfidentialSwapError} If 1Click refuses a confidential quote.
-   * @throws {ConfidentialSwapError} If 'toConfidentialBalance' is set with a 'quoteProvider' (reason CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED) or without 'apiKey' or 'baseUrl' (CONFIDENTIAL_AUTHENTICATION_REQUIRED); nothing is requested.
+   * @throws {ConfidentialSwapError} If 'toConfidentialBalance' is set with a 'quoteProvider' (reason CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED); nothing is requested.
+   * @throws {ConfidentialSwapError} If 'toConfidentialBalance' is set without 'apiKey' or 'baseUrl' (reason CONFIDENTIAL_AUTHENTICATION_REQUIRED); nothing is requested.
    * @throws {ConfidentialSwapError} If 'toConfidentialBalance' is set and the account cannot own a NEAR Confidential Balance (reason CONFIDENTIAL_OWNER_UNSUPPORTED).
    * @throws {ConfidentialSwapError} If 'toConfidentialBalance' is set and 1Click requires a NEAR Confidential Balance session for the quote (reason CONFIDENTIAL_SESSION_REQUIRED); call authenticateConfidentialBalance first.
    * @throws {ProviderError} If the 1Click API (or the quote provider) fails.
@@ -1077,13 +1080,16 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {AccountRequiredError} If no account able to send transactions is bound.
    * @throws {DisposalError} If the account has been disposed: checked before any quote when the account exposes 'disposed', otherwise the wallet's error is passed through unchanged.
    * @throws {ValueError} If the swidge options are not valid.
-   * @throws {ValueError} If 'toConfidentialBalance' is set with 'toTokenAmount', a swap type other than EXACT_INPUT, 'confidential: false', or a 'recipient' other than the owner id.
+   * @throws {ValueError} If 'toConfidentialBalance' is set with 'toTokenAmount' or a swap type other than EXACT_INPUT.
+   * @throws {ValueError} If 'toConfidentialBalance' is set with 'confidential: false'.
+   * @throws {ValueError} If 'toConfidentialBalance' is set with a 'recipient' other than the owner id.
    * @throws {ValueError} If the deposit needs a memo the account cannot attach.
    * @throws {OneClickRequestError} If 1Click rejects the request (unsupported pair, amount too low, invalid recipient).
    * @throws {InvalidTokenError} If the from or to token is not supported by 1Click on its chain.
    * @throws {QuoteVerificationError} If the quote is malformed (reason INVALID_RESPONSE), its signature is invalid (INVALID_SIGNATURE), it does not match the request (QUOTE_MISMATCH) or its deposit address is not valid (INVALID_DEPOSIT_ADDRESS).
    * @throws {ConfidentialSwapError} If 1Click refuses a confidential quote.
-   * @throws {ConfidentialSwapError} If 'toConfidentialBalance' is set with a 'quoteProvider' (reason CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED) or without 'apiKey' or 'baseUrl' (CONFIDENTIAL_AUTHENTICATION_REQUIRED); nothing is requested.
+   * @throws {ConfidentialSwapError} If 'toConfidentialBalance' is set with a 'quoteProvider' (reason CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED); nothing is requested.
+   * @throws {ConfidentialSwapError} If 'toConfidentialBalance' is set without 'apiKey' or 'baseUrl' (reason CONFIDENTIAL_AUTHENTICATION_REQUIRED); nothing is requested.
    * @throws {ConfidentialSwapError} If 'toConfidentialBalance' is set and the account cannot own a NEAR Confidential Balance (reason CONFIDENTIAL_OWNER_UNSUPPORTED).
    * @throws {ConfidentialSwapError} If 'toConfidentialBalance' is set and 1Click requires a NEAR Confidential Balance session for the quote (reason CONFIDENTIAL_SESSION_REQUIRED); call authenticateConfidentialBalance first.
    * @throws {QuoteExpiredError} If the quote is past its deadline or older than 'maxQuoteAgeMs'; request a new quote.
@@ -1579,9 +1585,14 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @returns {Promise<ShieldDeposit>} The deposit address, memo, token and exact amount to pay, the expected output, the fees, the expiry and the verified quote.
    * @throws {ReadOnlyAccountRequiredError} If no account is bound.
    * @throws {DisposalError} If the account has been disposed.
-   * @throws {ValueError} If 'fromChain' or 'refundAddress' is missing, or 'fromTokenAmount' is not a positive integer amount.
-   * @throws {ValueError} If a chain is not supported by 1Click, 'fromChain' is not a supported source chain, a token reference is empty or malformed, or the refund address is not valid on 'fromChain'.
-   * @throws {ConfidentialSwapError} If a 'quoteProvider' is configured (reason CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED) or neither 'apiKey' nor 'baseUrl' is (CONFIDENTIAL_AUTHENTICATION_REQUIRED); nothing is requested.
+   * @throws {ValueError} If 'refundAddress' is blank.
+   * @throws {ValueError} If 'fromTokenAmount' is not a positive integer amount.
+   * @throws {ValueError} If 'slippage' is not a decimal from 0 to below 1.
+   * @throws {ValueError} If 'fromChain' or 'toChain' is not supported by 1Click, or 'fromChain' is not a supported source chain.
+   * @throws {ValueError} If 'fromToken' or 'toToken' is empty or a malformed 1Click asset id.
+   * @throws {ValueError} If the refund address is not valid on 'fromChain'.
+   * @throws {ConfidentialSwapError} If a 'quoteProvider' is configured (reason CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED); nothing is requested.
+   * @throws {ConfidentialSwapError} If neither 'apiKey' nor 'baseUrl' is configured (reason CONFIDENTIAL_AUTHENTICATION_REQUIRED); nothing is requested.
    * @throws {ConfidentialSwapError} If the account cannot own a NEAR Confidential Balance (reason CONFIDENTIAL_OWNER_UNSUPPORTED).
    * @throws {ConfidentialSwapError} If 1Click requires a NEAR Confidential Balance session for the quote (reason CONFIDENTIAL_SESSION_REQUIRED); call authenticateConfidentialBalance first.
    * @throws {OneClickRequestError} If 1Click rejects the request (unsupported pair, amount too low).
@@ -1593,11 +1604,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    */
   async createShieldDeposit (options) {
     toPositiveBigInt(options.fromTokenAmount, 'fromTokenAmount')
-    if (options.fromChain === undefined) {
-      throw new ValueError("createShieldDeposit() requires the 'fromChain' option: the chain the deposit is paid on.")
-    }
-    if (options.refundAddress === undefined || options.refundAddress.trim() === '') {
-      throw new ValueError("createShieldDeposit() requires the 'refundAddress' option: an address on the paying chain that receives refunds.")
+    if (options.refundAddress.trim() === '') {
+      throw new ValueError("The 'refundAddress' option of createShieldDeposit() must not be blank: it receives refunds on the paying chain.")
     }
 
     checkShieldSetup({ authenticated: this._authenticated, quoteProvider: this._config.quoteProvider }, 'createShieldDeposit')
@@ -1952,7 +1960,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     let response
 
     if (request.recipientType === CONFIDENTIAL_RECIPIENT_TYPE) {
-      const accessToken = activeSessionToken(this._account)
+      // The session is optional for a shield quote: without a valid one, the quote has no Bearer.
+      const accessToken = findOptional(() => activeSessionToken(this._account))
       try {
         response = await this._client.getQuote(request, accessToken)
       } catch (error) {

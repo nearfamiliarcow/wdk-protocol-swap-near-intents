@@ -976,8 +976,10 @@ Returns: `Promise<ShieldDeposit>`, the deposit to pay.
 |---|---|
 | `ReadOnlyAccountRequiredError` | No account is bound. |
 | `DisposalError` | The account has been disposed. No request. |
-| `ValueError` | `fromChain` or `refundAddress` is missing or blank, or `fromTokenAmount` is not a positive integer amount. No request. |
-| `ValueError` | A chain is not supported by 1Click, `fromChain` is not a supported source chain, a token reference is empty or malformed, or the refund address is not valid on `fromChain`. |
+| `ValueError` | `refundAddress` is blank, `fromTokenAmount` is not a positive integer amount, or `slippage` is not a decimal from 0 to below 1. No request. |
+| `ValueError` | `fromChain` or `toChain` is not supported by 1Click, or `fromChain` is not a supported source chain. |
+| `ValueError` | `fromToken` or `toToken` is empty or a malformed 1Click asset id. |
+| `ValueError` | The refund address is not valid on `fromChain`. |
 | `ConfidentialSwapError` `CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED`, `CONFIDENTIAL_AUTHENTICATION_REQUIRED` | A `quoteProvider` is configured, or neither `apiKey` nor `baseUrl` is. No request. |
 | `ConfidentialSwapError` `CONFIDENTIAL_OWNER_UNSUPPORTED` | The account cannot own a NEAR Confidential Balance. No request. |
 | `ConfidentialSwapError` `CONFIDENTIAL_SESSION_REQUIRED` | 1Click requires user authentication for the quote. If a session token was sent, the session is dropped. |

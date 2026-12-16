@@ -15,7 +15,7 @@
 'use strict'
 
 import { AccountRequiredError, ReadOnlyAccountRequiredError, ValueError } from '@tetherto/wdk-wallet/protocols'
-import { DisposalError } from '@tetherto/wdk-wallet'
+import { DisposalError, NoSuchElementError } from '@tetherto/wdk-wallet'
 
 import { ConfidentialSwapError, ConfidentialSwapErrorReason, OneClickApiError, copyApiDetails, mapAuthRejection } from './errors.js'
 import { getOwner, getSigningStandard, hasSigningStandard, signPayload } from './confidential-signers.js'
@@ -160,22 +160,24 @@ function sessionToken (account) {
 }
 
 /**
- * Returns the access token of the account's session if it has a valid one. A session that
- * expires within 30 seconds, or whose account has been disposed, is dropped instead.
+ * Returns the access token of the account's valid session. A session that expires within 30
+ * seconds, or whose account has been disposed, is dropped and does not count.
  *
  * @internal
  * @param {IWalletAccountReadOnly} [account] - The bound account, if any (default: none, no session).
- * @returns {string | undefined} The access token, or undefined if the account has no valid session.
+ * @returns {string} The access token.
+ * @throws {NoSuchElementError} If there is no account, or the account has no valid session.
  */
 export function activeSessionToken (account) {
-  if (account === undefined || dropIfDisposed(account)) return undefined
+  if (account === undefined || dropIfDisposed(account)) {
+    throw new NoSuchElementError('There is no live account with a NEAR Confidential Balance session.')
+  }
 
-  const session = findOptional(() => readSession(account))
-  if (session === undefined) return undefined
+  const session = readSession(account)
 
   if (Date.now() >= session.expiresAtMs - SESSION_EXPIRY_MARGIN_MS) {
     dropSession(account)
-    return undefined
+    throw new NoSuchElementError('The NEAR Confidential Balance session of the account has expired.')
   }
 
   return session.accessToken()
