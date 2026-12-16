@@ -521,6 +521,7 @@ describe('NearIntentsSwidgeProtocol', () => {
     const INVALID_AUTH_RESPONSES = [
       ['no access token', { refreshToken: 'dummy-refresh-token', expiresIn: 3600 }],
       ['no positive lifetime', { accessToken: DUMMY_ACCESS_TOKEN, refreshToken: 'dummy-refresh-token', expiresIn: 0 }],
+      ['no lifetime', { accessToken: DUMMY_ACCESS_TOKEN, refreshToken: 'dummy-refresh-token' }],
       ['a lifetime under 1 minute', { accessToken: DUMMY_ACCESS_TOKEN, expiresIn: 59 }],
       ['a lifetime over 24 hours', { accessToken: DUMMY_ACCESS_TOKEN, expiresIn: 86_401 }],
       ['an infinite lifetime (1e400)', `{"accessToken":"${DUMMY_ACCESS_TOKEN}","expiresIn":1e400}`],
@@ -667,8 +668,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       const error = await protocol.getConfidentialBalances().catch(caught => caught)
 
-      expect(error).toBeInstanceOf(ConfidentialSwapError)
-      expect(error).toMatchObject({ reason: 'CONFIDENTIAL_SESSION_REQUIRED', message: SESSION_REQUIRED_MESSAGE })
+      // The refusal itself is tested above ('another base url and the same API key').
       expect(JSON.stringify(error)).toBe('{"name":"ConfidentialSwapError","reason":"CONFIDENTIAL_SESSION_REQUIRED"}')
       expect(JSON.stringify(protocol)).toBe('{"_account":{"disposed":false},' +
         `"_config":{"retryDelayMs":0,"baseUrl":"${OTHER_PROXY_URL}"},` +

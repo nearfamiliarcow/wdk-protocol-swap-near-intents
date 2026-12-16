@@ -1379,15 +1379,15 @@ describe('NearIntentsSwidgeProtocol', () => {
       })
 
       test.each([
-        ['a documented message with HTTP 422', 'timestamp validation failed', 422, OneClickRequestError, '1Click API rejected POST /v0/submit-intent (HTTP 422): timestamp validation failed'],
-        ['a documented message with HTTP 403', 'invalid nonce', 403, OneClickApiError, '1Click API POST /v0/submit-intent failed with HTTP 403: invalid nonce.'],
-        ['a documented message with HTTP 404', 'signature verification failed', 404, OneClickApiError, '1Click API POST /v0/submit-intent failed with HTTP 404: signature verification failed.'],
-        ['a gateway message that contains a documented one', 'upstream error: signature verification failed after partial execution', 400, OneClickRequestError, '1Click API rejected POST /v0/submit-intent (HTTP 400): upstream error: signature verification failed after partial execution'],
-        ['a documented message in another letter case', 'Invalid Nonce', 400, OneClickRequestError, '1Click API rejected POST /v0/submit-intent (HTTP 400): Invalid Nonce'],
-        ['a documented message with a trailing space', 'invalid nonce ', 400, OneClickRequestError, '1Click API rejected POST /v0/submit-intent (HTTP 400): invalid nonce '],
-        ['a message that names the nonce', 'nonce already used', 400, OneClickRequestError, '1Click API rejected POST /v0/submit-intent (HTTP 400): nonce already used'],
-        ['a message that names the timestamp', 'timestamp too old', 401, OneClickApiError, '1Click API POST /v0/submit-intent failed with HTTP 401: timestamp too old. Check the API key.']
-      ])("should throw a ProviderError 'INTENT_OUTCOME_UNKNOWN' for %s (red-team F6)", async (_, apiMessage, status, CauseClass, cause) => {
+        ['a documented message with HTTP 422', 'timestamp validation failed', 422, OneClickRequestError, undefined, '1Click API rejected POST /v0/submit-intent (HTTP 422): timestamp validation failed'],
+        ['a documented message with HTTP 403', 'invalid nonce', 403, OneClickApiError, 'FORBIDDEN', '1Click API POST /v0/submit-intent failed with HTTP 403: invalid nonce.'],
+        ['a documented message with HTTP 404', 'signature verification failed', 404, OneClickApiError, 'NOT_FOUND', '1Click API POST /v0/submit-intent failed with HTTP 404: signature verification failed.'],
+        ['a gateway message that contains a documented one', 'upstream error: signature verification failed after partial execution', 400, OneClickRequestError, undefined, '1Click API rejected POST /v0/submit-intent (HTTP 400): upstream error: signature verification failed after partial execution'],
+        ['a documented message in another letter case', 'Invalid Nonce', 400, OneClickRequestError, undefined, '1Click API rejected POST /v0/submit-intent (HTTP 400): Invalid Nonce'],
+        ['a documented message with a trailing space', 'invalid nonce ', 400, OneClickRequestError, undefined, '1Click API rejected POST /v0/submit-intent (HTTP 400): invalid nonce '],
+        ['a message that names the nonce', 'nonce already used', 400, OneClickRequestError, undefined, '1Click API rejected POST /v0/submit-intent (HTTP 400): nonce already used'],
+        ['a message that names the timestamp', 'timestamp too old', 401, OneClickApiError, 'UNAUTHORIZED', '1Click API POST /v0/submit-intent failed with HTTP 401: timestamp too old. Check the API key.']
+      ])("should throw a ProviderError 'INTENT_OUTCOME_UNKNOWN' for %s (red-team F6)", async (_, apiMessage, status, CauseClass, causeReason, cause) => {
         routeSpend({ submitIntent: () => jsonResponse({ message: apiMessage }, status) })
         const protocol = createProtocol(await signedInOwner())
 
@@ -1397,6 +1397,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         expect(error.cause).toBeInstanceOf(CauseClass)
         expect(error.cause).toMatchObject({ status, apiMessage, path: '/v0/submit-intent', message: cause })
+        expect(error.cause.reason).toBe(causeReason)
         expect(postedBodies(fetchMock, '/v0/submit-intent')).toEqual([{
           type: 'swap_transfer',
           signedData: { standard: 'erc191', payload: generatedPayload(), signature: toMultiPayloadSignature(await signMock.mock.results[0].value) }

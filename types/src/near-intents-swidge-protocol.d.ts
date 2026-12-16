@@ -941,7 +941,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ConfidentialSwapError} If 1Click refuses the signed payload (reason CONFIDENTIAL_AUTH_REJECTED): a failed signature verification, an invalid nonce or a start time more than 5 minutes off; the 1Click error is the 'cause'.
    * @throws {OneClickApiError} If the 1Click API fails.
    * @throws {OneClickApiError} If the response has no access token (reason INVALID_RESPONSE).
-   * @throws {OneClickApiError} If the token lifetime is outside 1 minute to 24 hours (reason INVALID_RESPONSE); no session is kept.
+   * @throws {OneClickApiError} If the token lifetime is missing or outside 1 minute to 24 hours (reason INVALID_RESPONSE); no session is kept.
    * @see https://docs.near-intents.org/integration/distribution-channels/1click-api/authentication
    */
   authenticateConfidentialBalance (): Promise<ConfidentialSession>
