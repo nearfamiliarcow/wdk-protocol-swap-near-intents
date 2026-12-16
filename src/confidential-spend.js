@@ -133,11 +133,24 @@ import { errorMessage, findOptional, impliedSwapType } from './utils.js'
  */
 
 /**
- * The 1Click messages of a signed intent whose signature 1Click did not accept.
+ * The 1Click error messages that say a signed payload was refused and not executed, exactly as
+ * the 1Click docs and OpenAPI spec give them: 'signature verification failed', 'invalid nonce'
+ * and 'timestamp validation failed' (docs), and 'Signature verification failed' (OpenAPI, HTTP
+ * 401 of POST /v0/auth/authenticate). Only an exact match counts: a message that merely contains
+ * one of them (a gateway echo, a longer text) may follow an execution.
  *
  * @internal
  */
-const SIGNATURE_REJECTION = /signature verification failed|invalid nonce|timestamp validation failed/i
+const SIGNATURE_REJECTIONS = new Set(['signature verification failed', 'Signature verification failed', 'invalid nonce', 'timestamp validation failed'])
+
+/**
+ * The HTTP statuses of a refused signature, as 1Click documents them: 400 (POST
+ * /v0/submit-intent, 'Invalid signature or intent data') and 401 (POST /v0/auth/authenticate,
+ * 'Signature verification failed').
+ *
+ * @internal
+ */
+const SIGNATURE_REJECTION_STATUSES = new Set([400, 401])
 
 /**
  * Refuses the 'toIntentsBalance' option, before any request: moving funds into a public NEAR
@@ -487,11 +500,13 @@ export async function generateSpendIntent (client, owner, response, depositAddre
 }
 
 /**
- * Maps a failed submission of a signed intent, as the 1Click client reports it. A refused
- * signature, nonce or timestamp means 1Click did not execute the intent: ConfidentialSwapError
- * 'CONFIDENTIAL_SIGNATURE_REJECTED'. Any other failure (a timeout, a network error, any other HTTP
- * status, a malformed answer) may follow an execution: ProviderError 'INTENT_OUTCOME_UNKNOWN'.
- * Both carry the spend's 'id' and 'depositAddress', and the original as 'cause'.
+ * Maps a failed submission of a signed intent, as the 1Click client reports it. Only HTTP 400 or
+ * 401 with one of the documented 1Click messages, exactly, means 1Click reports the intent as not
+ * executed: ConfidentialSwapError 'CONFIDENTIAL_SIGNATURE_REJECTED'. Any other failure (a timeout,
+ * a network error, any other HTTP status or message, a malformed answer) may follow an execution:
+ * ProviderError 'INTENT_OUTCOME_UNKNOWN'. Both carry the spend's 'id' and 'depositAddress', and
+ * the original as 'cause', and both tell the caller to check the status first: the signed intent
+ * stays valid until its deadline, so a second intent for the same quote is never signed.
  *
  * @internal
  * @param {OneClickApiError | OneClickRequestError} error - The error of POST /v0/submit-intent.
@@ -499,12 +514,12 @@ export async function generateSpendIntent (client, owner, response, depositAddre
  * @returns {Error & IntentErrorDetails} The error to throw.
  */
 export function mapSubmitError (error, details) {
-  const status = error.status
+  const status = error.status ?? 0
   const apiMessage = error.apiMessage ?? ''
 
-  if (status !== undefined && status >= 400 && status < 500 && SIGNATURE_REJECTION.test(apiMessage)) {
+  if (SIGNATURE_REJECTION_STATUSES.has(status) && SIGNATURE_REJECTIONS.has(apiMessage)) {
     const correlation = error.correlationId !== undefined ? ` (correlationId: ${error.correlationId})` : ''
-    const mapped = new ConfidentialSwapError(`1Click refused the signed intent (${apiMessage})${correlation}: it was not executed. The quote is marked used: request a new quote and sign again.`, {
+    const mapped = new ConfidentialSwapError(`1Click refused the signed intent (${apiMessage})${correlation} and reports that it was not executed. Check getSwidgeStatus('${details.id}') for its deposit address first: the signed intent stays valid until its deadline. Never sign a second intent for this quote; it is marked used. Request a new quote only once the status shows the spend did not happen.`, {
       reason: ConfidentialSwapErrorReason.SIGNATURE_REJECTED, cause: error
     })
     return Object.assign(copyApiDetails(mapped, error), { id: details.id, depositAddress: details.depositAddress })
@@ -531,7 +546,7 @@ export function mapSubmitError (error, details) {
  * @throws {DisposalError} If the account has been disposed: checked before signing, or the wallet's error passed through unchanged.
  * @throws {SwidgeError} If a wallet policy denies the signature (reason POLICY_VIOLATION).
  * @throws {ProviderError} If the wallet fails to sign, or returns a signature in an unexpected format (reason INTENT_SIGN_FAILED).
- * @throws {ConfidentialSwapError} If 1Click refuses the signature, nonce or timestamp (reason CONFIDENTIAL_SIGNATURE_REJECTED).
+ * @throws {ConfidentialSwapError} If 1Click refuses the signature, nonce or timestamp with HTTP 400 or 401 and a documented message, exactly (reason CONFIDENTIAL_SIGNATURE_REJECTED).
  * @throws {ProviderError} If the submission fails otherwise (reason INTENT_OUTCOME_UNKNOWN).
  */
 export async function submitSpendIntent (client, account, owner, intent, depositAddress) {

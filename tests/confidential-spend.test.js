@@ -1247,11 +1247,17 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       const unknownMessage = (cause) => `The submission of the signed intent failed (${cause}): 1Click may have executed it. Check getSwidgeStatus('${liveQuote.quote.depositAddress}') before a new quote. The quote is marked used.`
 
+      /** The message of CONFIDENTIAL_SIGNATURE_REJECTED; `refusal` is the 1Click message and the correlation id. */
+      const rejectedMessage = (refusal) => `1Click refused the signed intent (${refusal}) and reports that it was not executed. Check getSwidgeStatus('${liveQuote.quote.depositAddress}') for its deposit address first: the signed intent stays valid until its deadline. Never sign a second intent for this quote; it is marked used. Request a new quote only once the status shows the spend did not happen.`
+
+      // Red-team F6: only HTTP 400 or 401 with a documented message, exactly. Before s5 any 4xx
+      // counted, so 'timestamp validation failed' with HTTP 422 moved to the unknown cases below.
       test.each([
         ['signature verification failed', 401],
         ['signature verification failed', 400],
+        ['Signature verification failed', 401],
         ['invalid nonce', 400],
-        ['timestamp validation failed', 422]
+        ['timestamp validation failed', 400]
       ])("should throw a ConfidentialSwapError 'CONFIDENTIAL_SIGNATURE_REJECTED' for '%s' (HTTP %i)", async (apiMessage, status) => {
         routeSpend({ submitIntent: () => jsonResponse({ message: apiMessage, correlationId: 'dummy-rejected-correlation-id' }, status) })
         const protocol = createProtocol(await signedInOwner())
@@ -1263,8 +1269,29 @@ describe('NearIntentsSwidgeProtocol', () => {
           correlationId: 'dummy-rejected-correlation-id',
           path: '/v0/submit-intent',
           ...details(),
-          message: `1Click refused the signed intent (${apiMessage}) (correlationId: dummy-rejected-correlation-id): it was not executed. The quote is marked used: request a new quote and sign again.`
+          message: rejectedMessage(`${apiMessage}) (correlationId: dummy-rejected-correlation-id`)
         }))
+        expect(postedBodies(fetchMock, '/v0/submit-intent')).toHaveLength(1)
+      })
+
+      test.each([
+        ['a documented message with HTTP 422', 'timestamp validation failed', 422],
+        ['a documented message with HTTP 403', 'invalid nonce', 403],
+        ['a documented message with HTTP 404', 'signature verification failed', 404],
+        ['a gateway message that contains a documented one', 'upstream error: signature verification failed after partial execution', 400],
+        ['a documented message in another letter case', 'Invalid Nonce', 400],
+        ['a documented message with a trailing space', 'invalid nonce ', 400],
+        ['a message that names the nonce', 'nonce already used', 400],
+        ['a message that names the timestamp', 'timestamp too old', 401]
+      ])("should throw a ProviderError 'INTENT_OUTCOME_UNKNOWN' for %s (red-team F6)", async (_, apiMessage, status) => {
+        routeSpend({ submitIntent: () => jsonResponse({ message: apiMessage }, status) })
+        const protocol = createProtocol(await signedInOwner())
+
+        const error = await expectSettledRejection(protocol.swidge(WITHDRAW), ProviderError, () => ({ reason: 'INTENT_OUTCOME_UNKNOWN', ...details() }))
+
+        expect(error).not.toBeInstanceOf(ConfidentialSwapError)
+        expect(error.message).toContain(`Check getSwidgeStatus('${liveQuote.quote.depositAddress}') before a new quote.`)
+        expect(error.cause).toMatchObject({ status, apiMessage })
         expect(postedBodies(fetchMock, '/v0/submit-intent')).toHaveLength(1)
       })
 
@@ -1276,7 +1303,7 @@ describe('NearIntentsSwidgeProtocol', () => {
           reason: 'CONFIDENTIAL_SIGNATURE_REJECTED',
           correlationId: undefined,
           ...details(),
-          message: '1Click refused the signed intent (signature verification failed): it was not executed. The quote is marked used: request a new quote and sign again.'
+          message: rejectedMessage('signature verification failed')
         }))
       })
 
@@ -1288,7 +1315,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         expect(error.body).toBe('{"message":"signature verification failed","signature":"[redacted]"}')
         expect(error.cause.body).toBe('{"message":"signature verification failed","signature":"[redacted]"}')
-        expect(error.message).toBe('1Click refused the signed intent (signature verification failed): it was not executed. The quote is marked used: request a new quote and sign again.')
+        expect(error.message).toBe(rejectedMessage('signature verification failed'))
       })
 
       test("should throw a ProviderError 'INTENT_OUTCOME_UNKNOWN' with the id and the original as cause on a timeout, without a retry", async () => {
