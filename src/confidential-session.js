@@ -16,9 +16,11 @@
 
 // The NEAR Confidential Balance sessions of the process, in memory only. WDK core builds a new
 // protocol instance on every getSwidgeProtocol call, so a session cannot live on the instance:
-// it is keyed by the wallet account object, which the wallet manager caches per path. The
-// access token is held in a closure, never in an enumerable property; no refresh token is kept.
-// A session is dropped when its account reports 'disposed', when it expires, and on request.
+// it is keyed by the wallet account object, which the wallet manager caches per path, and by the
+// session scope of the 1Click client (its base url and API key fingerprint), so a token opened
+// against one host and key is never sent to another. The access token is held in a closure,
+// never in an enumerable property; no refresh token is kept. A session is dropped when its
+// account reports 'disposed', when it expires, and on request.
 
 import { NoSuchElementError } from '@tetherto/wdk-wallet'
 
@@ -57,23 +59,34 @@ import { NoSuchElementError } from '@tetherto/wdk-wallet'
  */
 
 /**
- * The sessions of the process, by wallet account.
+ * The session scope of a 1Click client: an opaque object per base url and API key (see
+ * OneClickClient#sessionScope).
  *
- * @type {WeakMap<IWalletAccountReadOnly, StoredSession>}
+ * @internal
+ * @typedef {Readonly<{}>} SessionScope
+ */
+
+/**
+ * The sessions of the process, by wallet account, then by session scope.
+ *
+ * @type {WeakMap<IWalletAccountReadOnly, Map<SessionScope, StoredSession>>}
  */
 const SESSIONS = new WeakMap()
 
 /**
- * Stores the session of an account, replacing any earlier one.
+ * Stores the session of an account for a session scope, replacing any earlier one of that scope.
  *
  * @internal
  * @param {IWalletAccountReadOnly} account - The wallet account the session belongs to.
+ * @param {SessionScope} scope - The session scope of the client that opened the session.
  * @param {SessionGrant} grant - The owner, expiry and access token of the session.
  * @returns {void} Nothing; the session is stored.
  */
-export function saveSession (account, { accountId, standard, expiresAtMs, accessToken }) {
+export function saveSession (account, scope, { accountId, standard, expiresAtMs, accessToken }) {
   const token = accessToken
-  SESSIONS.set(account, Object.freeze({ accountId, standard, expiresAtMs, accessToken: () => token }))
+  const sessions = SESSIONS.get(account) ?? new Map()
+  sessions.set(scope, Object.freeze({ accountId, standard, expiresAtMs, accessToken: () => token }))
+  SESSIONS.set(account, sessions)
 }
 
 /**
@@ -91,26 +104,30 @@ export function dropIfDisposed (account) {
 }
 
 /**
- * Returns the stored session of an account.
+ * Returns the stored session of an account for a session scope.
  *
  * @internal
  * @param {IWalletAccountReadOnly} account - The wallet account.
+ * @param {SessionScope} scope - The session scope of the client that will use the session.
  * @returns {StoredSession} The session.
- * @throws {NoSuchElementError} If the account has no session.
+ * @throws {NoSuchElementError} If the account has no session for the scope.
  */
-export function readSession (account) {
-  const session = SESSIONS.get(account)
-  if (session === undefined) throw new NoSuchElementError('The account has no NEAR Confidential Balance session.')
+export function readSession (account, scope) {
+  const session = SESSIONS.get(account)?.get(scope)
+  if (session === undefined) throw new NoSuchElementError('The account has no NEAR Confidential Balance session for this base url and API key.')
   return session
 }
 
 /**
- * Drops the session of an account, if it has one.
+ * Drops the session of an account for a session scope, or with no scope every session of the
+ * account.
  *
  * @internal
  * @param {IWalletAccountReadOnly} account - The wallet account.
- * @returns {void} Nothing; the account has no session afterwards.
+ * @param {SessionScope} [scope] - The session scope to drop (default: every scope).
+ * @returns {void} Nothing; the account has no session (for the scope) afterwards.
  */
-export function dropSession (account) {
-  SESSIONS.delete(account)
+export function dropSession (account, scope) {
+  if (scope === undefined) SESSIONS.delete(account)
+  else SESSIONS.get(account)?.delete(scope)
 }

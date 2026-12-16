@@ -16,6 +16,8 @@
 
 import { ProviderErrorReason } from '@tetherto/wdk-wallet'
 import { ValueError } from '@tetherto/wdk-wallet/protocols'
+import { sha256 } from '@noble/hashes/sha2.js'
+import { hex } from '@scure/base'
 
 import { MS_PER_SECOND } from './constants.js'
 import { NearIntentsErrorReason, OneClickApiError, OneClickRequestError, truncateBody } from './errors.js'
@@ -239,6 +241,17 @@ const MAX_RETRY_DELAY_MS = 5_000
 /** The errors of failed attempts that a GET request retries (timeouts, network errors, HTTP 408, 429 and 5xx). */
 const RETRYABLE = new WeakSet()
 
+/** The domain prefix of an API key fingerprint, so the hash is of no use outside this module. */
+const FINGERPRINT_DOMAIN = 'wdk-protocol-swidge-near-intents session scope\n'
+
+/**
+ * The NEAR Confidential Balance session scopes of the process: one opaque object per base url and
+ * API key fingerprint. The map keys, which hold the fingerprints, never leave this module.
+ *
+ * @type {Map<string, Readonly<{}>>}
+ */
+const SESSION_SCOPES = new Map()
+
 /**
  * Tells whether a value of a balances response is a well-formed balance entry: a non-empty
  * 'tokenId', an integer string 'available' and a string 'source'.
@@ -298,6 +311,14 @@ export default class OneClickClient {
   #fetch
 
   /**
+   * The non-reversible fingerprint of the API key (sha256, hex), or '' without one. Kept in this
+   * private field and in the scope map only: never logged, returned or serialised.
+   *
+   * @type {string}
+   */
+  #keyFingerprint
+
+  /**
    * Creates a new 1Click client.
    *
    * @param {OneClickClientConfig} [config] - The client configuration.
@@ -348,6 +369,25 @@ export default class OneClickClient {
 
     this.#apiKey = apiKey?.trim()
     this.#fetch = customFetch ?? ((input, init) => globalThis.fetch(input, init))
+    this.#keyFingerprint = this.#apiKey === undefined ? '' : hex.encode(sha256(new TextEncoder().encode(FINGERPRINT_DOMAIN + this.#apiKey)))
+  }
+
+  /**
+   * Returns the NEAR Confidential Balance session scope of this client: an opaque object, the
+   * same for every client with the same base url and API key, and different otherwise. A session
+   * opened through one client is used only by clients of the same scope, so an access token never
+   * goes to another base url or with another partner key. The object holds nothing.
+   *
+   * @returns {Readonly<{}>} The session scope.
+   */
+  sessionScope () {
+    const key = `${this.baseUrl}\n${this.#keyFingerprint}`
+    let scope = SESSION_SCOPES.get(key)
+    if (scope === undefined) {
+      scope = Object.freeze({})
+      SESSION_SCOPES.set(key, scope)
+    }
+    return scope
   }
 
   /**

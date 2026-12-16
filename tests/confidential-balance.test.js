@@ -23,6 +23,7 @@ import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globa
 import * as nobleUtils from '@noble/hashes/utils.js'
 import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { ed25519 } from '@noble/curves/ed25519.js'
+import { sha256 } from '@noble/hashes/sha2.js'
 import { keccak_256 as keccak256 } from '@noble/hashes/sha3.js'
 import { base58, base64, hex } from '@scure/base'
 
@@ -591,6 +592,48 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       expect(balances).toEqual(BALANCES)
       expect(fetchMock).toHaveBeenCalledWith(BALANCES_URL, fetchInit('GET', { apiKey: DUMMY_API_KEY, bearer: DUMMY_ACCESS_TOKEN }))
+    })
+
+    test.each([
+      ['another base url', {}, { baseUrl: 'https://dummy-other-proxy.example.com' }],
+      ['another base url and the same API key', { apiKey: 'dummy-api-key-0123456789' }, { apiKey: 'dummy-api-key-0123456789', baseUrl: 'https://dummy-other-proxy.example.com' }],
+      ['an API key, where the sign-in had none', {}, { apiKey: 'dummy-api-key-0123456789' }],
+      ['no API key, where the sign-in had one', { apiKey: 'dummy-api-key-0123456789' }, {}],
+      ['another API key', { apiKey: 'dummy-api-key-0123456789' }, { apiKey: 'dummy-api-key-9876543210' }]
+    ])('should not give the session to a protocol of the same account with %s, with zero requests (red-team F3)', async (_, signInConfig, readConfig) => {
+      const account = evmAccount()
+      await createProtocol(account, signInConfig).authenticateConfidentialBalance()
+      fetchMock.mockClear()
+
+      await expectSessionRequired(createProtocol(account, readConfig).getConfidentialBalances())
+      expect(fetchMock).not.toHaveBeenCalled()
+    })
+
+    test('should share the session between protocols of the same account, base url and API key', async () => {
+      const CONFIG = { baseUrl: 'https://dummy-proxy.example.com/', apiKey: 'dummy-api-key-0123456789' }
+      const account = evmAccount()
+      await createProtocol(account, CONFIG).authenticateConfidentialBalance()
+
+      const balances = await createProtocol(account, { ...CONFIG, baseUrl: 'https://dummy-proxy.example.com' }).getConfidentialBalances()
+
+      expect(balances).toEqual(BALANCES)
+      expect(fetchMock).toHaveBeenLastCalledWith('https://dummy-proxy.example.com/v0/account/balances', fetchInit('GET', { apiKey: CONFIG.apiKey, bearer: DUMMY_ACCESS_TOKEN }))
+    })
+
+    test('should keep the API key and its fingerprint out of the serialised protocol and of errors', async () => {
+      const API_KEY = 'dummy-api-key-0123456789'
+      const FINGERPRINT = hex.encode(sha256(utf8(`wdk-protocol-swidge-near-intents session scope\n${API_KEY}`)))
+      const account = evmAccount()
+      await createProtocol(account, { apiKey: API_KEY }).authenticateConfidentialBalance()
+      const protocol = createProtocol(account, { baseUrl: 'https://dummy-other-proxy.example.com', apiKey: API_KEY })
+
+      const error = await protocol.getConfidentialBalances().catch(caught => caught)
+
+      for (const text of [JSON.stringify(protocol), error.message, JSON.stringify(error)]) {
+        expect(text).not.toContain(API_KEY)
+        expect(text).not.toContain(FINGERPRINT)
+        expect(text).not.toMatch(/[0-9a-f]{64}/)
+      }
     })
 
     test("should return only the entries with source 'private', and an empty list for an empty balance", async () => {

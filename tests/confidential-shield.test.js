@@ -163,8 +163,8 @@ function evmOwner (Account = WalletAccountEvm) {
 }
 
 /** Opens a session for the account through a protocol of its own. */
-async function signIn (account) {
-  await createProtocol(account).authenticateConfidentialBalance()
+async function signIn (account, config = {}) {
+  await createProtocol(account, config).authenticateConfidentialBalance()
   fetchMock.mockClear()
 }
 
@@ -315,16 +315,54 @@ describe('NearIntentsSwidgeProtocol', () => {
       expectFetchCalls([TOKENS_URL, fetchInit('GET')], [QUOTE_URL, fetchInit('POST', { body: SHIELD_REQUEST, bearer: DUMMY_ACCESS_TOKEN })])
     })
 
+    // Red-team F3: the session is opened with the same base url and API key (before s5 it was
+    // opened through the proxy and then sent to the default base url).
     test('should send the API key along with the Bearer token when one is configured', async () => {
       const account = evmOwner()
-      await signIn(account)
+      const CONFIG = { baseUrl: undefined, apiKey: DUMMY_API_KEY }
+      await signIn(account, CONFIG)
       quoteTransferMock.mockResolvedValue({ fee: DUMMY_FEE })
-      const protocol = createProtocol(account, { baseUrl: undefined, apiKey: DUMMY_API_KEY })
+      const protocol = createProtocol(account, CONFIG)
 
       await protocol.quoteSwidge(SHIELD)
 
       expect(fetchMock).toHaveBeenNthCalledWith(2, 'https://1click.chaindefuser.com/v0/quote',
         fetchInit('POST', { body: SHIELD_REQUEST, apiKey: DUMMY_API_KEY, bearer: DUMMY_ACCESS_TOKEN }))
+    })
+
+    test.each([
+      ['another base url', { baseUrl: 'https://dummy-other-proxy.example.com' }, 'https://dummy-other-proxy.example.com/v0/quote', {}],
+      ['the default base url with an API key', { baseUrl: undefined, apiKey: DUMMY_API_KEY }, 'https://1click.chaindefuser.com/v0/quote', { apiKey: DUMMY_API_KEY }],
+      ['the same base url with an API key', { apiKey: DUMMY_API_KEY }, `${DUMMY_PROXY_URL}/v0/quote`, { apiKey: DUMMY_API_KEY }],
+      ['the same base url with another API key', { apiKey: `${DUMMY_API_KEY}-other` }, `${DUMMY_PROXY_URL}/v0/quote`, { apiKey: `${DUMMY_API_KEY}-other` }]
+    ])('should never send the session opened through the proxy to a protocol with %s (red-team F3)', async (_, config, url, headers) => {
+      const account = evmOwner()
+      await signIn(account)
+      quoteTransferMock.mockResolvedValue({ fee: DUMMY_FEE })
+      const protocol = createProtocol(account, config)
+
+      await protocol.quoteSwidge(SHIELD)
+
+      expect(fetchMock).toHaveBeenNthCalledWith(2, url, fetchInit('POST', { body: SHIELD_REQUEST, ...headers }))
+      expect(JSON.stringify(fetchMock.mock.calls)).not.toContain(DUMMY_ACCESS_TOKEN)
+    })
+
+    test('should keep the session of each base url apart, and use each with its own instances', async () => {
+      const OTHER = { baseUrl: 'https://dummy-other-proxy.example.com' }
+      const account = evmOwner()
+      await signIn(account)
+      routeFetch(fetchMock, { auth: () => ({ ...loadFixture('confidential/auth-response.json'), accessToken: 'dummy-other-access-token' }) })
+      await signIn(account, OTHER)
+      quoteTransferMock.mockResolvedValue({ fee: DUMMY_FEE })
+
+      await createProtocol(account).quoteSwidge(SHIELD)
+      await createProtocol(account, OTHER).quoteSwidge(SHIELD)
+
+      const quoteCalls = fetchMock.mock.calls.filter(([url]) => url.endsWith('/v0/quote'))
+      expect(quoteCalls.map(([url, init]) => [url, init.headers.Authorization])).toEqual([
+        [`${DUMMY_PROXY_URL}/v0/quote`, `Bearer ${DUMMY_ACCESS_TOKEN}`],
+        ['https://dummy-other-proxy.example.com/v0/quote', 'Bearer dummy-other-access-token']
+      ])
     })
 
     test('should not send a session that expires within 30 seconds, and drop it', async () => {

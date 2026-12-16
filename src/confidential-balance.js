@@ -33,6 +33,7 @@ import { findOptional } from './utils.js'
 /** @typedef {import('./one-click-client.js').default} OneClickClient */
 /** @typedef {import('./confidential-signers.js').ConfidentialOwner} ConfidentialOwner */
 /** @typedef {import('./confidential-session.js').SessionGrant} SessionGrant */
+/** @typedef {import('./confidential-session.js').SessionScope} SessionScope */
 
 /**
  * The bound account, the 1Click client and the settings of a NEAR Confidential Balance request.
@@ -149,14 +150,16 @@ export async function openConfidentialSession ({ account, client, settings, meth
 }
 
 /**
- * Returns the access token of the bound account's session, if it is still valid.
+ * Returns the access token of the bound account's session for the client's scope, if it is
+ * still valid.
  *
- * @param {IWalletAccountReadOnly} [account] - The bound account, if any (default: none, no session).
+ * @param {IWalletAccountReadOnly | undefined} account - The bound account, if any.
+ * @param {SessionScope} scope - The session scope of the client the token is for.
  * @returns {string} The access token.
- * @throws {ConfidentialSwapError} If there is no account or no session (reason CONFIDENTIAL_SESSION_REQUIRED), or the session expires within 30 seconds (CONFIDENTIAL_SESSION_EXPIRED; the session is dropped).
+ * @throws {ConfidentialSwapError} If there is no account or no session for the scope (reason CONFIDENTIAL_SESSION_REQUIRED), or the session expires within 30 seconds (CONFIDENTIAL_SESSION_EXPIRED; the session is dropped).
  */
-function sessionToken (account) {
-  const session = account === undefined ? undefined : findOptional(() => readSession(account))
+function sessionToken (account, scope) {
+  const session = account === undefined ? undefined : findOptional(() => readSession(account, scope))
   if (session === undefined) {
     throw new ConfidentialSwapError('This account has no NEAR Confidential Balance session: call authenticateConfidentialBalance() first. Nothing was sent.', {
       reason: ConfidentialSwapErrorReason.SESSION_REQUIRED
@@ -164,7 +167,7 @@ function sessionToken (account) {
   }
 
   if (Date.now() >= session.expiresAtMs - SESSION_EXPIRY_MARGIN_MS) {
-    dropSession(/** @type {IWalletAccountReadOnly} */ (account))
+    dropSession(/** @type {IWalletAccountReadOnly} */ (account), scope)
     throw new ConfidentialSwapError('The NEAR Confidential Balance session of this account has expired: call authenticateConfidentialBalance() again. Nothing was sent.', {
       reason: ConfidentialSwapErrorReason.SESSION_EXPIRED
     })
@@ -174,23 +177,24 @@ function sessionToken (account) {
 }
 
 /**
- * Returns the access token of the account's valid session. A session that expires within 30
- * seconds, or whose account has been disposed, is dropped and does not count.
+ * Returns the access token of the account's valid session for a session scope. A session that
+ * expires within 30 seconds, or whose account has been disposed, is dropped and does not count.
  *
  * @internal
- * @param {IWalletAccountReadOnly} [account] - The bound account, if any (default: none, no session).
+ * @param {IWalletAccountReadOnly | undefined} account - The bound account, if any.
+ * @param {SessionScope} scope - The session scope of the client the token is for.
  * @returns {string} The access token.
- * @throws {NoSuchElementError} If there is no account, or the account has no valid session.
+ * @throws {NoSuchElementError} If there is no account, or the account has no valid session for the scope.
  */
-export function activeSessionToken (account) {
+export function activeSessionToken (account, scope) {
   if (account === undefined || dropIfDisposed(account)) {
     throw new NoSuchElementError('There is no live account with a NEAR Confidential Balance session.')
   }
 
-  const session = readSession(account)
+  const session = readSession(account, scope)
 
   if (Date.now() >= session.expiresAtMs - SESSION_EXPIRY_MARGIN_MS) {
-    dropSession(account)
+    dropSession(account, scope)
     throw new NoSuchElementError('The NEAR Confidential Balance session of the account has expired.')
   }
 
@@ -229,9 +233,10 @@ export async function readBalancesWithSession ({ account, client, settings, meth
     throw new DisposalError('The account has been disposed; its NEAR Confidential Balance session was dropped. Nothing was sent.')
   }
 
+  const scope = client.sessionScope()
   const accessToken = settings.cacheSession === false
     ? (await openConfidentialSession({ account, client, settings, method })).accessToken
-    : sessionToken(account)
+    : sessionToken(account, scope)
 
   let entries
   try {
@@ -239,7 +244,7 @@ export async function readBalancesWithSession ({ account, client, settings, meth
   } catch (error) {
     if (!(error instanceof OneClickApiError) || error.status !== 401) throw error
 
-    if (account !== undefined) dropSession(account)
+    if (account !== undefined) dropSession(account, scope)
     throw copyApiDetails(new ConfidentialSwapError('1Click no longer accepts the NEAR Confidential Balance session of this account: call authenticateConfidentialBalance() again.', {
       reason: ConfidentialSwapErrorReason.SESSION_EXPIRED, cause: error
     }), error)

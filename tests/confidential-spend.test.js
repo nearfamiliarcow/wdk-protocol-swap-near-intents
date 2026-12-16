@@ -294,17 +294,20 @@ function ownerAccount (family = EVM, Account = family.Account) {
   return new Account()
 }
 
-/** Opens a session for the account through a protocol of its own, then forgets those calls. */
-async function signIn (account) {
-  await createProtocol(account).authenticateConfidentialBalance()
+/**
+ * Opens a session for the account through a protocol of its own, then forgets those calls. The
+ * session is scoped to the base url and API key of `config` (red-team F3).
+ */
+async function signIn (account, config = {}) {
+  await createProtocol(account, config).authenticateConfidentialBalance()
   fetchMock.mockClear()
   signMock.mockClear()
 }
 
-/** An EVM owner with a session. */
-async function signedInOwner (family = EVM) {
+/** An owner with a session for the base url and API key of `config`. */
+async function signedInOwner (family = EVM, config = {}) {
   const account = ownerAccount(family)
-  await signIn(account)
+  await signIn(account, config)
   return account
 }
 
@@ -690,8 +693,9 @@ describe('NearIntentsSwidgeProtocol', () => {
       })
     })
 
+    // Red-team F3: the session is opened with the same API key (before s5 it was opened without one).
     test("should send 'X-API-Key' and no Bearer on generate-intent and submit-intent", async () => {
-      const protocol = createProtocol(await signedInOwner(), { apiKey: DUMMY_API_KEY })
+      const protocol = createProtocol(await signedInOwner(EVM, { apiKey: DUMMY_API_KEY }), { apiKey: DUMMY_API_KEY })
 
       await protocol.swidge(WITHDRAW)
 

@@ -1629,8 +1629,10 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * User-Session access token.
    *
    * The token is kept in memory per account, never on the protocol instance, never returned and
-   * never in errors; every protocol instance of the same account uses it until it expires, the
-   * account is disposed, or {@link clearConfidentialSession} is called. With 'cacheSession'
+   * never in errors; every protocol instance of the same account with the same 'baseUrl' and
+   * 'apiKey' uses it until it expires, the account is disposed, or
+   * {@link clearConfidentialSession} is called. An instance with another 'baseUrl' or 'apiKey'
+   * never receives it and needs its own sign-in. With 'cacheSession'
    * false, the token is dropped at once. No refresh token is kept. The request is never retried.
    *
    * @example
@@ -1649,7 +1651,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
   async authenticateConfidentialBalance () {
     const session = await openConfidentialSession(this._confidentialRequest('authenticateConfidentialBalance'))
     if (this._config.confidentialBalance?.cacheSession !== false) {
-      saveSession(/** @type {IWalletAccount} */ (this._account), session)
+      saveSession(/** @type {IWalletAccount} */ (this._account), this._client.sessionScope(), session)
     }
 
     return {
@@ -1768,8 +1770,9 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
   }
 
   /**
-   * Drops the NEAR Confidential Balance session of the bound account, for every protocol
-   * instance of the account. Safe to call when there is no session or no account.
+   * Drops the NEAR Confidential Balance sessions of the bound account, for every protocol
+   * instance of the account, whatever its 'baseUrl' and 'apiKey'. Safe to call when there is no
+   * session or no account.
    *
    * @returns {void} Nothing; the account has no session afterwards.
    */
@@ -2294,14 +2297,15 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     if (request.recipientType === CONFIDENTIAL_INTENTS_TYPE || request.depositType === CONFIDENTIAL_INTENTS_TYPE) {
       // The session is optional for a shield quote and a spend preview: without a valid one, the
       // quote has no Bearer.
-      const accessToken = sessionToken ?? findOptional(() => activeSessionToken(this._account))
+      const scope = this._client.sessionScope()
+      const accessToken = sessionToken ?? findOptional(() => activeSessionToken(this._account, scope))
       try {
         response = await this._client.getQuote(request, accessToken)
       } catch (error) {
         const sessionError = mapShieldRejection(error, accessToken !== undefined)
         if (sessionError) {
           // 1Click did not accept the token: drop it, so the account signs in again.
-          if (accessToken !== undefined) dropSession(/** @type {IWalletAccountReadOnly} */ (this._account))
+          if (accessToken !== undefined) dropSession(/** @type {IWalletAccountReadOnly} */ (this._account), scope)
           throw sessionError
         }
         if (error instanceof OneClickRequestError) throw mapQuoteRejection(error, request, context)
