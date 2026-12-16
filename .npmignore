@@ -10,6 +10,7 @@ tsconfig.json
 CLAUDE.md
 AGENTS.md
 PLAN-AUDIT.md
+API-SPEC.md
 examples
 .editorconfig
 .env

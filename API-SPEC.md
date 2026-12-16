@@ -1,0 +1,859 @@
+# NEAR Intents swidge protocol for WDK: public API specification
+
+Status: draft for Tether review (WDK P002); implementation exists in 1.0.0-beta.1
+
+Package: `@defuse-protocol/wdk-protocol-swidge-near-intents`
+
+## 1. Scope
+
+This document specifies the public API of the package: the default export `NearIntentsSwidgeProtocol`, its configuration, its option, result and status types, its error classes and reason values, its exported helpers, and the WDK types and errors it re-exports. It also lists the behaviour callers can rely on (safety guarantees) and the limitations they must plan for.
+
+It does not describe how the module is built. Anything not listed here is not public and may change without notice.
+
+### 1.1 What the module does
+
+`NearIntentsSwidgeProtocol` is a WDK `SwidgeProtocol` (from `@tetherto/wdk-wallet/protocols`) for NEAR Intents through the 1Click API. A swidge (swap or bridge) works like this:
+
+1. The module requests a quote from 1Click (or from the integrator's `quoteProvider`). A live quote carries a one-time deposit address.
+2. The module verifies the quote on the device: 1Click signature, echoed request, amounts, deposit address, age.
+3. The bound wallet account sends exactly the quoted input amount to the deposit address.
+4. The module reports the deposit transaction hash to 1Click.
+5. 1Click solvers settle the swap and pay out on the destination chain. The caller follows progress with `getSwidgeStatus` or `waitForCompletion`.
+
+### 1.2 Chains
+
+- Source chains: the EVM chains the module knows that 1Click lists, Bitcoin, Solana, TON, Tron and Aptos (the chain families Tether ships a WDK wallet for). Bitcoin is currently refused in practice; see section 10.
+- Destination chains: every chain in the live 1Click token list.
+- Mainnet only. 1Click has no testnet.
+
+### 1.3 Conventions
+
+- All amounts are `bigint` in the token's base units unless stated otherwise. Inputs typed `number | bigint` accept both.
+- A token identifier is `'native'`, a contract address, or a 1Click asset id (for example `nep141:...`).
+- A chain identifier is a WDK blockchain name (`'arbitrum'`), a 1Click chain id (`'arb'`) or an EVM chain id (`42161`).
+- Basis points (bps): 1 bps = 0.01% of the input amount.
+- "Authenticated path" means at least one of `apiKey`, `baseUrl` or `quoteProvider` is configured. A custom `fetch` alone is not an authenticated path. "Keyless" means none of the three is configured.
+- The swidge id is the deposit address, or `'<address>#<memo>'` when the quote has a deposit memo.
+
+## 2. Exports
+
+| Export | Kind | Section |
+|---|---|---|
+| `default` (`NearIntentsSwidgeProtocol`) | class | 3 |
+| `ConfidentialSwapError`, `OneClickApiError`, `OneClickRequestError`, `QuoteAlreadyUsedError`, `QuoteExpiredError`, `QuoteVerificationError`, `WaitAbortedError` | error classes | 6 |
+| `QuoteVerificationErrorReason`, `ConfidentialSwapErrorReason`, `NearIntentsErrorReason` | reason enums (value and type) | 6 |
+| `verifyQuoteSignature`, `DEFAULT_QUOTE_SIGNING_PUBLIC_KEY`, `isValidAddress` | helpers | 8 |
+| Module typedefs (section 5) and error option types (section 6) | types | 5, 6 |
+| WDK classes, enums and types | re-exports | 9 |
+
+## 3. Class `NearIntentsSwidgeProtocol`
+
+```ts
+export default class NearIntentsSwidgeProtocol extends SwidgeProtocol
+```
+
+The WDK swidge protocol for NEAR Intents (1Click API): swaps and bridges between any pair of assets 1Click supports. It is registered with WDK like any other swidge protocol, for example `wdk.registerProtocol('ethereum', 'near-intents', NearIntentsSwidgeProtocol, config)`, and obtained with `account.getSwidgeProtocol('near-intents')`.
+
+### 3.1 Constructor
+
+Three overloads, matching the base `SwidgeProtocol`:
+
+```ts
+constructor (account?: undefined, config?: NearIntentsSwidgeProtocolConfig)
+constructor (account: IWalletAccountReadOnly, config?: NearIntentsSwidgeProtocolConfig)
+constructor (account: IWalletAccount, config?: NearIntentsSwidgeProtocolConfig)
+```
+
+| Parameter | Type | Description |
+|---|---|---|
+| `account` | `undefined \| IWalletAccountReadOnly \| IWalletAccount` | The wallet account to use to interact with the protocol. |
+| `config` | `NearIntentsSwidgeProtocolConfig` | The NEAR Intents protocol configuration (section 4). Optional; every option has a default. |
+
+Throws:
+
+| Error | When |
+|---|---|
+| `ValueError` | A configuration value is out of range or malformed (section 4 lists every constraint). |
+
+What each account kind allows:
+
+| Account | Allowed |
+|---|---|
+| none | Discovery (`getSupportedChains`, `getSupportedTokens`), status (`getSwidgeStatus`, `waitForCompletion`, `reportDepositTransaction`), and `quoteSwidge` with explicit `fromChain`, `recipient` and `refundAddress`. |
+| read-only | Everything above, plus `quoteSwidge` with defaults from the account, and `getMaxSwidgeAmount`. |
+| full | Everything, including `swidge` (and the inherited `swap`, `bridge`). |
+
+The constructor makes no network request. The API key is held privately: it is not part of the protocol's configuration object, and it never appears in errors, results or `JSON.stringify` output (section 7).
+
+### 3.2 `quoteSwidge`
+
+```ts
+quoteSwidge (options: NearIntentsSwidgeOptions): Promise<NearIntentsSwidgeQuote>
+```
+
+Quotes the estimated costs and output of a swidge operation. Returns a non-binding quote; the actual execution is performed by `swidge`.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `options` | `NearIntentsSwidgeOptions` | The tokens, chains and amount (exact-in, exact-out or max. send) to quote, and the optional recipient, refund address, slippage, min. output, swap type and confidentiality. |
+
+Returns: `Promise<NearIntentsSwidgeQuote>`, the quoted swidge details.
+
+Behaviour contract:
+
+- The quote is a dry 1Click quote: no deposit address is created and nothing is sent.
+- The quote's 1Click signature and echoed request are verified exactly as for a live quote. A quote that fails is never returned.
+- The network fee of the deposit is estimated with the bound account. A quote needs no balance: if the wallet cannot simulate the deposit (an EVM revert, a balance error, a transaction or transfer error, as an unfunded wallet gives), the quote is returned without a `network` fee item and `networkFeeEstimate` says why. Any other estimate failure is thrown: a wallet `ProviderError` (for example an RPC outage) unchanged, anything else as `ProviderError` `NETWORK_FEE_ESTIMATE_FAILED` with the wallet's error as `cause`.
+- `recipient` and `refundAddress` default to the bound account's address. Without an account, `fromChain`, `recipient` and `refundAddress` must be given.
+- `toChain` defaults to the source chain (same-chain swap).
+- Keyless quotes are public only (section 4.3).
+- The quote request is never retried.
+
+Throws:
+
+| Error | Reason | When |
+|---|---|---|
+| `ReadOnlyAccountRequiredError` | | No account is bound and `refundAddress` is missing. |
+| `ReadOnlyAccountRequiredError` | | `useMaxAmount` is set and no account is bound. |
+| `ValueError` | | The swidge options are not valid, including recipient and refund address formats, unknown chains, and malformed asset ids. |
+| `OneClickRequestError` | | 1Click rejects the request (unsupported pair, amount too low, invalid recipient, app fees above its cap). |
+| `InvalidTokenError` | | The from or to token is not listed by 1Click on its chain. |
+| `QuoteVerificationError` | `INVALID_RESPONSE` | The quote is malformed. |
+| `QuoteVerificationError` | `INVALID_SIGNATURE` | The quote is unsigned or its signature does not verify. |
+| `QuoteVerificationError` | `QUOTE_MISMATCH` | The echoed request or the quoted amounts do not match the request. |
+| `ConfidentialSwapError` | `CONFIDENTIAL_AUTHENTICATION_REQUIRED`, `CONFIDENTIAL_FLEX_INPUT_UNSUPPORTED` | 1Click refuses a confidential quote. |
+| `OneClickApiError` (a `ProviderError`) | see 6.3 | The 1Click API fails (network, timeout, 401, 403, 429, 5xx, malformed body). |
+| `ProviderError` | `QUOTE_PROVIDER_ERROR` | The configured `quoteProvider` throws (other than a confidentiality refusal). |
+| `ProviderError` | `CHAIN_ID_READ_FAILED` | An EVM account's provider fails to return its chain id. |
+| `ProviderError` | (wallet's own) | The wallet fails the fee estimate with a provider error; passed through unchanged. |
+| `ProviderError` | `BALANCE_READ_FAILED`, `NETWORK_FEE_ESTIMATE_FAILED` | `useMaxAmount` is set and the wallet fails to read the balance or to estimate the gas reserve with an untyped error (`cause` holds it). |
+| `ProviderRequiredError` | | The wallet account is not connected to a provider (the wallet's error, passed through). |
+| `SwidgeError` | `COULD_NOT_MET_THRESHOLD` | The quoted minimum output is below `minAmountOut`. |
+| `SwidgeError` | `INSUFFICIENT_BALANCE`, `INSUFFICIENT_TOKEN_BALANCE` | `useMaxAmount` is set and the max. amount is zero or the balance does not cover the gas reserve. |
+| `SwidgeError` | `POLICY_VIOLATION` | A wallet policy denies the fee estimate; the policy error is the `cause`. |
+| `SwidgeError` | `ACCOUNT_DISPOSED` | The account has been disposed and refuses the fee estimate; the wallet's error is the `cause`. |
+| `SwidgeError` | `NETWORK_FEE_ESTIMATE_FAILED` | `useMaxAmount` is set and the wallet fails the gas reserve estimate with a transaction or transfer error (`cause`). |
+
+### 3.3 `swidge`
+
+```ts
+swidge (options: NearIntentsSwidgeOptions, config?: SwidgeProtocolConfig): Promise<NearIntentsSwidgeResult>
+```
+
+Executes a swidge operation.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `options` | `NearIntentsSwidgeOptions` | Same as `quoteSwidge`. |
+| `config` | `SwidgeProtocolConfig` | Optional fee caps for this call: `maxNetworkFeeBps`, `maxProtocolFeeBps` (bps of the input amount). They override the configured caps for this call. Nothing else is accepted here. |
+
+Returns: `Promise<NearIntentsSwidgeResult>`, resolved when the deposit is broadcast, not when the swap settles.
+
+Behaviour contract, in order:
+
+1. Validates the options and checks the account can send (and is not disposed, when the account exposes `disposed`).
+2. Checks the balance before the live quote: an account that cannot cover the input gets an error and no deposit address is created. For an exact-out swap, where the input is unknown until the quote, a non-zero balance is checked first and the exact input after the quote.
+3. Requests one live quote. It is never retried.
+4. Verifies the quote: signature, echoed request (assets, recipient, refund address, swap type, referral, confidentiality, deposit and recipient types, amount, slippage, app fees), amounts, deposit address format, deadline and age.
+5. Checks fee caps, if any are set.
+6. Checks the account holds the quoted input plus the deposit's network fee.
+7. Refuses a deposit address that already received a deposit from this process.
+8. Sends exactly the quote's `amountIn` to the deposit address (with the memo as a native TON comment, if the quote has a memo; any other memo is refused before sending).
+9. Reports the deposit's on-chain transaction hash to 1Click. A failed report does not throw: the result has `depositSubmitted: false` and `depositSubmitError`.
+
+Further guarantees:
+
+- With `useMaxAmount: true`, the input is `getMaxSwidgeAmount({ fromToken, fromChain })`. If the balance or gas no longer covers the quote at step 6, the max. amount is computed again and the swidge is quoted once more (`requoted: true`, `initialFromTokenAmount`). A second shortfall throws.
+- Only an on-chain transaction hash (`hashType: 'transaction'`) is reported to 1Click and listed in `transactions`. ERC-4337 and Tron gas-free wallets return an operation id; then `depositSubmitted` is false, `depositSubmitError.reason` is `NOT_A_CHAIN_TX_HASH`, and the caller may report the on-chain hash later with `reportDepositTransaction`.
+- An error raised after the deposit send started carries `id` and `depositAddress` (see `DepositErrorDetails`, section 6.5), so the caller can check `getSwidgeStatus(error.id)` before requesting a new quote.
+- Keyless quotes are public only (section 4.3). The quote and deposit-report requests are never retried.
+
+Throws:
+
+| Error | Reason | When |
+|---|---|---|
+| `AccountRequiredError` | | No account able to send transactions is bound. |
+| `DisposalError` | | The account has been disposed. Checked before any request when the account exposes `disposed`; otherwise the wallet's error passes through unchanged. |
+| `ValueError` | | The swidge options are not valid. |
+| `ValueError` | | The deposit needs a memo the account cannot attach. |
+| `ValueError` | | The account can only send tokens and `fromToken` is the native token (TON gasless, Tron gas-free). |
+| `OneClickRequestError` | | 1Click rejects the request. |
+| `InvalidTokenError` | | The from or to token is not listed by 1Click on its chain. |
+| `QuoteVerificationError` | `INVALID_RESPONSE`, `INVALID_SIGNATURE`, `QUOTE_MISMATCH`, `INVALID_DEPOSIT_ADDRESS` | The live quote fails verification. Nothing is sent. |
+| `ConfidentialSwapError` | see 6.2 | 1Click refuses a confidential quote. Nothing is sent. |
+| `QuoteExpiredError` | `QUOTE_EXPIRED`, `QUOTE_STALE` | The quote is past its deadline or older than `maxQuoteAgeMs`. Nothing is sent. |
+| `QuoteAlreadyUsedError` | `QUOTE_ALREADY_USED` | A deposit was already sent to this deposit address in this process. Nothing is sent. |
+| `OneClickApiError` (a `ProviderError`) | see 6.3 | The 1Click API fails. |
+| `ProviderError` | `QUOTE_PROVIDER_ERROR` | The `quoteProvider` throws. |
+| `ProviderError` | `CHAIN_ID_READ_FAILED` | An EVM account's provider fails to return its chain id. |
+| `ProviderError` | `BALANCE_READ_FAILED`, `NETWORK_FEE_ESTIMATE_FAILED` | The wallet fails to read a balance or estimate the network fee with an error that is not a WDK error (`cause`), or returns no fee estimate. WDK errors the base contract declares pass through unchanged. |
+| `ProviderError` | `DEPOSIT_OUTCOME_UNKNOWN` | The deposit send fails with an error that does not tell whether it was broadcast (for example a timeout), or with a wallet error that cannot carry `id` and `depositAddress` (a frozen error, kept as `cause`). Has `id` and `depositAddress`. |
+| `ProviderRequiredError` | | The wallet account is not connected to a provider (passed through). |
+| `SwidgeError` | `COULD_NOT_MET_THRESHOLD` | The quoted minimum output is below `minAmountOut`. |
+| `SwidgeError` | `INSUFFICIENT_TOKEN_BALANCE` | The token balance does not cover the input. |
+| `SwidgeError` | `INSUFFICIENT_BALANCE` | The native balance does not cover the input (native send) or the gas. |
+| `SwidgeError` | `POLICY_VIOLATION` | A wallet policy denies a wallet call; the policy error is the `cause`. |
+| `SwidgeError` | `NETWORK_FEE_ESTIMATE_FAILED` | The wallet fails a fee estimate with a transaction or transfer error (`cause`). |
+| `SwidgeError` | `DEPOSIT_SEND_FAILED` | The wallet refuses the deposit with a transaction or transfer error (`cause`): the deposit was not made. Has `id` and `depositAddress`. |
+| `MaximumFeeExceededError` | | A fee cap is set and the capped fee exceeds it. |
+| `MaximumFeeExceededError` | | A fee cap is set and a capped fee in another token than the input cannot be priced (1Click has no USD price for it). |
+| `MaximumFeeExceededError` | | `maxNetworkFeeBps` is set and the wallet returns no network fee estimate to check against. |
+| `MaximumFeeExceededError` | | The wallet's own fee cap refuses the deposit (passed through). |
+
+### 3.4 `getMaxSwidgeAmount`
+
+```ts
+getMaxSwidgeAmount (options: MaxSwidgeAmountOptions): Promise<bigint>
+```
+
+Computes the max. amount of a token the bound account can swidge. When the network fee is paid from that token (native gas on a native send, or a gasless account paying its fee in the same token), it is the balance minus the fee estimate times the fee multiplier, never negative. Otherwise it is the full balance. Works with read-only accounts. Makes no quote request.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `options` | `MaxSwidgeAmountOptions` | The source token, and optionally the source chain and fee multiplier. |
+
+Returns: `Promise<bigint>`, the max. amount in base units.
+
+Throws:
+
+| Error | Reason | When |
+|---|---|---|
+| `ReadOnlyAccountRequiredError` | | No account is bound. |
+| `ValueError` | | `feeMultiplier` is not between 1 and 100. |
+| `ValueError` | | The source chain cannot be determined, is not listed by 1Click, is not a supported source chain, or does not match the account's chain family. |
+| `ValueError` | | The account can only send tokens and `fromToken` is the native token. |
+| `ValueError` | | `fromToken` is empty, blank or a malformed 1Click asset id. |
+| `InvalidTokenError` | | The token is not listed by 1Click on the source chain. |
+| `OneClickApiError` (a `ProviderError`) | see 6.3 | The 1Click API fails to return the token list. |
+| `ProviderError` | `CHAIN_ID_READ_FAILED` | An EVM account's provider fails to return its chain id. |
+| `ProviderError` | `BALANCE_READ_FAILED`, `NETWORK_FEE_ESTIMATE_FAILED` | The wallet fails to read the balance or estimate the gas reserve with an error that is not a WDK error (`cause`), or returns no fee estimate. |
+| `ProviderRequiredError` | | The wallet account is not connected to a provider (passed through). |
+| `SwidgeError` | `INSUFFICIENT_BALANCE` | The balance does not cover the gas reserve estimate. |
+| `SwidgeError` | `POLICY_VIOLATION` | A wallet policy denies the call (`cause`). |
+| `SwidgeError` | `ACCOUNT_DISPOSED` | The account has been disposed (`cause`). |
+| `SwidgeError` | `NETWORK_FEE_ESTIMATE_FAILED` | The wallet fails with a transaction or transfer error (`cause`). |
+
+### 3.5 `getSwidgeStatus`
+
+```ts
+getSwidgeStatus (id: string, options?: SwidgeStatusOptions): Promise<NearIntentsSwidgeStatusResult>
+```
+
+Retrieves the current status of an in-flight swidge.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `id` | `string` | The swidge id returned by `swidge`: the deposit address, or `'<address>#<memo>'`. |
+| `options` | `SwidgeStatusOptions` | Optional `fromChain` and `toChain` hints that label the transactions (default: the chains of the quoted assets). |
+
+Returns: `Promise<NearIntentsSwidgeStatusResult>`.
+
+Status mapping (1Click status to `status`):
+
+| 1Click status | `status` |
+|---|---|
+| `PENDING_DEPOSIT` | `pending`; `expired` once the quote deadline has passed (with `derived: true`, `rawStatus` stays `PENDING_DEPOSIT`) |
+| `KNOWN_DEPOSIT_TX`, `PROCESSING` | `pending` |
+| `INCOMPLETE_DEPOSIT` | `action-required`, with `actionRequired` (shortfall, deadline, deposit address) |
+| `SUCCESS` | `completed` |
+| `REFUNDED` | `refunded` |
+| `FAILED` | `failed` |
+| any other value | `pending` |
+
+The base statuses `cancelled`, `refund-pending` and `partial` are never returned. `expired` is the only derived status; it is not a 1Click state. The module never tops up an incomplete deposit on its own.
+
+Throws:
+
+| Error | Reason | When |
+|---|---|---|
+| `ValueError` | | The id is empty or blank, or has a memo separator with an empty address or memo. |
+| `NoSuchElementError` | | 1Click knows no swidge with this id (common right after a deposit). |
+| `OneClickApiError` (a `ProviderError`) | see 6.3 | The 1Click API fails to return the status. |
+
+### 3.6 `waitForCompletion`
+
+```ts
+waitForCompletion (id: string, options?: WaitForCompletionOptions): Promise<NearIntentsSwidgeStatusResult>
+```
+
+Polls the status of a swidge until it is final (`completed`, `refunded`, `failed`, `expired`) or, by default, `action-required`.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `id` | `string` | The swidge id returned by `swidge`. |
+| `options` | `WaitForCompletionOptions` | Interval, timeout, abort signal, grace period, listener and chain hints (each defaults as in section 5.6). |
+
+Returns: `Promise<NearIntentsSwidgeStatusResult>`, the last polled status: a final one, or `action-required` when `returnOnActionRequired` is true.
+
+Behaviour contract:
+
+- An unknown id counts as pending for `notFoundGraceMs`, since 1Click may not have seen the deposit yet.
+- Transient API failures (network errors, timeouts, HTTP 429 and 5xx) are polled through until `timeoutMs`. Any other API error is thrown at once.
+- `onStatus` is called with every polled status. An error it throws stops the wait with that error.
+
+Throws:
+
+| Error | Reason | When |
+|---|---|---|
+| `ValueError` | | The id is empty or blank, or has a memo separator with an empty address or memo. |
+| `ValueError` | | `intervalMs`, `timeoutMs` or `notFoundGraceMs` is not a non-negative integer. |
+| `TimeoutError` | | The swidge is not final after `timeoutMs`. |
+| `NoSuchElementError` | | 1Click still does not know the id after `notFoundGraceMs`. |
+| `OneClickApiError` (a `ProviderError`) | see 6.3 | The 1Click API fails with a non-transient error. |
+| `WaitAbortedError` | | The `signal` aborts the wait; the signal's reason is the `cause`. |
+
+### 3.7 `reportDepositTransaction`
+
+```ts
+reportDepositTransaction (id: string, txHash: string): Promise<void>
+```
+
+Reports the on-chain transaction hash of a deposit to 1Click, for deposits `swidge` could not report (ERC-4337 and Tron gas-free wallets return an operation id instead of the on-chain hash). Optional for the caller: 1Click also detects deposits at the deposit address. The request is never retried.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `id` | `string` | The swidge id returned by `swidge`. |
+| `txHash` | `string` | The on-chain hash of the deposit transaction. |
+
+Returns: `Promise<void>`, resolved once 1Click accepted the report.
+
+Throws:
+
+| Error | Reason | When |
+|---|---|---|
+| `ValueError` | | The id is empty or blank, or has a memo separator with an empty address or memo. |
+| `ValueError` | | The transaction hash is empty or blank. |
+| `OneClickRequestError` | | 1Click rejects the report. |
+| `OneClickApiError` (a `ProviderError`) | see 6.3 | The 1Click API fails. |
+
+### 3.8 `getSupportedChains`
+
+```ts
+getSupportedChains (): Promise<NearIntentsSupportedChain[]>
+```
+
+Retrieves the chains supported for swidge operations: the chains of the live 1Click token list, in list order. Every listed chain is a valid destination; `sourceSupported` marks the chains the module can deposit from. The token list is cached for `tokenCacheTtlMs`.
+
+Returns: `Promise<NearIntentsSupportedChain[]>`.
+
+Throws:
+
+| Error | Reason | When |
+|---|---|---|
+| `OneClickApiError` (a `ProviderError`) | see 6.3 | The 1Click API fails to return the token list. |
+
+### 3.9 `getSupportedTokens`
+
+```ts
+getSupportedTokens (options?: SwidgeSupportedTokensOptions): Promise<NearIntentsSupportedToken[]>
+```
+
+Retrieves the tokens supported for swidge operations. With `toChain`, the tokens that can be received on that chain; with only `fromChain` or `fromToken`, the tokens that can be sent from the source chain; otherwise every listed token. 1Click routes any listed token to any other, so a route filter narrows the result by chain only. Each token's `token` is the 1Click asset id, accepted by `quoteSwidge` and `swidge`.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `options` | `SwidgeSupportedTokensOptions` | Optional `fromChain`, `fromToken`, `toChain` filters (default: none). |
+
+Returns: `Promise<NearIntentsSupportedToken[]>`.
+
+Throws:
+
+| Error | Reason | When |
+|---|---|---|
+| `OneClickApiError` (a `ProviderError`) | see 6.3 | The 1Click API fails to return the token list. |
+| `ProviderError` | `CHAIN_ID_READ_FAILED` | An EVM account's provider fails to return its chain id. |
+| `ProviderError` | `UNSUPPORTED_CHAIN` | A chain filter is unknown, `fromChain` is not a supported source chain, or the source chain cannot be determined. The `ValueError` is the `cause`. |
+| `ProviderError` | `UNSUPPORTED_TOKEN` | `fromToken` is not supported on the source chain. The `InvalidTokenError` or `ValueError` is the `cause`. |
+
+Rationale: the base contract of `getSupportedTokens` declares only `ProviderRequiredError` and `ProviderError`, so invalid filters are reported as `ProviderError` with the original error as `cause`.
+
+### 3.10 Inherited methods
+
+`swap`, `quoteSwap`, `bridge` and `quoteBridge` are inherited unchanged from `SwidgeProtocol`. They delegate to `swidge` and `quoteSwidge`, and the base class turns `SwidgeError` into `SwapError` or `BridgeError` with the same reason.
+
+## 4. Configuration: `NearIntentsSwidgeProtocolConfig`
+
+Every option is optional. Invalid values throw `ValueError` from the constructor.
+
+| Option | Type | Default | Constraints and description |
+|---|---|---|---|
+| `apiKey` | `string` | none (keyless) | The 1Click partner key (JWT), sent as the `X-API-Key` header. Makes the instance an authenticated path. Never exposed (section 7). |
+| `baseUrl` | `string` | `'https://1click.chaindefuser.com'` | The 1Click API base url, for example the integrator's proxy that adds the key. Makes the instance an authenticated path. |
+| `fetch` | `typeof fetch` | the global `fetch` | The fetch function used for every 1Click request. On its own it does not make the instance an authenticated path. |
+| `quoteProvider` | `QuoteProvider` | none | Fetches quotes on the integrator's backend instead of the 1Click API. Status, token and deposit-report requests still go to `baseUrl`. Makes the instance an authenticated path. |
+| `appName` | `string` | none | The 1Click referral becomes `'<appname>-tether-wdk'` (default `'tether-wdk'`). Lowercased, other characters replaced by `-`, cut to 46 characters. A value with no letters or digits throws `ValueError`. `'your-app-name'` counts as unset. |
+| `appFees` | `AppFeeOption[]` | none | App fees charged on every swidge. Each `fee` is an integer from 0 (bps); each `recipient` is not blank. The total is at most 475 bps keyless and 500 bps on an authenticated path. |
+| `fromChain` | `string \| number` | detected from the account | The source chain (WDK name, 1Click chain id or EVM chain id). |
+| `defaultSlippage` | `number` | `0.01` (1%) | Slippage tolerance as a decimal, from 0 to below 1. |
+| `deadlineMs` | `number` | 30 minutes; 2 hours for Bitcoin-family source chains | How long the deposit address of a live quote accepts deposits. A positive integer. |
+| `quoteWaitingTimeMs` | `number` | the 1Click default | How long 1Click waits for solver quotes. A non-negative integer. |
+| `confidential` | `boolean` | `true` on an authenticated path, `false` keyless | `true` for confidential (`'basic'`) swaps, `false` for public ones. |
+| `swapType` | `'EXACT_INPUT' \| 'FLEX_INPUT'` | `'EXACT_INPUT'` | The swap type of swidges with `fromTokenAmount`. |
+| `timeoutMs` | `number` | `15000` | Timeout of every 1Click request. A non-negative integer. Quotes add `quoteWaitingTimeMs`. |
+| `retries` | `number` | `2` | Max. retries of a failed GET request. A non-negative integer. Quote and deposit-report requests are never retried. |
+| `retryDelayMs` | `number` | `300` | Base delay of the exponential retry backoff. A non-negative integer. |
+| `tokenCacheTtlMs` | `number` | `600000` (10 min) | How long the 1Click token list is cached. A non-negative integer. |
+| `maxNetworkFeeBps` | `number \| bigint` | no cap | Max. network fee of a swidge, in bps of the input amount. Can be overridden per `swidge` call. |
+| `maxProtocolFeeBps` | `number \| bigint` | no cap | Max. protocol fee of a swidge, in bps of the input amount. Can be overridden per `swidge` call. |
+| `quoteSigningPublicKey` | `string` | `DEFAULT_QUOTE_SIGNING_PUBLIC_KEY` | The 1Click quote signing key, `'ed25519:<base58>'`. Lets integrators follow a key rotation without a release. |
+| `maxQuoteAgeMs` | `number` | `120000` (2 min) | Max. age of a live quote when its deposit is sent. A positive integer. |
+| `maxAmountFeeMultiplier` | `number` | `1.5` | The multiple of the network fee estimate a max. send keeps for gas. From 1 to 100. |
+
+### 4.1 Per-call options
+
+`swidge(options, config)` accepts only the base `SwidgeProtocolConfig` (`maxNetworkFeeBps`, `maxProtocolFeeBps`) as `config`. Per-call values win over the constructor values. Per-call `confidential`, `swapType` and `fromChain` live in the swidge options (section 5.3) and win over the configuration.
+
+### 4.2 Authentication setups
+
+| Setup | Options | Where the key lives |
+|---|---|---|
+| Proxy (recommended for client apps) | `baseUrl` | on the integrator's proxy |
+| Backend quotes | `quoteProvider` | on the integrator's backend; the device still verifies and sends |
+| Local key | `apiKey` | in the host's config (extractable in a client app) |
+| Keyless (prototyping only) | none | nowhere |
+
+`quoteProvider` contract: it receives the complete request body (referral and all fields already set) and must resolve with the 1Click response unchanged, including `signature` and `timestamp`. To report a failure it throws an error carrying the HTTP `status` and the 1Click `message`; a confidentiality 401 becomes `ConfidentialSwapError`, anything else `ProviderError` with reason `QUOTE_PROVIDER_ERROR`.
+
+### 4.3 Keyless restrictions
+
+- Confidential swaps are not available: the default is public, and `confidential: true` throws `ConfidentialSwapError` (`CONFIDENTIAL_AUTHENTICATION_REQUIRED`).
+- App fees total at most 475 bps.
+
+## 5. Types
+
+### 5.1 `AppFeeOption`
+
+An app fee to charge on every swidge, as configured.
+
+| Field | Type | Description |
+|---|---|---|
+| `recipient` | `string` | The NEAR Intents account that receives the fee (not blank). |
+| `fee` | `number \| bigint` | The fee in bps of the input amount (an integer from 0). |
+
+### 5.2 `AppFee`
+
+An app fee as sent to and returned by 1Click.
+
+| Field | Type | Description |
+|---|---|---|
+| `recipient` | `string` | The NEAR Intents account that receives the fee. |
+| `fee` | `number` | The fee in bps of the input amount (an integer from 0). |
+
+### 5.3 Swidge options
+
+```ts
+type NearIntentsSwidgeOptions =
+  SwidgeCommonOptions &
+  (SwidgeExactInOptions | SwidgeExactOutOptions | NearIntentsSwidgeMaxAmountOptions) &
+  NearIntentsSwidgeExtraOptions
+```
+
+Exactly one amount option is given: `fromTokenAmount` (exact-in), `toTokenAmount` (exact-out) or `useMaxAmount: true` (max. send).
+
+Base fields (`SwidgeCommonOptions`, `SwidgeExactInOptions`, `SwidgeExactOutOptions`, from WDK):
+
+| Field | Type | Description |
+|---|---|---|
+| `fromToken` | `string` | The source token: `'native'`, a contract address or a 1Click asset id. |
+| `toToken` | `string` | The destination token: `'native'`, a contract address or a 1Click asset id. |
+| `toChain` | `string \| number` | The destination chain (default: the source chain). |
+| `recipient` | `string` | The address that receives the output (default: the account's address). Must be valid on the destination chain. |
+| `refundAddress` | `string` | The address that receives refunds on the source chain (default: the account's address). Required without an account. |
+| `slippage` | `number` | Slippage as a decimal (default: `defaultSlippage`). |
+| `minAmountOut` | `number \| bigint` | The min. acceptable output; a quote whose guaranteed output is lower throws `SwidgeError` `COULD_NOT_MET_THRESHOLD`. |
+| `fromTokenAmount` | `number \| bigint` | Exact-in: the input amount. |
+| `toTokenAmount` | `number \| bigint` | Exact-out: the output amount. |
+
+`NearIntentsSwidgeMaxAmountOptions`:
+
+| Field | Type | Description |
+|---|---|---|
+| `useMaxAmount` | `true` | Spends the max. amount of `fromToken` (see `getMaxSwidgeAmount`). Needs a bound account. |
+| `fromTokenAmount` | `never` | Not applicable. |
+| `toTokenAmount` | `never` | Not applicable: a max. send is exact-in. |
+
+`NearIntentsSwidgeExtraOptions`:
+
+| Field | Type | Description |
+|---|---|---|
+| `fromChain` | `string \| number` | The source chain (default: the `fromChain` configuration, else detected from the account). |
+| `swapType` | `NearIntentsSwapType` | `'FLEX_INPUT'` needs `fromTokenAmount`; `'EXACT_INPUT'` and `'EXACT_OUTPUT'` must match the amount option (default: the `swapType` configuration with `fromTokenAmount`, `'EXACT_OUTPUT'` with `toTokenAmount`). |
+| `confidential` | `boolean` | `true` for a confidential (`'basic'`) swap, `false` for a public one (default: the `confidential` configuration). |
+
+### 5.4 `MaxSwidgeAmountOptions`
+
+| Field | Type | Description |
+|---|---|---|
+| `fromToken` | `string` | The source token: `'native'`, a contract address or a 1Click asset id. |
+| `fromChain` | `string \| number` | Optional source chain (default: the `fromChain` configuration, else detected from the account). |
+| `feeMultiplier` | `number` | Optional multiple of the fee estimate kept for gas, from 1 to 100 (default: `maxAmountFeeMultiplier`). |
+
+### 5.5 Enumerated string types
+
+| Type | Values | Meaning |
+|---|---|---|
+| `NearIntentsSwapType` | `'EXACT_INPUT' \| 'EXACT_OUTPUT' \| 'FLEX_INPUT'` | Exact input amount; exact output amount; any deposit from `minAmountIn` up is swapped. `ANY_INPUT` is not supported. |
+| `NearIntentsConfidentiality` | `'basic' \| 'public'` | Confidential settlement inside NEAR Intents, or public. |
+| `NetworkFeeMode` | `'native' \| 'token' \| 'sponsored'` | How the account pays the deposit's network fee: the chain's gas token, a token (gasless account), or a sponsor. |
+| `DepositHashType` | `'transaction' \| 'user-operation' \| 'gasfree-transfer'` | What a result's `hash` identifies: an on-chain transaction, an ERC-4337 UserOperation, or a Tron gas-free relay transfer. |
+
+### 5.6 `WaitForCompletionOptions`
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `intervalMs` | `number` | `5000` | Polling interval. A non-negative integer. |
+| `timeoutMs` | `number` | `3600000` (1 h) | How long to wait for a final status. A non-negative integer. |
+| `signal` | `AbortSignal` | none | Stops the wait with `WaitAbortedError`. |
+| `notFoundGraceMs` | `number` | `120000` (2 min) | How long an unknown id counts as pending. A non-negative integer. |
+| `returnOnActionRequired` | `boolean` | `true` | Return on `action-required`; `false` keeps polling until a final status. |
+| `onStatus` | `SwidgeStatusListener` | none | Called with every polled status. |
+| `statusOptions` | `SwidgeStatusOptions` | none | Chain hints passed to every `getSwidgeStatus` call. |
+
+`SwidgeStatusListener`: `(status: NearIntentsSwidgeStatusResult) => void`. An error it throws stops the wait with that error.
+
+### 5.7 `NetworkFeeEstimate`
+
+`NetworkFeeEstimateAvailable | NetworkFeeEstimateUnavailable`: whether a quote's `fees` include the deposit's network fee.
+
+`NetworkFeeEstimateAvailable`:
+
+| Field | Type | Description |
+|---|---|---|
+| `available` | `true` | `fees` has a `network` item. |
+
+`NetworkFeeEstimateUnavailable`:
+
+| Field | Type | Description |
+|---|---|---|
+| `available` | `false` | `fees` has no `network` item. |
+| `reason` | `'INSUFFICIENT_BALANCE' \| 'ESTIMATE_FAILED' \| 'UNSUPPORTED'` | The balance cannot pay the simulated deposit; the simulated deposit failed with a revert or a transaction or transfer error; or no account is bound or the wallet returned no fee. |
+| `cause` | `unknown` | The wallet's error, for `INSUFFICIENT_BALANCE` and `ESTIMATE_FAILED`. |
+
+### 5.8 `NearIntentsSwidgeQuote`
+
+`SwidgeQuote & NearIntentsSwidgeQuoteExtras`.
+
+Base fields (`SwidgeQuote`): `fromTokenAmount: bigint` (input; for exact-out the max. input), `toTokenAmount: bigint` (estimated output), `toTokenAmountMin: bigint` (guaranteed output after slippage), `fees: SwidgeFee[]` (`network`, `protocol`, one `affiliate` item per app fee), `estimatedDuration?: number` (seconds), `expiry?: number` (unix seconds), `priceImpact?: number` (not set by this module).
+
+`NearIntentsSwidgeQuoteExtras`:
+
+| Field | Type | Description |
+|---|---|---|
+| `minAmountIn` | `bigint` | The smallest deposit 1Click swaps. |
+| `swapType` | `NearIntentsSwapType` | The swap type of the quote. |
+| `confidential` | `boolean` | True if the swap is confidential (`'basic'`). |
+| `confidentiality` | `NearIntentsConfidentiality` | The confidentiality mode of the quote. |
+| `networkFeeMode` | `NetworkFeeMode` | How the account pays the deposit's network fee. |
+| `appFeesEchoed` | `AppFee[]` | The app fees as 1Click returned them (empty if none). |
+| `networkFeeEstimate` | `NetworkFeeEstimate` | Whether `fees` includes the network fee, and why not. |
+| `correlationId` | `string` (optional) | The 1Click correlation id, for support requests. |
+
+### 5.9 `NearIntentsSwidgeResult`
+
+`SwidgeResult & NearIntentsSwidgeResultExtras`.
+
+Base fields (`SwidgeResult`): `id: string` (the swidge id), `hash?: string` (the deposit hash), `fees: SwidgeFee[]`, `transactions?: SwidgeTransaction[]` (the source deposit, only when `hashType` is `'transaction'`), `fromTokenAmount: bigint` (the amount sent), `toTokenAmount: bigint` (expected output), `toTokenAmountMin?: bigint`.
+
+`NearIntentsSwidgeResultExtras`:
+
+| Field | Type | Description |
+|---|---|---|
+| `depositAddress` | `string` | The deposit address the input was sent to. |
+| `depositMemo` | `string` (optional) | The memo the deposit carried, if the quote had one. |
+| `swapType` | `NearIntentsSwapType` | The swap type of the quote. |
+| `minAmountIn` | `bigint` | The smallest deposit 1Click swaps; a smaller deposit is refunded. |
+| `confidential` | `boolean` | True if the swap is confidential. |
+| `confidentiality` | `NearIntentsConfidentiality` | The confidentiality mode. |
+| `networkFeeMode` | `NetworkFeeMode` | How the account paid the network fee. |
+| `appFeesEchoed` | `AppFee[]` | The app fees as 1Click returned them (empty if none). |
+| `hashType` | `DepositHashType` | What `hash` identifies. |
+| `depositSubmitted` | `boolean` | True if the deposit hash was reported to 1Click. |
+| `depositSubmitError` | `ProviderError \| ValueError` (optional) | Why the hash was not reported. Reason `MISSING_TX_HASH`, `NOT_A_CHAIN_TX_HASH`, or a `OneClickApiError` reason; a rejected report is a `OneClickRequestError`. |
+| `correlationId` | `string` (optional) | The 1Click correlation id. |
+| `quoteSignature` | `string` | The 1Click signature of the quote. |
+| `quoteResponse` | `OneClickQuoteResponse` | The verified 1Click quote response. |
+| `expiry` | `number` | Unix seconds of the quote deadline; later deposits are refunded. |
+| `estimatedDuration` | `number` (optional) | Estimated seconds from deposit confirmation to settlement. |
+| `requoted` | `boolean` | True if a max. send was quoted again because the balance or gas no longer covered the first quote. |
+| `initialFromTokenAmount` | `bigint` (optional) | The input amount of the first quote, if requoted. |
+
+### 5.10 `NearIntentsSwidgeStatusResult`
+
+`SwidgeStatusResult & NearIntentsSwidgeStatusExtras`.
+
+Base fields (`SwidgeStatusResult`): `status: SwidgeStatus` (one of `pending`, `action-required`, `completed`, `refunded`, `failed`, `expired` for this module), `transactions?: SwidgeTransaction[]` (labelled `source` or `destination`).
+
+`NearIntentsSwidgeStatusExtras`:
+
+| Field | Type | Description |
+|---|---|---|
+| `rawStatus` | `string` | The status as 1Click reported it. |
+| `derived` | `boolean` (optional) | True if `status` is `expired`, derived from `PENDING_DEPOSIT` and the quote deadline. |
+| `updatedAt` | `string` (optional) | When 1Click last updated the status (ISO 8601). |
+| `correlationId` | `string` (optional) | The 1Click correlation id. |
+| `swapType` | `NearIntentsSwapType` (optional) | The swap type, if 1Click returned the quote. |
+| `minAmountIn` | `bigint` (optional) | The smallest deposit 1Click swaps, if 1Click returned the quote. |
+| `depositedAmount` | `bigint` (optional) | The amount the deposit address received, if reported. |
+| `refundedAmount` | `bigint` (optional) | The amount refunded, if reported. |
+| `refundReason` | `string` (optional) | The 1Click refund reason, or `'DEPOSIT_BELOW_MIN_AMOUNT_IN'` for a FLEX_INPUT deposit below `minAmountIn` refunded without a reason. |
+| `actionRequired` | `NearIntentsActionRequired` (optional) | Set when `status` is `action-required`. |
+
+`NearIntentsActionRequired`:
+
+| Field | Type | Description |
+|---|---|---|
+| `reason` | `'INCOMPLETE_DEPOSIT'` | The deposit address received less than required. |
+| `requiredAmount` | `bigint` | The amount the deposit address must receive. |
+| `depositedAmount` | `bigint` | The amount received so far. |
+| `shortfall` | `bigint` | The missing amount. |
+| `deadline` | `number` (optional) | Unix seconds by which the shortfall must arrive, if known. |
+| `depositAddress` | `string` | The address the shortfall must be sent to. |
+| `depositMemo` | `string` (optional) | The memo the shortfall transfer must carry, if any. |
+
+### 5.11 Discovery types
+
+`NearIntentsSupportedChain = SwidgeSupportedChain & { sourceSupported: boolean }`. Base fields: `id`, `name`, `type`, `nativeToken`. `sourceSupported` is true if the module can deposit from the chain.
+
+`NearIntentsSupportedToken = SwidgeSupportedToken & { assetId: string, priceUsd?: number }`. Base fields: `token` (the 1Click asset id), `chain`, `symbol`, `decimals`, `address?`, `name?`. `assetId` is the 1Click asset id; `priceUsd` the USD price of one whole token, if 1Click has one.
+
+### 5.12 1Click wire types
+
+These describe the `quoteProvider` contract and `NearIntentsSwidgeResult.quoteResponse`.
+
+`QuoteProvider`: `(request: OneClickQuoteRequest) => Promise<OneClickQuoteResponse>`.
+
+`OneClickQuoteRequest` (body of `POST /v0/quote`):
+
+| Field | Type | Description |
+|---|---|---|
+| `dry` | `boolean` | True for a dry quote (no deposit address). |
+| `swapType` | `NearIntentsSwapType` | The swap type. |
+| `slippageTolerance` | `number` | Slippage in bps. |
+| `originAsset` | `string` | 1Click asset id of the input token. |
+| `depositType` | `'ORIGIN_CHAIN'` | Always the source chain. |
+| `destinationAsset` | `string` | 1Click asset id of the output token. |
+| `amount` | `string` | Base units, decimal string: the input for exact-in and flex-input, the output for exact-out. |
+| `refundTo` | `string` | Refund address on the source chain. |
+| `refundType` | `'ORIGIN_CHAIN'` | Always the source chain. |
+| `recipient` | `string` | Recipient on the destination chain. |
+| `recipientType` | `'DESTINATION_CHAIN'` | Always the destination chain. |
+| `deadline` | `string` | ISO 8601; when the deposit address stops accepting deposits. |
+| `referral` | `string` | `'tether-wdk'` or `'<appname>-tether-wdk'`. |
+| `confidentiality` | `NearIntentsConfidentiality` | The confidentiality mode. |
+| `appFees` | `AppFee[]` (optional) | The app fees, if configured. |
+| `quoteWaitingTimeMs` | `number` (optional) | If configured. |
+| `depositMode` | `'SIMPLE' \| 'MEMO'` (optional) | As 1Click echoes it. The module never sends it (1Click uses `SIMPLE`). |
+
+`OneClickQuoteResponse`:
+
+| Field | Type | Description |
+|---|---|---|
+| `correlationId` | `string` | The 1Click correlation id. |
+| `timestamp` | `string` | ISO 8601 issue time; part of the signed message. |
+| `signature` | `string` | `'ed25519:<base58>'`. |
+| `quoteRequest` | `OneClickQuoteRequest` | The request as 1Click echoes it. |
+| `quote` | `OneClickQuote` | The quoted amounts, deposit address, deadline and fees. |
+
+`OneClickQuote` (amounts are base-unit decimal strings): `amountIn`, `amountInFormatted`, `amountInUsd`, `minAmountIn`, `amountOut`, `amountOutFormatted`, `amountOutUsd`, `minAmountOut` (all `string`), `timeEstimate: number` (seconds), and optional `depositAddress`, `depositMemo`, `deadline`, `timeWhenInactive`, `refundFee`, `withdrawFee` (all `string`; deposit fields on live quotes only).
+
+## 6. Errors
+
+All module errors extend WDK error classes, so callers can branch on the WDK parent (`ValueError`, `ProviderError`) or on the specific class. Every class is exported; the WDK classes are re-exported from `@tetherto/wdk-wallet`, so `instanceof` works with either import path.
+
+### 6.1 Module error classes
+
+| Class | Parent | `reason` values | Extra public fields |
+|---|---|---|---|
+| `OneClickApiError` | `ProviderError` | `ProviderErrorReason` values (`NETWORK_ERROR`, `REQUEST_TIMEOUT`, `UNAUTHORIZED`, `FORBIDDEN`, `INTERNAL_SERVER_ERROR`) or `NOT_FOUND`, `RATE_LIMITED`, `INVALID_RESPONSE` | `method`, `path`, `status?`, `correlationId?`, `body?` (max. 500 characters), `apiMessage?`, `retryAfterMs?` |
+| `OneClickRequestError` | `ValueError` | none | `method`, `path`, `status?`, `correlationId?`, `body?`, `apiMessage?` |
+| `QuoteVerificationError` | `ProviderError` | `QuoteVerificationErrorReason` | `correlationId?` |
+| `QuoteExpiredError` | `ProviderError` | `QUOTE_EXPIRED` (past the deadline), `QUOTE_STALE` (older than `maxQuoteAgeMs`) | `correlationId?` |
+| `QuoteAlreadyUsedError` | `ProviderError` | `QUOTE_ALREADY_USED` | `correlationId?` |
+| `ConfidentialSwapError` | `ProviderError` | `ConfidentialSwapErrorReason` | `method?`, `path?`, `status?`, `correlationId?`, `body?`, `apiMessage?` |
+| `WaitAbortedError` | `WdkError` | none | `cause`: the signal's reason |
+
+Constructors take `(message: string, options)`; the option types `OneClickApiErrorOptions`, `OneClickRequestErrorOptions`, `QuoteVerificationErrorOptions`, `QuoteExpiredErrorOptions`, `QuoteAlreadyUsedErrorOptions`, `ConfidentialSwapErrorOptions` and `WaitAbortedErrorOptions` mirror the fields above plus an optional `cause: unknown`. `OneClickErrorDetails` is the shared shape `{ method: 'GET' | 'POST', path: '/v0/tokens' | '/v0/quote' | '/v0/status' | '/v0/deposit/submit', status?: number, correlationId?: string, body?: string, apiMessage?: string }`; the `method` and `path` fields of the error classes use the same narrow types. Callers do not normally construct these errors; they are public so that integrators (for example a `quoteProvider` test double) can.
+
+No error message, field or `body` ever contains the API key.
+
+### 6.2 Reason enums
+
+`QuoteVerificationErrorReason` (read-only object and union type):
+
+| Key | Value | Meaning |
+|---|---|---|
+| `INVALID_RESPONSE` | `'INVALID_RESPONSE'` | Not a usable quote: missing fields, non-integer amounts, no deposit address or no valid deadline. |
+| `INVALID_SIGNATURE` | `'INVALID_SIGNATURE'` | The 1Click signature is missing or does not match. |
+| `QUOTE_MISMATCH` | `'QUOTE_MISMATCH'` | The echoed request or the quoted amounts do not match the request. |
+| `INVALID_DEPOSIT_ADDRESS` | `'INVALID_DEPOSIT_ADDRESS'` | The deposit address is not valid on the source chain. |
+
+`ConfidentialSwapErrorReason`:
+
+| Key | Value | Meaning |
+|---|---|---|
+| `AUTHENTICATION_REQUIRED` | `'CONFIDENTIAL_AUTHENTICATION_REQUIRED'` | 1Click quotes confidential swaps for authenticated partners only. |
+| `FLEX_INPUT_UNSUPPORTED` | `'CONFIDENTIAL_FLEX_INPUT_UNSUPPORTED'` | 1Click rejected confidentiality for a FLEX_INPUT swap. |
+
+`NearIntentsErrorReason` (read-only object and union type, keys equal values): every reason the module sets on the errors it throws or returns, besides the WDK enums and the two enums above:
+
+| Value | Raised as | Meaning |
+|---|---|---|
+| `CHAIN_ID_READ_FAILED` | `ProviderError` | An EVM account's provider failed to return its chain id. |
+| `BALANCE_READ_FAILED` | `ProviderError` | The wallet failed to read a balance (`cause`). |
+| `NETWORK_FEE_ESTIMATE_FAILED` | `ProviderError` or `SwidgeError` | The wallet failed to estimate the deposit's network fee or a max. send's gas reserve, or returned none. |
+| `DEPOSIT_SEND_FAILED` | `SwidgeError` | The wallet reported that the deposit send failed: the deposit was not made. |
+| `DEPOSIT_OUTCOME_UNKNOWN` | `ProviderError` | The deposit send failed without telling whether it was broadcast. |
+| `MISSING_TX_HASH` | `ProviderError` (on `depositSubmitError`) | The wallet returned no hash, so the deposit was not reported. |
+| `NOT_A_CHAIN_TX_HASH` | `ProviderError` (on `depositSubmitError`) | The wallet returned a UserOperation hash or gas-free transfer id, not an on-chain hash. |
+| `QUOTE_PROVIDER_ERROR` | `ProviderError` | The `quoteProvider` failed. |
+| `UNSUPPORTED_CHAIN` | `ProviderError` | `getSupportedTokens`: a chain filter is unknown or not a supported source chain. |
+| `UNSUPPORTED_TOKEN` | `ProviderError` | `getSupportedTokens`: `fromToken` is not supported on the source chain. |
+| `POLICY_VIOLATION` | `SwidgeError` | A wallet policy denied a wallet call. |
+| `ACCOUNT_DISPOSED` | `SwidgeError` | The account has been disposed. |
+| `QUOTE_ALREADY_USED` | `QuoteAlreadyUsedError` | A deposit was already sent to the deposit address in this process. |
+| `QUOTE_EXPIRED` | `QuoteExpiredError` | The live quote is past its deadline. |
+| `QUOTE_STALE` | `QuoteExpiredError` | The live quote is older than `maxQuoteAgeMs`. |
+| `NOT_FOUND` | `OneClickApiError` | 1Click answered HTTP 404. |
+| `RATE_LIMITED` | `OneClickApiError` | 1Click answered HTTP 429. |
+| `INVALID_RESPONSE` | `OneClickApiError` | 1Click returned a malformed response or an unexpected HTTP status. |
+
+`SwidgeError` also uses the WDK `SwidgeErrorReason` values `INSUFFICIENT_BALANCE`, `INSUFFICIENT_TOKEN_BALANCE` and `COULD_NOT_MET_THRESHOLD` (the base library's spelling).
+
+### 6.3 `OneClickApiError` reasons
+
+| Reason | When |
+|---|---|
+| `NETWORK_ERROR` | The request could not be sent or the connection failed. |
+| `REQUEST_TIMEOUT` | No response within `timeoutMs` (plus `quoteWaitingTimeMs` for quotes). |
+| `UNAUTHORIZED`, `FORBIDDEN` | HTTP 401, 403 (other than a confidentiality refusal). |
+| `NOT_FOUND` | HTTP 404 on a request other than status (status lookups throw `NoSuchElementError`). |
+| `RATE_LIMITED` | HTTP 429. |
+| `INTERNAL_SERVER_ERROR` | HTTP 5xx or another unexpected status. |
+| `INVALID_RESPONSE` | The body is not valid JSON or not the expected shape. |
+
+HTTP 400 and 422 are `OneClickRequestError` instead.
+
+### 6.4 Base-contract mapping
+
+Every method throws only the errors its base `SwidgeProtocol` definition declares, or subclasses of them. A wallet error the method declares passes through as the same instance; any other wallet error is mapped to a declared class with the original as `cause`.
+
+| Method | Base contract declares | Module subclasses and reasons thrown under it |
+|---|---|---|
+| `quoteSwidge` | `ReadOnlyAccountRequiredError`, `ValueError`, `InvalidTokenError`, `ProviderRequiredError`, `ProviderError`, `SwidgeError` | `ValueError`: `OneClickRequestError`. `ProviderError`: `OneClickApiError`, `QuoteVerificationError`, `ConfidentialSwapError`, reasons from `NearIntentsErrorReason`. `SwidgeError`: `COULD_NOT_MET_THRESHOLD`, `INSUFFICIENT_BALANCE`, `INSUFFICIENT_TOKEN_BALANCE`, `POLICY_VIOLATION`, `ACCOUNT_DISPOSED`, `NETWORK_FEE_ESTIMATE_FAILED`. |
+| `swidge` | `AccountRequiredError`, `DisposalError`, `ValueError`, `InvalidTokenError`, `ProviderRequiredError`, `ProviderError`, `SwidgeError`, `MaximumFeeExceededError` | As `quoteSwidge`, plus `QuoteExpiredError`, `QuoteAlreadyUsedError`, `ProviderError` `DEPOSIT_OUTCOME_UNKNOWN`, `SwidgeError` `DEPOSIT_SEND_FAILED`. |
+| `getSwidgeStatus` | `ValueError`, `NoSuchElementError`, `ProviderRequiredError`, `ProviderError` | `ProviderError`: `OneClickApiError`. |
+| `getSupportedChains` | `ProviderRequiredError`, `ProviderError` | `ProviderError`: `OneClickApiError`. |
+| `getSupportedTokens` | `ProviderRequiredError`, `ProviderError` | `ProviderError`: `OneClickApiError`, reasons `CHAIN_ID_READ_FAILED`, `UNSUPPORTED_CHAIN`, `UNSUPPORTED_TOKEN`. |
+| `swap`, `bridge`, `quoteSwap`, `quoteBridge` | as in WDK | Inherited; `SwidgeError` becomes `SwapError` or `BridgeError`. |
+
+Methods with no base definition (module additions):
+
+| Method | Errors |
+|---|---|
+| `getMaxSwidgeAmount` | `ReadOnlyAccountRequiredError`, `ValueError`, `InvalidTokenError`, `ProviderRequiredError`, `ProviderError` (incl. `OneClickApiError`), `SwidgeError`. Same families as `quoteSwidge`. |
+| `waitForCompletion` | `ValueError`, `NoSuchElementError`, `ProviderError` (incl. `OneClickApiError`), `TimeoutError`, `WaitAbortedError`. |
+| `reportDepositTransaction` | `ValueError` (incl. `OneClickRequestError`), `ProviderError` (incl. `OneClickApiError`). |
+
+Arguments of the wrong type (for example `null` where a string is declared) are caller bugs and are not checked at runtime.
+
+### 6.5 `DepositErrorDetails`
+
+Errors raised after the deposit send started (`SwidgeError` `DEPOSIT_SEND_FAILED`, `ProviderError` `DEPOSIT_OUTCOME_UNKNOWN`) carry:
+
+| Field | Type | Description |
+|---|---|---|
+| `id` | `string` | The swidge id (pass to `getSwidgeStatus`). |
+| `depositAddress` | `string` | The deposit address of the quote. |
+
+## 7. Safety guarantees
+
+These hold in every setup (keyless, `apiKey`, `baseUrl`, `quoteProvider`, custom `fetch`):
+
+1. Signature fail-closed. Every quote, dry or live, from 1Click or a `quoteProvider`, must carry a valid 1Click ed25519 signature for the configured key. A missing or invalid signature throws `QuoteVerificationError` (`INVALID_SIGNATURE`) and nothing is sent. The check cannot be turned off.
+2. Echo and amount checks. The echoed request must match what was asked, exact-in and flex-input `amountIn` must equal the requested amount, exact-out `amountOut` must be at least the requested amount, and `minAmountOut` must not exceed `amountOut`. The amount sent is always the quote's `amountIn`.
+3. One quote, one send per process. A second deposit to the same deposit address from the same process throws `QuoteAlreadyUsedError`. The guard is in memory: it does not survive a restart and is not shared between processes or devices.
+4. Balance and gas check before a live quote and before the send. `swidge` checks the balance before it requests the live quote (no deposit address is created for an account that cannot pay), and checks the quoted input plus the network fee before sending.
+5. Quote freshness. A quote past its deadline or older than `maxQuoteAgeMs` is not sent (`QuoteExpiredError`).
+6. No retry of quote requests. `POST /v0/quote` is never retried, and neither is the deposit report. Only GET requests (tokens, status) are retried, within `retries`.
+7. API key never exposed. The key is sent only as the `X-API-Key` header to `baseUrl`. It is not in the protocol's configuration object, results, errors, messages or `JSON.stringify` output; an echoed key in a response is redacted.
+8. No silent downgrade. A refused confidential quote throws `ConfidentialSwapError`; the module never retries as public.
+9. Traceable failures after a send. Any error after the deposit send started has `id` and `depositAddress`; a failed deposit report never throws and never loses the hash.
+10. Network scope. The module talks only to the 1Click API (or `baseUrl`) and the integrator's `quoteProvider`. No telemetry, no console output.
+
+## 8. Exported helpers
+
+### 8.1 `verifyQuoteSignature`
+
+```ts
+function verifyQuoteSignature (response: unknown, publicKey?: string): boolean
+```
+
+Verifies the 1Click signature of a quote response, as the 1Click TypeScript SDK computes it. Usable on an integrator backend that serves a `quoteProvider`.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `response` | `unknown` | A 1Click quote response as received (raw parsed JSON accepted). |
+| `publicKey` | `string` | `'ed25519:<base58>'` or bare base58 (default: `DEFAULT_QUOTE_SIGNING_PUBLIC_KEY`). |
+
+Returns: `true` if the signature is valid for the response and key, `false` otherwise. Never throws: a malformed response, signature or key yields `false`.
+
+### 8.2 `DEFAULT_QUOTE_SIGNING_PUBLIC_KEY`
+
+```ts
+const DEFAULT_QUOTE_SIGNING_PUBLIC_KEY: 'ed25519:reYaWhvwu8Jzo3WUM3zhn6VrhuMEF4eADL17qtRVifc'
+```
+
+The key 1Click signs quotes with, as built into the 1Click TypeScript SDK. Default of `verifyQuoteSignature` and of the `quoteSigningPublicKey` option.
+
+### 8.3 `isValidAddress`
+
+```ts
+function isValidAddress (chain: string | number, address: string): boolean
+```
+
+Tells whether an address has a valid format for a 1Click chain (length, alphabet, and checksum where the format has one). It does not check that the address exists on chain. EVM, Solana, Tron, TON, Aptos, NEAR and Bitcoin get a dedicated check; any other chain, including one the module does not know, a generic one (1 to 128 printable ASCII characters, no whitespace). An empty address, or one with leading or trailing whitespace, is never valid.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `chain` | `string \| number` | The chain: a 1Click chain id (`'arb'`), a WDK blockchain name (`'arbitrum'`) or an EVM chain id (`42161`). |
+| `address` | `string` | The address to check. |
+
+Returns: `true` if the format is valid for the chain, `false` otherwise. Never throws.
+
+## 9. Re-exported WDK API
+
+So integrators can import everything from this package, it re-exports (same classes and types as `@tetherto/wdk-wallet`):
+
+- Classes and enums from `@tetherto/wdk-wallet/protocols`: `SwidgeProtocol`, `WdkError`, `ValueError`, `ProviderError`, `ProviderRequiredError`, `AccountRequiredError`, `ReadOnlyAccountRequiredError`, `DisposalError`, `InvalidTokenError`, `MaximumFeeExceededError`, `NoSuchElementError`, `SwidgeError`, `SwapError`, `BridgeError`, `SwidgeErrorReason`, `SwapErrorReason`, `BridgeErrorReason`.
+- From `@tetherto/wdk-wallet`: `TimeoutError`, `ProviderErrorReason`.
+- Types from `@tetherto/wdk-wallet`: `IWalletAccount`, `IWalletAccountReadOnly`, `ProviderErrorOptions`.
+- Types from `@tetherto/wdk-wallet/protocols`: `SwidgeProtocolConfig`, `SwidgeOptions`, `SwidgeCommonOptions`, `SwidgeExactInOptions`, `SwidgeExactOutOptions`, `SwidgeQuote`, `SwidgeResult`, `SwidgeFee`, `SwidgeFeeType`, `SwidgeTransaction`, `SwidgeStatus`, `SwidgeStatusOptions`, `SwidgeStatusResult`, `SwidgeSupportedChain`, `SwidgeSupportedToken`, `SwidgeSupportedTokensOptions`, `SwidgeErrorOptions`, `SwapOptions`, `SwapResult`, `SwapErrorOptions`, `BridgeOptions`, `BridgeResult`, `BridgeErrorOptions`.
+
+Supported range: `@tetherto/wdk-wallet` `^1.0.0-beta.28`. A single installed copy is required for WDK to recognise the protocol.
+
+## 10. Known limitations visible to callers
+
+- No testnet. 1Click has no testnet and cannot run on a fork; every quote and swidge is mainnet.
+- Bitcoin quote signatures: a known upstream issue, being fixed by 1Click. Quotes with Bitcoin on either side currently fail signature verification, so the module refuses them with `QuoteVerificationError` (`INVALID_SIGNATURE`) before anything is sent. No Bitcoin-specific exception exists or is planned; quotes will pass once 1Click's signatures verify.
+- Deprecated `(DEPRECATED)` HOT-bridge native assets fail signature verification; `'native'` always resolves to the current asset, and the error names the replacement asset id.
+- The quote signature does not cover `confidentiality` or `appFees`. The module checks them against the echoed request instead, so a `quoteProvider` or proxy is trusted for those two fields.
+- The one-send-per-quote guard is per process and in memory.
+- Memo deposits are not supported: a source that 1Click accepts only with memo deposits throws `OneClickRequestError`.
+- Fee-on-transfer tokens cannot be detected and deliver less than `amountIn` (incomplete deposit, then refund). Do not use them as the source token.
+- Tron and TON network fee estimates may miss the extra cost of the first transfer to a new deposit address.
+- A token max. send keeps no gas reserve; the native balance must cover the gas.
+- Quote age counts from the signed `timestamp`: a device clock more than about 2 minutes ahead causes `QUOTE_STALE`.
+- Address checks: EVM addresses are not EIP-55 checked; Bitcoin is mainnet only; Aptos needs the long form.
+- Not supported: limit orders, reusable deposit addresses, Confidential Intents balances, `ANY_INPUT`, NEAR Intents accounts as recipient or refund address.
+- Confidentiality covers settlement inside NEAR Intents only: the deposit and the payout are public on-chain transactions and can often be linked.
+
+## 11. Rationale (non-normative)
+
+- Swidge base class: every third-party routed provider in Tether's module list is a swidge module, and swidge covers swaps and bridges with one quote and status model.
+- Integrator-agnostic auth: no backend is required; `baseUrl` and `quoteProvider` let client apps keep the partner key off the device while signing and sending stay on the device.
+- Confidential by default on authenticated paths: 1Click answers keyless confidential quotes with HTTP 401, so keyless defaults to public, and an explicit request for confidentiality never silently downgrades.
+- On-device verification: the deposit address comes from a remote service (or the integrator's backend); a signature check plus an echo check is the only protection against sending funds to an address that 1Click did not issue for this request.
+- No quote retries: a retried live quote creates a second deposit address and invites a double send.
+- Narrow per-call config: the second argument of `swidge` carries only the base fee caps, so the base contract stays intact; NEAR Intents options live in the swidge options and the constructor config.
+- Error mapping to base classes: callers written against `SwidgeProtocol` handle every error this module throws without knowing it.
+- `getMaxSwidgeAmount` and requote-once: a max. send must never silently send less than quoted, and never strand a native balance without gas.

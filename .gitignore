@@ -7,3 +7,6 @@ tmp
 .env
 .env.*
 !.env.example
+
+# Local agent briefs and settings
+.claude/

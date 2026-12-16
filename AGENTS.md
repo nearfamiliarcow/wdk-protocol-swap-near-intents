@@ -12,6 +12,11 @@ WDK swidge module for NEAR Intents (1Click API). Package `@defuse-protocol/wdk-p
 ## Layout
 - `index.js` / `bare.js`: entry points (Node / Bare via `bare-wdk-runtime`).
 - `src/near-intents-swidge-protocol.js`: the protocol (quoteSwidge, swidge, getSwidgeStatus, getSupportedChains, getSupportedTokens).
+- `src/wallet-errors.js`: maps wallet errors to the declared errors of each public method (`walletError`, `wrapSendError`, the contract lists).
+- `src/balances.js`: balance reads, the balance check before and after the live quote, the network fee estimate and the max. amount.
+- `src/source-chain.js`: source chain resolution (option, config, wallet family, EVM provider chain id).
+- `src/quote-verification.js`, `src/fees.js`, `src/status.js`: quote checks, itemised fees and caps, status mapping.
+- `src/swidge-id.js`, `src/utils.js`, `src/constants.js`: swidge id encoding, small shared helpers, shared constants.
 - `src/one-click-client.js`: internal 1Click HTTP client (timeouts, GET-only retries, typed errors, private API key).
 - `src/token-registry.js`: cached `/v0/tokens` snapshot and token resolution.
 - `src/chains.js`: WDK chain names, EVM chain ids and 1Click chain ids.
@@ -20,7 +25,7 @@ WDK swidge module for NEAR Intents (1Click API). Package `@defuse-protocol/wdk-p
 - `src/addresses.js`: address and asset id format checks.
 - `src/account-types.js`: gasless and smart account detection (duck-typing).
 - `src/deposit-registry.js`: process-wide one-quote-one-send registry.
-- `src/errors.js`: `OneClickApiError`, `OneClickRequestError`, `QuoteVerificationError`, `QuoteExpiredError`, `QuoteAlreadyUsedError`, `ConfidentialSwapError`.
+- `src/errors.js`: `OneClickApiError`, `OneClickRequestError`, `QuoteVerificationError`, `QuoteExpiredError`, `QuoteAlreadyUsedError`, `ConfidentialSwapError`, `WaitAbortedError` and the `NearIntentsErrorReason` enum (every reason the module sets itself; use it, not string literals).
 - `tests/`: unit tests; `tests/fixtures/`: recorded 1Click responses; `tests/bare/`: Bare smoke test.
 - `examples/`: the README code examples. The README holds exact copies; `tests/readme-examples.test.js` runs every example and checks the copies match. Change both together.
 - `tests/bare/packed-flow.js` and `scripts/test-bare-packed.mjs`: the main flow from the packed Bare entry (`npm run test:bare-packed`, offline install into the ignored `tmp/`).
@@ -28,12 +33,15 @@ WDK swidge module for NEAR Intents (1Click API). Package `@defuse-protocol/wdk-p
 
 ## Rules
 - Every source file starts with the Apache-2.0 header, `Copyright 2026 Defuse Labs`.
-- Errors follow the WDK review skills (`../contributing/skills/`): a method throws only the errors its base `SwidgeProtocol` definition declares, or sub-classes of them, and documents each with `@throws`. Wallet errors go through `_walletError`: a declared WDK error passes unchanged; `PolicyViolationError` becomes `SwidgeError` `POLICY_VIOLATION`; an undeclared `DisposalError` becomes `SwidgeError` `ACCOUNT_DISPOSED`; balance errors become `SwidgeError` with a balance reason; `TransactionError`/`TransferError` become `SwidgeError`, raw errors `ProviderError`, both with the operation's reason (a raw error of the deposit send is `DEPOSIT_OUTCOME_UNKNOWN`: it may have been broadcast). The original is always the `cause`; never let a raw library error escape. A set fee cap fails closed (no estimate means `MaximumFeeExceededError`).
+- Errors follow the WDK review skills (`../contributing/skills/`): a method throws only the errors its base `SwidgeProtocol` definition declares, or sub-classes of them, and documents each with `@throws`. Wallet errors go through `walletError` (`src/wallet-errors.js`): a declared WDK error passes unchanged; `PolicyViolationError` becomes `SwidgeError` `POLICY_VIOLATION`; an undeclared `DisposalError` becomes `SwidgeError` `ACCOUNT_DISPOSED`; balance errors become `SwidgeError` with a balance reason; `TransactionError`/`TransferError` become `SwidgeError`, raw errors `ProviderError`, both with the operation's reason (a raw error of the deposit send is `DEPOSIT_OUTCOME_UNKNOWN`: it may have been broadcast). The original is always the `cause`; never let a raw library error escape. A set fee cap fails closed (no estimate means `MaximumFeeExceededError`).
 - No runtime guards on typed arguments (WDK C005): trust the JSDoc types. Keep value checks (ranges, blank strings, formats, fee limits) and every check of 1Click responses, which are untrusted data.
 - Tests use the public API only (WDK R4): no `../src/` imports, no `_` members. Mock only `fetch`, the wallet account and the clock (`tests/support.js`).
-- `quoteSwidge` is always dry and must not fail for lack of balance: a failed fee estimate gives `networkFeeEstimate.available: false`. `swidge` checks the balance before the live quote.
+- `quoteSwidge` is always dry and must not fail for lack of balance: a failed simulation of the deposit (revert, balance, transaction or transfer error) gives `networkFeeEstimate.available: false`; any other estimate failure throws. `swidge` and a max. send check that the balance covers the amount plus gas (before the live quote, and again with the real fee estimate) and throw a typed `SwidgeError` otherwise.
+- Lookups that find nothing throw `NoSuchElementError` (WDK E5, R26); a caller for whom a miss is normal wraps them in `findOptional` (`src/utils.js`).
+- The Bitcoin quote signature failure is a known upstream 1Click issue: no Bitcoin exception, no change to the fail-closed signature check.
+- `API-SPEC.md` is the public API spec for Tether (WDK P002). It is not published (`.npmignore`, and not in `files`).
 - The API key lives only in `OneClickClient`'s private field. Never put it in `_config`, logs, errors or serialised output.
-- Unit tests never touch the network: inject `fetch` (see `tests/helpers.js`).
+- Unit tests never touch the network: inject `fetch` (see `tests/support.js`).
 - Never retry `POST /v0/quote`: each live quote creates a deposit address.
 - Never send a live quote or a transaction from tests or scripts without explicit approval.
 - No `console` output in `src/`.
