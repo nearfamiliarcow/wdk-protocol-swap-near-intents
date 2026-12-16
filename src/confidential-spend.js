@@ -45,6 +45,7 @@ import { errorMessage, findOptional, impliedSwapType } from './utils.js'
 
 /** @typedef {import('./near-intents-swidge-protocol.js').AppFee} AppFee */
 /** @typedef {import('./near-intents-swidge-protocol.js').NearIntentsSwapType} NearIntentsSwapType */
+/** @typedef {import('./near-intents-swidge-protocol.js').ExactSwapType} ExactSwapType */
 /** @typedef {import('./near-intents-swidge-protocol.js').NearIntentsSwidgeExtraOptions} NearIntentsSwidgeExtraOptions */
 /** @typedef {import('./near-intents-swidge-protocol.js').ConfidentialBalanceEntry} ConfidentialBalanceEntry */
 /** @typedef {import('./near-intents-swidge-protocol.js').OneClickQuoteRequest} OneClickQuoteRequest */
@@ -103,7 +104,7 @@ import { errorMessage, findOptional, impliedSwapType } from './utils.js'
  * @internal
  * @typedef {Object} SpendRequestSettings
  * @property {boolean} dry - True for a dry quote, which creates no deposit address.
- * @property {'EXACT_INPUT' | 'EXACT_OUTPUT'} swapType - The swap type: exact-in, or exact-out with 'amount' the output.
+ * @property {ExactSwapType} swapType - The swap type: exact-in, or exact-out with 'amount' the output.
  * @property {bigint} amount - The input amount (exact-in) or the output amount (exact-out), in base units.
  * @property {number} slippageBps - The slippage tolerance, in basis points.
  * @property {number} [deadlineMs] - The configured validity of the deposit address, in ms (default: the chain default).
@@ -173,7 +174,8 @@ export function refuseIntentsBalance (options) {
  * @throws {ValueError} If a spend into a NEAR Confidential Balance has a 'recipient' that is not an owner id (see parseOwnerId).
  */
 export function checkSpendOptions (options) {
-  // The types allow one amount option; a spend signs a transfer, so a mix is refused, not resolved.
+  // The types do not exclude 'useMaxAmount' with an amount; a spend signs a transfer, so a mix
+  // is refused, not resolved.
   const amountOptions = [options.fromTokenAmount !== undefined, options.toTokenAmount !== undefined, options.useMaxAmount === true]
   if (amountOptions.filter(Boolean).length > 1) {
     throw new ValueError("A spend from a NEAR Confidential Balance takes one amount option: 'fromTokenAmount', 'toTokenAmount' or 'useMaxAmount'.")

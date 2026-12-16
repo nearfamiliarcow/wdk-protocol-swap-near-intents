@@ -1534,11 +1534,10 @@ describe('NearIntentsSwidgeProtocol', () => {
         return privateSwapRequest({ destinationAsset: NEAR_USDT_ASSET, recipient: to, refundTo: from.accountId, ...overrides })
       }
 
-      /** An EVM owner id in EIP-55 casing (the first test vector of EIP-55), and the same id in lower case. */
-      const CHECKSUMMED_OWNER_ID = '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed'
+      /** An EVM owner id (the first test vector of EIP-55) in lower case. */
       const LOWERCASE_OWNER_ID = '0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed'
 
-      /** CHECKSUMMED_OWNER_ID with its last letter in the wrong case. */
+      /** The EIP-55 form of LOWERCASE_OWNER_ID with its last letter in the wrong case. */
       const BAD_CHECKSUM_OWNER_ID = '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAeD'
 
       const NOT_AN_OWNER_ID = [
@@ -1601,6 +1600,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       })
 
       test('should accept an EIP-55 checksummed 0x owner id and send it in lowercase', async () => {
+        const CHECKSUMMED_OWNER_ID = '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed' // the first test vector of EIP-55
         const protocol = createProtocol(ownerAccount())
 
         await protocol.quoteSwidge({ ...PRIVATE_SEND, recipient: CHECKSUMMED_OWNER_ID })

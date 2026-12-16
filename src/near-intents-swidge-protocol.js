@@ -289,6 +289,13 @@ import {
  */
 
 /**
+ * An exact 1Click swap type: 'EXACT_INPUT' or 'EXACT_OUTPUT'.
+ *
+ * @internal
+ * @typedef {Exclude<NearIntentsSwapType, 'FLEX_INPUT'>} ExactSwapType
+ */
+
+/**
  * The 1Click confidentiality mode of a swap: 'basic' (confidential settlement) or 'public'.
  *
  * @typedef {'basic' | 'public'} NearIntentsConfidentiality
@@ -555,7 +562,7 @@ import {
  * @internal
  * @typedef {Object} SpendPlan
  * @property {SpendTokens} tokens - The resolved tokens and recipient.
- * @property {'EXACT_INPUT' | 'EXACT_OUTPUT'} swapType - The swap type of the spend.
+ * @property {ExactSwapType} swapType - 'EXACT_OUTPUT' with 'toTokenAmount', else 'EXACT_INPUT' (with 'fromTokenAmount' or a max. spend).
  * @property {bigint} [amount] - The input (exact-in) or output (exact-out) amount, or undefined for a max. spend.
  * @property {(amount: bigint) => QuoteRequestPlan} build - Builds the quote request for an amount.
  */

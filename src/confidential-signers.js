@@ -137,7 +137,7 @@ export async function getOwner (account, standard) {
   let accountId
   if (standard === 'erc191') accountId = address.toLowerCase()
   else if (standard === 'raw_ed25519') accountId = hex.encode(base58.decode(address))
-  else accountId = `0x${hex.encode(TRON_BASE58CHECK.decode(address).subarray(TRON_PREFIX_LENGTH))}`
+  else accountId = `${HEX_PREFIX}${hex.encode(TRON_BASE58CHECK.decode(address).subarray(TRON_PREFIX_LENGTH))}`
 
   return { standard, address, accountId }
 }

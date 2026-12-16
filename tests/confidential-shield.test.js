@@ -663,6 +663,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
     test.each([
       ['an exact-out amount', { toTokenAmount: 4_000_000n, fromTokenAmount: undefined }, "A shield into a NEAR Confidential Balance is exact-in: use 'fromTokenAmount' or 'useMaxAmount', not 'toTokenAmount'."],
+      ['the FLEX_INPUT swap type', { swapType: 'FLEX_INPUT' }, "A shield into a NEAR Confidential Balance supports only the swap type 'EXACT_INPUT', not 'FLEX_INPUT'."],
       ["'confidential: false'", { confidential: false }, "A shield into a NEAR Confidential Balance is always confidential: remove 'confidential: false'."],
       ['a recipient other than the owner id', { recipient: EVM_ADDRESS }, `A shield delivers into the account's own NEAR Confidential Balance ('${EVM.accountId}'): remove the 'recipient' option '${EVM_ADDRESS}'.`]
     ])('should throw a ValueError for %s, with zero requests', async (_, OPTIONS, MESSAGE) => {

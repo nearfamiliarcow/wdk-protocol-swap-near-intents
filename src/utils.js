@@ -16,6 +16,8 @@
 
 import { NoSuchElementError, ValueError } from '@tetherto/wdk-wallet'
 
+/** @typedef {import('./near-intents-swidge-protocol.js').ExactSwapType} ExactSwapType */
+
 /**
  * A thrown value, as far as its message is read.
  *
@@ -47,9 +49,9 @@ import { NoSuchElementError, ValueError } from '@tetherto/wdk-wallet'
  * is the caller's to handle before.
  *
  * @internal
- * @param {'EXACT_INPUT' | 'EXACT_OUTPUT' | undefined} requested - The 'swapType' option, if set.
+ * @param {ExactSwapType | undefined} requested - The 'swapType' option, if set.
  * @param {boolean} hasIn - True if the input amount is given ('fromTokenAmount', or a max. amount).
- * @returns {'EXACT_INPUT' | 'EXACT_OUTPUT'} The swap type the amount option implies.
+ * @returns {ExactSwapType} The swap type the amount option implies.
  * @throws {ValueError} If the swap type does not match the amount option.
  */
 export function impliedSwapType (requested, hasIn) {
