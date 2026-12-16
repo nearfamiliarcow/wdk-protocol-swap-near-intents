@@ -20,6 +20,7 @@ import { keccak_256 as keccak256 } from '@noble/hashes/sha3.js'
 import { base58, base58check, hex } from '@scure/base'
 
 import { detectAccountFamily } from './chains.js'
+import { isEvmAddress, isNearImplicitAccount } from './addresses.js'
 import { getAccountFeeProfile } from './account-types.js'
 import { NearIntentsErrorReason } from './errors.js'
 import { walletError } from './wallet-errors.js'
@@ -82,6 +83,9 @@ const TRON_BASE58CHECK = base58check(sha256)
 /** The length of the version prefix (0x41) of a decoded Tron address. */
 const TRON_PREFIX_LENGTH = 1
 
+/** The prefix of a 0x owner id (EVM and Tron owners). */
+const HEX_PREFIX = '0x'
+
 /** A hex digit of the EIP-55 hash from which the address letter at its position is upper case. */
 const EIP55_UPPER_NIBBLE = 8
 
@@ -141,11 +145,12 @@ export async function getOwner (account, standard) {
 /**
  * Tells whether a 0x address in mixed letter case carries a valid EIP-55 checksum.
  *
+ * @see https://eips.ethereum.org/EIPS/eip-55
  * @param {string} address - A '0x' address of 40 hex characters.
  * @returns {boolean} True if the letter case matches the EIP-55 checksum of the address.
  */
 function hasEip55Checksum (address) {
-  const digits = address.slice(2)
+  const digits = address.slice(HEX_PREFIX.length)
   const hash = hex.encode(keccak256(new TextEncoder().encode(digits.toLowerCase())))
   return [...digits].every((char, index) => {
     if (!/[a-f]/i.test(char)) return true
@@ -167,10 +172,10 @@ function hasEip55Checksum (address) {
  * @returns {string | undefined} The owner id in lowercase, or undefined if the value is not an owner id.
  */
 export function parseOwnerId (value) {
-  if (/^[0-9a-f]{64}$/.test(value)) return value
+  if (isNearImplicitAccount(value)) return value
+  if (!isEvmAddress(value)) return undefined
 
-  if (!/^0x[0-9a-fA-F]{40}$/.test(value)) return undefined
-  const digits = value.slice(2)
+  const digits = value.slice(HEX_PREFIX.length)
   const singleCase = digits === digits.toLowerCase() || digits === digits.toUpperCase()
   return singleCase || hasEip55Checksum(value) ? value.toLowerCase() : undefined
 }

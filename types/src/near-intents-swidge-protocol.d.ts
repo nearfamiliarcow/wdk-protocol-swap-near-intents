@@ -261,7 +261,7 @@ export type NearIntentsSwidgeExtraOptions = {
   toConfidentialBalance?: boolean
   /** True to spend from the bound account's NEAR Confidential Balance instead of sending from its chain: the account signs a 1Click intent with `account.sign`, and no chain transaction is sent. 'fromToken' is the 1Click asset id the balance holds (as getConfidentialBalances returns it). Without 'toConfidentialBalance' it is a withdraw to 'recipient' on 'toChain' (both required). Exact-in, exact-out ('toTokenAmount') or, on swidge only, the whole balance of 'fromToken' ('useMaxAmount'); not FLEX_INPUT. Needs 'apiKey' or 'baseUrl'; 'fromChain' and 'refundAddress' do not apply (refunds go back into the balance) (default: false). */
   fromConfidentialBalance?: boolean
-  /** Not supported: true throws a ValueError before any request. Moving funds into a public NEAR Intents balance (1Click recipient type INTENTS) waits for 1Click to confirm that the route stays (default: false). */
+  /** True to move the output into a public NEAR Intents balance (1Click recipient type INTENTS); not supported (default: false). */
   toIntentsBalance?: boolean
 }
 
@@ -651,7 +651,9 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'toConfidentialBalance' is set without 'fromConfidentialBalance' (a shield) with 'toTokenAmount' or a swap type other than EXACT_INPUT.
    * @throws {ValueError} If 'toConfidentialBalance' or 'fromConfidentialBalance' is set with 'confidential: false'.
    * @throws {ValueError} If 'toConfidentialBalance' is set without 'fromConfidentialBalance' (a shield) with a 'recipient' other than the owner id.
-   * @throws {ValueError} If 'fromConfidentialBalance' is set with the swap type FLEX_INPUT, or a swap type that does not match the amount option.
+   * @throws {ValueError} If 'fromConfidentialBalance' is set with more than one of 'fromTokenAmount', 'toTokenAmount' and 'useMaxAmount'.
+   * @throws {ValueError} If 'fromConfidentialBalance' is set with the swap type FLEX_INPUT.
+   * @throws {ValueError} If 'fromConfidentialBalance' is set with a swap type that does not match the amount option ('EXACT_OUTPUT' needs 'toTokenAmount').
    * @throws {ValueError} If 'fromConfidentialBalance' is set with 'useMaxAmount': the max. of a spend is the balance, which a quote does not read.
    * @throws {ValueError} If 'fromConfidentialBalance' is set with 'fromChain'.
    * @throws {ValueError} If 'fromConfidentialBalance' is set with 'refundAddress'.
@@ -659,7 +661,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'fromConfidentialBalance' is set without 'toConfidentialBalance', and 'recipient' is missing.
    * @throws {ValueError} If 'fromConfidentialBalance' is set and 'fromToken' is not a 1Click asset id.
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set without 'toChain', and 'toToken' is not a 1Click asset id.
-   * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set with a 'recipient' that is not a NEAR Confidential Balance owner id ('0x' and 40 hex characters, or 64 lowercase hex characters).
+   * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set with a 'recipient' that is not a NEAR Confidential Balance owner id ('0x' and 40 hex characters, with a valid EIP-55 checksum when in mixed case, or 64 lowercase hex characters).
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set, the recipient is the owner id (or unset), and 'fromToken' and 'toToken' are the same asset (a no-op).
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set, the recipient is another owner id, and 'toToken' is another asset than 'fromToken'.
    * @throws {OneClickRequestError} If 1Click rejects the request (unsupported pair, amount too low, invalid recipient).
@@ -728,14 +730,16 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'toConfidentialBalance' is set without 'fromConfidentialBalance' (a shield) with 'toTokenAmount' or a swap type other than EXACT_INPUT.
    * @throws {ValueError} If 'toConfidentialBalance' or 'fromConfidentialBalance' is set with 'confidential: false'.
    * @throws {ValueError} If 'toConfidentialBalance' is set without 'fromConfidentialBalance' (a shield) with a 'recipient' other than the owner id.
-   * @throws {ValueError} If 'fromConfidentialBalance' is set with the swap type FLEX_INPUT, or a swap type that does not match the amount option.
+   * @throws {ValueError} If 'fromConfidentialBalance' is set with more than one of 'fromTokenAmount', 'toTokenAmount' and 'useMaxAmount'.
+   * @throws {ValueError} If 'fromConfidentialBalance' is set with the swap type FLEX_INPUT.
+   * @throws {ValueError} If 'fromConfidentialBalance' is set with a swap type that does not match the amount option ('EXACT_OUTPUT' needs 'toTokenAmount').
    * @throws {ValueError} If 'fromConfidentialBalance' is set with 'fromChain'.
    * @throws {ValueError} If 'fromConfidentialBalance' is set with 'refundAddress'.
    * @throws {ValueError} If 'fromConfidentialBalance' is set without 'toConfidentialBalance', and 'toChain' is missing.
    * @throws {ValueError} If 'fromConfidentialBalance' is set without 'toConfidentialBalance', and 'recipient' is missing.
    * @throws {ValueError} If 'fromConfidentialBalance' is set and 'fromToken' is not a 1Click asset id.
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set without 'toChain', and 'toToken' is not a 1Click asset id.
-   * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set with a 'recipient' that is not a NEAR Confidential Balance owner id ('0x' and 40 hex characters, or 64 lowercase hex characters).
+   * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set with a 'recipient' that is not a NEAR Confidential Balance owner id ('0x' and 40 hex characters, with a valid EIP-55 checksum when in mixed case, or 64 lowercase hex characters).
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set, the recipient is the owner id (or unset), and 'fromToken' and 'toToken' are the same asset (a no-op).
    * @throws {ValueError} If 'fromConfidentialBalance' and 'toConfidentialBalance' are set, the recipient is another owner id, and 'toToken' is another asset than 'fromToken'.
    * @throws {ValueError} If the deposit needs a memo the account cannot attach.
@@ -760,7 +764,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ProviderError} If the deposit send fails with an error that does not tell whether it was broadcast, or with a wallet error that cannot carry 'id' and 'depositAddress' (reason DEPOSIT_OUTCOME_UNKNOWN); the error has the DepositErrorDetails ('id' and 'depositAddress'), check getSwidgeStatus before a new quote.
    * @throws {ProviderRequiredError} If the wallet account is not connected to a provider (the wallet's error, passed through unchanged).
    * @throws {SwidgeError} If the swidge fails with an error: the quoted minimum output is below 'minAmountOut' (COULD_NOT_MET_THRESHOLD), the token balance does not cover the input (INSUFFICIENT_TOKEN_BALANCE), the native balance does not cover the input and gas (INSUFFICIENT_BALANCE), a wallet policy denies a wallet call (POLICY_VIOLATION), or the wallet fails a fee estimate or the deposit send with a transaction or transfer error (NETWORK_FEE_ESTIMATE_FAILED, DEPOSIT_SEND_FAILED). The wallet's error is the 'cause'; an error of the deposit send has the DepositErrorDetails ('id' and 'depositAddress').
-   * @throws {SwidgeError} If 'fromConfidentialBalance' is set and the fresh read of the NEAR Confidential Balance holds less than the input of 'fromToken', or with 'toTokenAmount' or 'useMaxAmount' none of it (reason INSUFFICIENT_TOKEN_BALANCE); nothing is quoted or signed.
+   * @throws {SwidgeError} If 'fromConfidentialBalance' and 'fromTokenAmount' are set and the fresh read of the NEAR Confidential Balance holds less than the input of 'fromToken' (reason INSUFFICIENT_TOKEN_BALANCE); nothing is quoted or signed.
+   * @throws {SwidgeError} If 'fromConfidentialBalance' and 'toTokenAmount' or 'useMaxAmount' are set and the fresh read of the NEAR Confidential Balance holds none of 'fromToken' (reason INSUFFICIENT_TOKEN_BALANCE); nothing is quoted or signed.
    * @throws {SwidgeError} If 'fromConfidentialBalance' and 'toTokenAmount' are set and that read holds less than the quoted input (reason INSUFFICIENT_TOKEN_BALANCE); nothing is signed.
    * @throws {ProviderError} If the wallet fails to read a balance (reason BALANCE_READ_FAILED) or to estimate the deposit's network fee (NETWORK_FEE_ESTIMATE_FAILED) with an error that is not a WDK error; the original error is the 'cause'. WDK errors of the wallet that the base swidge contract declares pass through unchanged.
    * @throws {MaximumFeeExceededError} Only when a fee cap is set ('maxNetworkFeeBps' or 'maxProtocolFeeBps', per call or in the configuration): if the capped fee exceeds it.

@@ -603,7 +603,7 @@ Spending takes funds out of the NEAR Confidential Balance with a signed intent i
 - Private swap inside the balance: `swidge({ fromConfidentialBalance: true, toConfidentialBalance: true, fromToken, toToken, fromTokenAmount })`. The output stays in the balance.
 - Private send to another owner: the same, with `toToken` equal to `fromToken` and `recipient` the other owner's id (see Private send).
 - `fromToken` is the 1Click asset id the balance reports in `getConfidentialBalances()`, for example `nep141:usdt.tether-token.near`. For a private swap, `toToken` is an asset id too, or a token on `toChain`.
-- Amount: `fromTokenAmount` (exact-in), `toTokenAmount` (exact-out: the output you want; the quote's `fromTokenAmount` is what the balance pays, and anything 1Click does not need is refunded into the balance), or on `swidge` `useMaxAmount: true` (the whole balance of `fromToken`; there is no gas to keep back). `minAmountOut` works as for any swap. `FLEX_INPUT` is refused: the module signs only the exact quoted input.
+- Amount, exactly one of: `fromTokenAmount` (exact-in), `toTokenAmount` (exact-out: the output you want; the quote's `fromTokenAmount` is what the balance pays, and anything 1Click does not need is refunded into the balance), or on `swidge` `useMaxAmount: true` (the whole balance of `fromToken`; there is no gas to keep back). `minAmountOut` works as for any swap. `FLEX_INPUT` is refused: the module signs only the exact quoted input.
 
 What `swidge` does, in order, each request once (never retried):
 

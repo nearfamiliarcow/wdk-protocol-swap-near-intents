@@ -262,6 +262,17 @@ export function isAptosAddress (address) {
 }
 
 /**
+ * Tells whether a string is a NEAR implicit account id.
+ *
+ * @internal
+ * @param {string} address - The account id to check.
+ * @returns {boolean} True for 64 lowercase hex characters.
+ */
+export function isNearImplicitAccount (address) {
+  return NEAR_IMPLICIT_RE.test(address)
+}
+
+/**
  * Tells whether a string is a NEAR account id.
  *
  * @internal

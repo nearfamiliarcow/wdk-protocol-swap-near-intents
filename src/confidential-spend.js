@@ -39,11 +39,13 @@ import { CONFIDENTIAL_INTENTS_TYPE } from './confidential-shield.js'
 import { isValidAddress, isValidAssetId, looksLikeAssetId } from './addresses.js'
 import { resolveListedChain } from './source-chain.js'
 import { getDefaultDeadlineMs } from './chains.js'
-import { errorMessage, findOptional } from './utils.js'
+import { errorMessage, findOptional, impliedSwapType } from './utils.js'
 
 /** @typedef {import('@tetherto/wdk-wallet').IWalletAccount} IWalletAccount */
 
 /** @typedef {import('./near-intents-swidge-protocol.js').AppFee} AppFee */
+/** @typedef {import('./near-intents-swidge-protocol.js').NearIntentsSwapType} NearIntentsSwapType */
+/** @typedef {import('./near-intents-swidge-protocol.js').NearIntentsSwidgeExtraOptions} NearIntentsSwidgeExtraOptions */
 /** @typedef {import('./near-intents-swidge-protocol.js').ConfidentialBalanceEntry} ConfidentialBalanceEntry */
 /** @typedef {import('./near-intents-swidge-protocol.js').OneClickQuoteRequest} OneClickQuoteRequest */
 /** @typedef {import('./near-intents-swidge-protocol.js').OneClickQuoteResponse} OneClickQuoteResponse */
@@ -60,14 +62,16 @@ import { errorMessage, findOptional } from './utils.js'
  *
  * @internal
  * @typedef {Object} SpendOptionFields
+ * @property {number | bigint} [fromTokenAmount] - The exact-in amount.
  * @property {number | bigint} [toTokenAmount] - The exact-out amount: the spend is EXACT_OUTPUT.
- * @property {string} [swapType] - The swap type; 'EXACT_INPUT' or 'EXACT_OUTPUT', matching the amount option.
+ * @property {boolean} [useMaxAmount] - True to spend the whole balance of the token.
+ * @property {NearIntentsSwapType} [swapType] - The swap type; 'EXACT_INPUT' or 'EXACT_OUTPUT', matching the amount option.
  * @property {boolean} [confidential] - The confidentiality choice; false is refused.
  * @property {string | number} [fromChain] - The source chain, refused: the balance is the source.
  * @property {string} [refundAddress] - The refund address, refused: refunds go back into the balance.
- * @property {boolean} [toConfidentialBalance] - True for a private swap into the balance, else a withdraw.
+ * @property {boolean} [toConfidentialBalance] - True for a private swap or send into a balance, else a withdraw.
  * @property {string | number} [toChain] - The destination chain, required for a withdraw.
- * @property {string} [recipient] - The recipient, required for a withdraw.
+ * @property {string} [recipient] - The recipient: required for a withdraw; for a spend into a balance, an owner id if set.
  */
 
 /**
@@ -134,17 +138,17 @@ import { errorMessage, findOptional } from './utils.js'
 const SIGNATURE_REJECTION = /signature verification failed|invalid nonce|timestamp validation failed/i
 
 /**
- * Refuses the 'toIntentsBalance' option, before any request. Moving funds into a public NEAR
- * Intents balance (1Click recipient type INTENTS) is not supported: the NEAR Intents Agent API
- * refuses moves from a confidential balance back to the public balance, and whether 1Click keeps
- * that route is an open question to 1Click.
+ * Refuses the 'toIntentsBalance' option, before any request: moving funds into a public NEAR
+ * Intents balance (1Click recipient type INTENTS) is not supported.
  *
  * @internal
- * @param {{ toIntentsBalance?: boolean }} options - The swidge options.
+ * @param {Pick<NearIntentsSwidgeExtraOptions, 'toIntentsBalance'>} options - The swidge options of the call.
  * @returns {void} Nothing; returns if 'toIntentsBalance' is not set to true.
  * @throws {ValueError} If 'toIntentsBalance' is true.
  */
 export function refuseIntentsBalance (options) {
+  // The NEAR Intents Agent API refuses moves from a confidential balance back to the public
+  // balance, and whether 1Click keeps the CONFIDENTIAL_INTENTS to INTENTS route is open (Q5).
   if (options.toIntentsBalance === true) {
     throw new ValueError("'toIntentsBalance' is not supported: this module does not move funds into a public NEAR Intents balance (1Click recipient type INTENTS). The NEAR Intents Agent API refuses moves from a confidential balance back to the public balance, and 1Click has not confirmed that the route stays. Withdraw to an address with 'toChain' and 'recipient' instead. Nothing was sent.")
   }
@@ -158,6 +162,7 @@ export function refuseIntentsBalance (options) {
  * @internal
  * @param {SpendOptionFields} options - The swidge options of the spend.
  * @returns {void} Nothing; returns if the options fit a spend.
+ * @throws {ValueError} If more than one of 'fromTokenAmount', 'toTokenAmount' and 'useMaxAmount' is set.
  * @throws {ValueError} If 'swapType' is 'FLEX_INPUT'.
  * @throws {ValueError} If 'swapType' does not match the amount option ('EXACT_OUTPUT' needs 'toTokenAmount').
  * @throws {ValueError} If 'confidential' is false.
@@ -168,14 +173,16 @@ export function refuseIntentsBalance (options) {
  * @throws {ValueError} If a spend into a NEAR Confidential Balance has a 'recipient' that is not an owner id (see parseOwnerId).
  */
 export function checkSpendOptions (options) {
+  // The types allow one amount option; a spend signs a transfer, so a mix is refused, not resolved.
+  const amountOptions = [options.fromTokenAmount !== undefined, options.toTokenAmount !== undefined, options.useMaxAmount === true]
+  if (amountOptions.filter(Boolean).length > 1) {
+    throw new ValueError("A spend from a NEAR Confidential Balance takes one amount option: 'fromTokenAmount', 'toTokenAmount' or 'useMaxAmount'.")
+  }
+
   if (options.swapType === 'FLEX_INPUT') {
     throw new ValueError("A spend from a NEAR Confidential Balance supports the swap types 'EXACT_INPUT' and 'EXACT_OUTPUT', not 'FLEX_INPUT': the signed transfer must be the exact quoted input.")
   }
-
-  const implied = options.toTokenAmount !== undefined ? 'EXACT_OUTPUT' : 'EXACT_INPUT'
-  if (options.swapType !== undefined && options.swapType !== implied) {
-    throw new ValueError(`The swap type '${options.swapType}' does not match the amount option: use '${implied === 'EXACT_INPUT' ? 'toTokenAmount' : 'fromTokenAmount'}'.`)
-  }
+  impliedSwapType(options.swapType, options.toTokenAmount === undefined)
 
   if (options.confidential === false) {
     throw new ValueError("A spend from a NEAR Confidential Balance is always confidential: remove 'confidential: false'.")
@@ -337,36 +344,58 @@ export function buildSpendRequest (snapshot, tokens, owner, settings) {
 /**
  * Returns the amount of a token a read of the NEAR Confidential Balance holds.
  *
- * @internal
  * @param {ConfidentialBalanceEntry[]} entries - The private balance entries.
- * @param {OneClickToken} token - The token.
+ * @param {OneClickToken} token - The token whose held amount to sum, matched by its 1Click asset id.
  * @returns {bigint} The amount held, in base units (0 if the balance has no entry for the token).
  */
-export function heldAmount (entries, token) {
+function heldAmount (entries, token) {
   return entries.filter(entry => entry.token === token.assetId).reduce((sum, entry) => sum + entry.amount, 0n)
 }
 
 /**
- * Checks a fresh read of the NEAR Confidential Balance against the input of a spend: the
- * amount to spend (exact-in, before the live quote), or the quoted input (exact-out, after it).
+ * Builds the balance error of a spend whose input the NEAR Confidential Balance does not cover.
+ *
+ * @param {bigint} held - The amount of the token the balance holds, in base units.
+ * @param {OneClickToken} originToken - The token the spend takes from the balance.
+ * @param {string} shortOf - What the balance is short of, and what was not done, for the message.
+ * @returns {SwidgeError} A SwidgeError with reason INSUFFICIENT_TOKEN_BALANCE.
+ */
+function balanceShortError (held, originToken, shortOf) {
+  return new SwidgeError(`The NEAR Confidential Balance holds ${held} of '${originToken.assetId}' (${originToken.symbol}), less than ${shortOf}.`, {
+    reason: SwidgeErrorReason.INSUFFICIENT_TOKEN_BALANCE
+  })
+}
+
+/**
+ * Checks a fresh read of the NEAR Confidential Balance against the amount of an exact-in spend,
+ * before the live quote.
+ *
+ * @internal
+ * @param {ConfidentialBalanceEntry[]} entries - The private balance entries, read just before.
+ * @param {OneClickToken} originToken - The token the spend takes from the balance.
+ * @param {bigint} amount - The amount to spend, in base units.
+ * @returns {void} Nothing; returns if the balance covers the amount.
+ * @throws {SwidgeError} If the balance holds less than the amount (reason INSUFFICIENT_TOKEN_BALANCE).
+ */
+export function checkPrivateBalance (entries, originToken, amount) {
+  const held = heldAmount(entries, originToken)
+  if (held < amount) throw balanceShortError(held, originToken, `the ${amount} to spend. Nothing was quoted or signed`)
+}
+
+/**
+ * Checks the read of the NEAR Confidential Balance taken before the live quote of an exact-out
+ * spend against the quote's input, which the signed transfer moves.
  *
  * @internal
  * @param {ConfidentialBalanceEntry[]} entries - The private balance entries, read just before the live quote.
  * @param {OneClickToken} originToken - The token the spend takes from the balance.
- * @param {bigint} amount - The input to cover, in base units.
- * @param {boolean} [quoted] - True if 'amount' is the input of the live quote (default: false).
- * @returns {void} Nothing; returns if the balance covers the amount.
- * @throws {SwidgeError} If the balance holds less than the amount (reason INSUFFICIENT_TOKEN_BALANCE).
+ * @param {bigint} amountIn - The quote's input, in base units.
+ * @returns {void} Nothing; returns if the balance covers the quoted input.
+ * @throws {SwidgeError} If the balance holds less than the quoted input (reason INSUFFICIENT_TOKEN_BALANCE).
  */
-export function checkPrivateBalance (entries, originToken, amount, quoted = false) {
+export function checkQuotedInputCovered (entries, originToken, amountIn) {
   const held = heldAmount(entries, originToken)
-
-  if (held < amount) {
-    const what = quoted ? `the quoted input ${amount} of this exact-out spend. Nothing was signed` : `the ${amount} to spend. Nothing was quoted or signed`
-    throw new SwidgeError(`The NEAR Confidential Balance holds ${held} of '${originToken.assetId}' (${originToken.symbol}), less than ${what}.`, {
-      reason: SwidgeErrorReason.INSUFFICIENT_TOKEN_BALANCE
-    })
-  }
+  if (held < amountIn) throw balanceShortError(held, originToken, `the quoted input ${amountIn} of this exact-out spend. Nothing was signed`)
 }
 
 /**

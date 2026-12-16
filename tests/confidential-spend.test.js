@@ -219,6 +219,30 @@ const URL_OF = {
 
 const PROTOCOL_FEE = { type: 'protocol', amount: 5_300n, token: ARB_USDC_ASSET, chain: 'arb', included: true, description: '1Click withdrawal fee.' }
 
+/** The recorded Base USDC to Arbitrum USDC dry quote the router echoes (amounts and withdrawal fee). */
+const DRY_QUOTE = loadFixture('quote-dry-base-usdc-arb-usdc.json')
+
+/** REQUEST_DEADLINE in unix seconds. */
+const REQUEST_EXPIRY = 1_797_424_200
+
+/** The quote of a dry spend of 2 USDT to USDC on Arbitrum. */
+const DRY_WITHDRAW_QUOTE = {
+  fromTokenAmount: 2_000_000n,
+  toTokenAmount: BigInt(DRY_QUOTE.quote.amountOut),
+  toTokenAmountMin: BigInt(DRY_QUOTE.quote.minAmountOut),
+  fees: [PROTOCOL_FEE],
+  estimatedDuration: 34,
+  expiry: REQUEST_EXPIRY,
+  minAmountIn: 2_000_000n,
+  swapType: 'EXACT_INPUT',
+  confidential: true,
+  confidentiality: 'basic',
+  networkFeeMode: 'sponsored',
+  appFeesEchoed: [],
+  networkFeeEstimate: { available: false, reason: 'UNSUPPORTED' },
+  correlationId: DRY_QUOTE.correlationId
+}
+
 /** The live quote the router answered last, and the owner the generated intents are for. */
 let liveQuote
 let owner
@@ -334,29 +358,6 @@ afterEach(() => {
 
 describe('NearIntentsSwidgeProtocol', () => {
   describe('quoteSwidge with fromConfidentialBalance', () => {
-    /** The recorded Base USDC to Arbitrum USDC dry quote the router echoes (amounts and withdrawal fee). */
-    const DRY_QUOTE = loadFixture('quote-dry-base-usdc-arb-usdc.json')
-
-    /** REQUEST_DEADLINE in unix seconds. */
-    const REQUEST_EXPIRY = 1_797_424_200
-
-    const DRY_WITHDRAW_QUOTE = {
-      fromTokenAmount: 2_000_000n,
-      toTokenAmount: BigInt(DRY_QUOTE.quote.amountOut),
-      toTokenAmountMin: BigInt(DRY_QUOTE.quote.minAmountOut),
-      fees: [PROTOCOL_FEE],
-      estimatedDuration: 34,
-      expiry: REQUEST_EXPIRY,
-      minAmountIn: 2_000_000n,
-      swapType: 'EXACT_INPUT',
-      confidential: true,
-      confidentiality: 'basic',
-      networkFeeMode: 'sponsored',
-      appFeesEchoed: [],
-      networkFeeEstimate: { available: false, reason: 'UNSUPPORTED' },
-      correlationId: DRY_QUOTE.correlationId
-    }
-
     test('should quote a withdraw from the balance, with the session as Bearer and no network fee', async () => {
       const protocol = createProtocol(await signedInOwner())
 
@@ -501,6 +502,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       ["'toTokenAmount' with the swap type EXACT_INPUT", { fromTokenAmount: undefined, toTokenAmount: 2_000_000n, swapType: 'EXACT_INPUT' }, "The swap type 'EXACT_INPUT' does not match the amount option: use 'fromTokenAmount'."],
       ["'fromTokenAmount' with the swap type EXACT_OUTPUT", { swapType: 'EXACT_OUTPUT' }, "The swap type 'EXACT_OUTPUT' does not match the amount option: use 'toTokenAmount'."],
       ["a 'toTokenAmount' of zero", { fromTokenAmount: undefined, toTokenAmount: 0n }, "The 'toTokenAmount' option must be greater than zero."],
+      ["'fromTokenAmount' with 'toTokenAmount'", { toTokenAmount: 2_000_000n }, "A spend from a NEAR Confidential Balance takes one amount option: 'fromTokenAmount', 'toTokenAmount' or 'useMaxAmount'."],
       ["'useMaxAmount' (the quote reads no balance)", { fromTokenAmount: undefined, useMaxAmount: true }, "quoteSwidge() cannot quote 'useMaxAmount' for a spend from a NEAR Confidential Balance: the max. is the balance, which a quote does not read. Quote the amount getConfidentialBalances() returns instead."],
       ['the FLEX_INPUT swap type', { swapType: 'FLEX_INPUT' }, "A spend from a NEAR Confidential Balance supports the swap types 'EXACT_INPUT' and 'EXACT_OUTPUT', not 'FLEX_INPUT': the signed transfer must be the exact quoted input."],
       ["'confidential: false'", { confidential: false }, "A spend from a NEAR Confidential Balance is always confidential: remove 'confidential: false'."],
@@ -1341,17 +1343,34 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: "A spend from a NEAR Confidential Balance supports the swap types 'EXACT_INPUT' and 'EXACT_OUTPUT', not 'FLEX_INPUT': the signed transfer must be the exact quoted input."
         })
       })
+
+      test.each([
+        ["'toTokenAmount' with the swap type EXACT_INPUT", { fromTokenAmount: undefined, toTokenAmount: 2_000_000n, swapType: 'EXACT_INPUT' }, "The swap type 'EXACT_INPUT' does not match the amount option: use 'fromTokenAmount'."],
+        ["'fromTokenAmount' with the swap type EXACT_OUTPUT", { swapType: 'EXACT_OUTPUT' }, "The swap type 'EXACT_OUTPUT' does not match the amount option: use 'toTokenAmount'."],
+        ["'useMaxAmount' with 'toTokenAmount'", { fromTokenAmount: undefined, toTokenAmount: 2_000_000n, useMaxAmount: true }, "A spend from a NEAR Confidential Balance takes one amount option: 'fromTokenAmount', 'toTokenAmount' or 'useMaxAmount'."],
+        ["'fromTokenAmount' with 'toTokenAmount'", { toTokenAmount: 2_000_000n }, "A spend from a NEAR Confidential Balance takes one amount option: 'fromTokenAmount', 'toTokenAmount' or 'useMaxAmount'."],
+        ["'fromTokenAmount' with 'useMaxAmount'", { useMaxAmount: true }, "A spend from a NEAR Confidential Balance takes one amount option: 'fromTokenAmount', 'toTokenAmount' or 'useMaxAmount'."]
+      ])('should throw a ValueError for %s', async (_, overrides, message) => {
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectRefused(protocol.swidge({ ...WITHDRAW, ...overrides }), ValueError, { message })
+      })
+
+      test.each([
+        ['a self send of the same asset (a no-op)', { ...PRIVATE_SWAP, toToken: NEAR_USDT_ASSET, recipient: EVM_ID }, 'A private swap needs another token: the source and destination are the same asset in the same NEAR Confidential Balance.'],
+        ["a spend into another owner's balance in another token", { ...PRIVATE_SWAP, recipient: EVM_ADDRESS }, "A private send to another NEAR Confidential Balance moves one token as is: set 'toToken' to the 'fromToken' asset. Swapping into another owner's balance is not supported."]
+      ])('should throw a ValueError for %s, before the balance read', async (_, options, message) => {
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectRejection(protocol.swidge(options), ValueError, { message })
+        expect(fetchedUrls()).toEqual([URL_OF.tokens])
+        expect(signMock).not.toHaveBeenCalled()
+      })
     })
 
     describe('exact-out, max. and min. output (slice 4)', () => {
-      /** The recorded dry quote the router echoes for dry requests. */
-      const DRY_QUOTE = loadFixture('quote-dry-base-usdc-arb-usdc.json')
-
       /** A withdraw of exactly 4.9 USDC on Arbitrum, paid from the USDT in the balance. */
       const EXACT_OUT_WITHDRAW = { ...WITHDRAW, fromTokenAmount: undefined, toTokenAmount: 4_900_000n }
-
-      /** A max. withdraw: the whole USDT balance. */
-      const MAX_WITHDRAW = { ...WITHDRAW, fromTokenAmount: undefined, useMaxAmount: true }
 
       /** The quoted input of the recorded quotes, which the router keeps for exact-out requests. */
       const QUOTED_INPUT = LIVE_QUOTE.quote.amountIn
@@ -1367,8 +1386,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         const quote = await protocol.quoteSwidge(EXACT_OUT_WITHDRAW)
 
         expect(postedBodies(fetchMock, '/v0/quote')).toEqual([withdrawRequest({ swapType: 'EXACT_OUTPUT', amount: '4900000' })])
-        expect(quote.swapType).toBe('EXACT_OUTPUT')
-        expect(quote.fromTokenAmount).toBe(BigInt(DRY_QUOTE.quote.amountIn))
+        expect(quote).toEqual({ ...DRY_WITHDRAW_QUOTE, fromTokenAmount: 5_000_000n, minAmountIn: 5_000_000n, swapType: 'EXACT_OUTPUT' })
         expect(signMock).not.toHaveBeenCalled()
       })
 
@@ -1444,7 +1462,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         routeSpend({ balances: usdtBalance('3250000') })
         const protocol = createProtocol(await signedInOwner())
 
-        const result = await protocol.swidge(MAX_WITHDRAW)
+        const result = await protocol.swidge({ ...WITHDRAW, fromTokenAmount: undefined, useMaxAmount: true })
 
         expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate, URL_OF.submit])
         expect(postedBodies(fetchMock, '/v0/quote')).toEqual([withdrawRequest({ dry: false, amount: '3250000' })])
@@ -1477,7 +1495,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         const result = await protocol.swidge({ ...WITHDRAW, minAmountOut: 4_944_241n })
 
-        expect(result.toTokenAmountMin).toBe(4_944_241n)
+        expect(result).toEqual(spendResult(liveQuote))
       })
     })
 
@@ -1516,18 +1534,25 @@ describe('NearIntentsSwidgeProtocol', () => {
         return privateSwapRequest({ destinationAsset: NEAR_USDT_ASSET, recipient: to, refundTo: from.accountId, ...overrides })
       }
 
-      /** The EIP-55 checksum casing of a lowercase 0x address, computed here. */
-      function checksummed (address) {
-        const digits = address.slice(2)
-        const hash = hex.encode(keccak256(utf8(digits)))
-        return `0x${[...digits].map((char, index) => Number.parseInt(hash[index], 16) >= 8 ? char.toUpperCase() : char).join('')}`
-      }
+      /** An EVM owner id in EIP-55 casing (the first test vector of EIP-55), and the same id in lower case. */
+      const CHECKSUMMED_OWNER_ID = '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed'
+      const LOWERCASE_OWNER_ID = '0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed'
 
-      /** Flips the letter case of the first hex letter of an address. */
-      function flipFirstLetter (address) {
-        const index = address.slice(2).search(/[a-f]/i) + 2
-        const char = address[index]
-        return address.slice(0, index) + (char === char.toLowerCase() ? char.toUpperCase() : char.toLowerCase()) + address.slice(index + 1)
+      /** CHECKSUMMED_OWNER_ID with its last letter in the wrong case. */
+      const BAD_CHECKSUM_OWNER_ID = '0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAeD'
+
+      const NOT_AN_OWNER_ID = [
+        ['a Tron base58 address', TRON.address],
+        ['a Solana base58 address', SOLANA.address],
+        ['a 0x id with a wrong EIP-55 checksum', BAD_CHECKSUM_OWNER_ID],
+        ['a Solana owner id in upper case', SOLANA.accountId.toUpperCase()],
+        ['a NEAR account name', 'dummy-alice.near'],
+        ['a 0x id of 39 hex characters', LOWERCASE_OWNER_ID.slice(0, -1)]
+      ]
+
+      /** The error of a recipient that is not an owner id. */
+      function notAnOwnerId (recipient) {
+        return `The recipient '${recipient}' is not a NEAR Confidential Balance owner id. Use the id the recipient's getConfidentialAccountId() returns: '0x' and 40 hex characters for an EVM or Tron owner, 64 lowercase hex characters for a Solana owner. A chain address such as a Tron 'T...' or a Solana base58 address is not an owner id.`
       }
 
       const NEAR_USDT_FEE = { ...PROTOCOL_FEE, token: NEAR_USDT_ASSET, chain: 'near' }
@@ -1538,8 +1563,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         const quote = await protocol.quoteSwidge(PRIVATE_SEND)
 
         expectFetchCalls([URL_OF.tokens, fetchInit('GET')], [URL_OF.quote, fetchInit('POST', { body: privateSendRequest(SOLANA.accountId), bearer: DUMMY_ACCESS_TOKEN })])
-        expect(quote.fees).toEqual([NEAR_USDT_FEE])
-        expect(quote.swapType).toBe('EXACT_INPUT')
+        expect(quote).toEqual({ ...DRY_WITHDRAW_QUOTE, fees: [NEAR_USDT_FEE] })
         expect(signMock).not.toHaveBeenCalled()
         expectNoChainActivity()
       })
@@ -1577,13 +1601,11 @@ describe('NearIntentsSwidgeProtocol', () => {
       })
 
       test('should accept an EIP-55 checksummed 0x owner id and send it in lowercase', async () => {
-        const recipient = checksummed(TRON.accountId)
-        expect(recipient).not.toBe(TRON.accountId)
         const protocol = createProtocol(ownerAccount())
 
-        await protocol.quoteSwidge({ ...PRIVATE_SEND, recipient })
+        await protocol.quoteSwidge({ ...PRIVATE_SEND, recipient: CHECKSUMMED_OWNER_ID })
 
-        expect(postedBodies(fetchMock, '/v0/quote')).toEqual([privateSendRequest(TRON.accountId)])
+        expect(postedBodies(fetchMock, '/v0/quote')).toEqual([privateSendRequest(LOWERCASE_OWNER_ID)])
       })
 
       test("should refuse a private send whose intent pays the recipient's owner id instead of the deposit address (CONFIDENTIAL_INTENT_REJECTED)", async () => {
@@ -1610,19 +1632,16 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(fetchedUrls()).toEqual([URL_OF.tokens])
       })
 
-      test.each([
-        ['a Tron base58 address', () => TRON.address],
-        ['a Solana base58 address', () => SOLANA.address],
-        ['a 0x id with a wrong EIP-55 checksum', () => flipFirstLetter(checksummed(TRON.accountId))],
-        ['a Solana owner id in upper case', () => SOLANA.accountId.toUpperCase()],
-        ['a NEAR account name', () => 'dummy-alice.near'],
-        ['a 0x id of 39 hex characters', () => TRON.accountId.slice(0, -1)]
-      ])('should throw a ValueError for a recipient that is not an owner id (%s), before any request', async (_, recipientOf) => {
-        const recipient = recipientOf()
-        const message = `The recipient '${recipient}' is not a NEAR Confidential Balance owner id. Use the id the recipient's getConfidentialAccountId() returns: '0x' and 40 hex characters for an EVM or Tron owner, 64 lowercase hex characters for a Solana owner. A chain address such as a Tron 'T...' or a Solana base58 address is not an owner id.`
+      test.each(NOT_AN_OWNER_ID)('should throw a ValueError on quoteSwidge for a recipient that is not an owner id (%s), before any request', async (_, recipient) => {
+        const protocol = createProtocol(ownerAccount())
 
-        await expectRefused(createProtocol(ownerAccount()).quoteSwidge({ ...PRIVATE_SEND, recipient }), ValueError, { message })
-        await expectRefused(createProtocol(await signedInOwner()).swidge({ ...PRIVATE_SEND, recipient }), ValueError, { message })
+        await expectRefused(protocol.quoteSwidge({ ...PRIVATE_SEND, recipient }), ValueError, { message: notAnOwnerId(recipient) })
+      })
+
+      test.each(NOT_AN_OWNER_ID)('should throw a ValueError on swidge for a recipient that is not an owner id (%s), before any request', async (_, recipient) => {
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectRefused(protocol.swidge({ ...PRIVATE_SEND, recipient }), ValueError, { message: notAnOwnerId(recipient) })
       })
 
       test('should send privately with exact-out', async () => {
@@ -1631,8 +1650,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         const result = await protocol.swidge({ ...PRIVATE_SEND, fromTokenAmount: undefined, toTokenAmount: 1_900_000n })
 
         expect(postedBodies(fetchMock, '/v0/quote')).toEqual([privateSendRequest(SOLANA.accountId, EVM, { dry: false, swapType: 'EXACT_OUTPUT', amount: '1900000' })])
-        expect(result.swapType).toBe('EXACT_OUTPUT')
-        expect(result.fromTokenAmount).toBe(BigInt(liveQuote.quote.amountIn))
+        expect(result).toEqual(spendResult(liveQuote, { fees: [NEAR_USDT_FEE], swapType: 'EXACT_OUTPUT', fromTokenAmount: 5_000_000n, minAmountIn: 5_000_000n }))
       })
     })
   })

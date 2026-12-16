@@ -1109,13 +1109,20 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
 
           expect(status.status).toBe('completed')
           expect(postedBodies(fetchMock, '/v0/quote')).toEqual([quoteBody({ dry: false, recipient: RECIPIENT, confidentiality: 'basic' })])
-          expect(transferMock).toHaveBeenCalledWith({ token: ETH_USDT, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
+          expectAccountCalls({
+            getNetwork: [[]],
+            getAddress: [[]],
+            getBalance: [[]],
+            getTokenBalance: [[ETH_USDT], [ETH_USDT]],
+            quoteTransfer: [[{ token: ETH_USDT, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n }]],
+            transfer: [[{ token: ETH_USDT, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n }]]
+          })
           expect(signMock).not.toHaveBeenCalled() // no sign-in, no intent
         })
 
         test('should shield on Ethereum, then withdraw later to Arbitrum (option B)', async () => {
-          const BALANCE_ETH_USDT = { balances: [{ tokenId: ETH_USDT_ASSET, available: '5000000', source: 'private' }] }
-          mockBridge({ balances: () => BALANCE_ETH_USDT })
+          const DUMMY_BALANCE_ETH_USDT = { balances: [{ tokenId: ETH_USDT_ASSET, available: '5000000', source: 'private' }] }
+          mockBridge({ balances: () => DUMMY_BALANCE_ETH_USDT })
           const nearIntents = await createNearIntents(SEED)
 
           const shielded = await shieldOnEthereum(nearIntents, 5_000_000n)
@@ -1126,11 +1133,20 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
             quoteBody({ dry: false, destinationAsset: ETH_USDT_ASSET, recipient: OWNER_ID, recipientType: 'CONFIDENTIAL_INTENTS' }),
             spendBody({ dry: false, originAsset: ETH_USDT_ASSET, destinationAsset: ARB_USDT0_ASSET, amount: '3000000', recipient: RECIPIENT })
           ])
-          expect(transferMock).toHaveBeenCalledTimes(1) // the shield deposit; the withdraw is a signed intent
-          expect(postedBodies(fetchMock, '/v0/submit-intent')).toEqual([{
-            type: 'swap_transfer',
-            signedData: { standard: 'erc191', payload: JSON.stringify(spendPayload(liveQuote, OWNER_ID)), signature: SIGNATURE }
-          }])
+          const payload = JSON.stringify(spendPayload(liveQuote, OWNER_ID))
+          expect(postedBodies(fetchMock, '/v0/submit-intent')).toEqual([{ type: 'swap_transfer', signedData: { standard: 'erc191', payload, signature: SIGNATURE } }])
+          // One chain transaction, the shield deposit; the withdraw is a signed intent. Addresses:
+          // sign-in, shield owner and quote, sign-in, spend owner.
+          expectAccountCalls({
+            getNetwork: [[]],
+            getAddress: [[], [], [], [], []],
+            getBalance: [[]],
+            getTokenBalance: [[ETH_USDT], [ETH_USDT]],
+            quoteTransfer: [[{ token: ETH_USDT, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n }]],
+            transfer: [[{ token: ETH_USDT, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n }]]
+          })
+          expect(signMock.mock.calls.map(([message]) => JSON.parse(message).intents.length)).toEqual([0, 0, 1]) // two sign-ins, one intent
+          expect(signMock).toHaveBeenLastCalledWith(payload)
         })
       })
     })

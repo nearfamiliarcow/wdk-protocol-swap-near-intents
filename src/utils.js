@@ -42,6 +42,25 @@ import { NoSuchElementError, ValueError } from '@tetherto/wdk-wallet'
  */
 
 /**
+ * Returns the exact swap type an amount option implies, and checks it against the 'swapType'
+ * option: 'EXACT_INPUT' with 'fromTokenAmount', 'EXACT_OUTPUT' with 'toTokenAmount'. FLEX_INPUT
+ * is the caller's to handle before.
+ *
+ * @internal
+ * @param {'EXACT_INPUT' | 'EXACT_OUTPUT' | undefined} requested - The 'swapType' option, if set.
+ * @param {boolean} hasIn - True if the input amount is given ('fromTokenAmount', or a max. amount).
+ * @returns {'EXACT_INPUT' | 'EXACT_OUTPUT'} The swap type the amount option implies.
+ * @throws {ValueError} If the swap type does not match the amount option.
+ */
+export function impliedSwapType (requested, hasIn) {
+  const implied = hasIn ? 'EXACT_INPUT' : 'EXACT_OUTPUT'
+  if (requested !== undefined && requested !== implied) {
+    throw new ValueError(`The swap type '${requested}' does not match the amount option: use '${requested === 'EXACT_INPUT' ? 'fromTokenAmount' : 'toTokenAmount'}'.`)
+  }
+  return implied
+}
+
+/**
  * Tells whether a value of untrusted data is a non-null object.
  *
  * @internal
