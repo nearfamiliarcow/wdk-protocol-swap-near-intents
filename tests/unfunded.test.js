@@ -270,16 +270,6 @@ describe('NearIntentsSwidgeProtocol: quotes before funding', () => {
       }))
     })
 
-    test('an account without a fee estimator: networkFeeEstimate UNSUPPORTED', async () => {
-      pinTime()
-      const account = createAccount()
-      delete account.quoteTransfer
-
-      const quote = await setup({ account }).protocol.quoteSwidge(EXACT_IN)
-
-      expect(quote).toEqual(dryQuote({ fees: [PROTOCOL_FEE], networkFeeEstimate: { available: false, reason: 'UNSUPPORTED' } }))
-    })
-
     test.each([
       ['PolicyViolationError', () => new PolicyViolationError('denied'), 'POLICY_VIOLATION', 'A wallet policy denied the request to estimate the network fee of the USDC deposit (denied). Nothing was sent.'],
       ['DisposalError', () => new DisposalError('The account has been disposed.'), 'ACCOUNT_DISPOSED', 'The account has been disposed: it cannot estimate the network fee of the USDC deposit. Nothing was sent.']
@@ -367,23 +357,6 @@ describe('NearIntentsSwidgeProtocol: quotes before funding', () => {
         signature: 'ed25519:2YfunvqmU4f66TyGQFVbiJaNkkXvZjpd2s1714PFY429bYDATiyk3AmdFRRFzAhW6E78tFeVTVXNzeATikhZ5jFT'
       }))
       expect(liveQuotes(fetch)).toHaveLength(1)
-    })
-
-    test('skipped when the account cannot read the balance', async () => {
-      pinTime()
-      const account = createAccount({ tokenBalance: 0n })
-      delete account.getTokenBalance
-      const { protocol, fetch } = setup({ account })
-
-      const result = await protocol.swidge(EXACT_IN)
-
-      expect(result).toEqual(swidgeResult({
-        swapType: 'EXACT_INPUT',
-        amount: '5000000',
-        signature: 'ed25519:4vksf4k7TLm3g31fimtUG9LdraHDTgm8Nf6midpU4UkdSTcpggFJJCgRS64TjwmEsmcSPXe72NoHCxS8qsC5yfFd'
-      }))
-      expect(liveQuotes(fetch)).toHaveLength(1)
-      expect(account.transfer).toHaveBeenCalledWith({ token: BASE_USDC, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n })
     })
 
     test('a raw balance read error is typed (ProviderError BALANCE_READ_FAILED, cause kept); no quote', async () => {

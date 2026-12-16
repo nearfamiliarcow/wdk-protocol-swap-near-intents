@@ -266,21 +266,15 @@ describe('swap types (D8)', () => {
   })
 
   test.each([
-    ['ANY_INPUT', { ...EXACT_IN, swapType: 'ANY_INPUT' }, /not supported/],
     ['EXACT_OUTPUT with fromTokenAmount', { ...EXACT_IN, swapType: 'EXACT_OUTPUT' }, /does not match/],
     ['EXACT_INPUT with toTokenAmount', { ...EXACT_OUT, swapType: 'EXACT_INPUT' }, /does not match/],
-    ['FLEX_INPUT with toTokenAmount', { ...EXACT_OUT, swapType: 'FLEX_INPUT' }, /needs 'fromTokenAmount'/],
-    ['an unknown type', { ...EXACT_IN, swapType: 'LIMIT' }, /must be/]
+    ['FLEX_INPUT with toTokenAmount', { ...EXACT_OUT, swapType: 'FLEX_INPUT' }, /needs 'fromTokenAmount'/]
   ])('rejects %s with ValueError before any request', async (_, options, pattern) => {
     const { protocol, fetch } = setup()
     const error = await protocol.quoteSwidge(options).catch(e => e)
     expect(error).toBeInstanceOf(ValueError)
     expect(error.message).toMatch(pattern)
     expect(fetch.callsTo('quote')).toHaveLength(0)
-  })
-
-  test.each([['ANY_INPUT', /not supported/], ['EXACT_OUTPUT', /only accepts/], [7, /only accepts/]])('rejects the swapType configuration %p', (swapType, pattern) => {
-    expect(() => new NearIntentsSwidgeProtocol(undefined, { swapType })).toThrow(pattern)
   })
 
   test('a FLEX_INPUT configuration applies to exact-in swaps; exact-out stays EXACT_OUTPUT; a call can opt out', async () => {

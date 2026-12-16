@@ -81,16 +81,19 @@ function sleep (ms) {
 }
 
 /**
- * @param {unknown} value - The value.
- * @param {string} name - The option name.
- * @returns {number | undefined} The value as a non-negative integer, or undefined.
+ * Validates an optional non-negative integer option.
+ *
+ * @param {number | undefined} value - The option value.
+ * @param {string} name - The option name, for errors.
+ * @returns {number | undefined} The value, or undefined if it is not set.
+ * @throws {ValueError} If the value is not a non-negative safe integer.
  */
 function nonNegativeInteger (value, name) {
   if (value === undefined) return undefined
-  if (!Number.isSafeInteger(value) || /** @type {number} */ (value) < 0) {
+  if (!Number.isSafeInteger(value) || value < 0) {
     throw new ValueError(`The '${name}' option must be a non-negative integer.`)
   }
-  return /** @type {number} */ (value)
+  return value
 }
 
 /**
@@ -116,12 +119,8 @@ export default class OneClickClient {
   constructor (config = {}) {
     const { baseUrl = DEFAULT_BASE_URL, apiKey, fetch: customFetch } = config
 
-    if (apiKey !== undefined && (typeof apiKey !== 'string' || apiKey.trim() === '')) {
-      throw new ValueError("The 'apiKey' option must be a non-empty string.")
-    }
-
-    if (customFetch !== undefined && typeof customFetch !== 'function') {
-      throw new ValueError("The 'fetch' option must be a function.")
+    if (apiKey !== undefined && apiKey.trim() === '') {
+      throw new ValueError("The 'apiKey' option must not be empty.")
     }
 
     if (customFetch === undefined && typeof globalThis.fetch !== 'function') {

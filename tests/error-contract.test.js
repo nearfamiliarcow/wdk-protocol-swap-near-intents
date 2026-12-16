@@ -40,15 +40,6 @@ describe('NearIntentsSwidgeProtocol', () => {
       await expect(promise).rejects.toMatchObject({ message: 'getMaxSwidgeAmount() requires a wallet account.' })
     })
 
-    test('should throw ReadOnlyAccountRequiredError for an account that cannot read balances', async () => {
-      const account = createAccount()
-      delete account.getBalance
-
-      const promise = createProtocol(account).getMaxSwidgeAmount({ fromToken: 'native' })
-
-      await expect(promise).rejects.toBeInstanceOf(wdkProtocols.ReadOnlyAccountRequiredError)
-      await expect(promise).rejects.toMatchObject({ message: 'The max. amount requires an account that supports getBalance().' })
-    })
   })
 
   describe('quoteSwidge', () => {

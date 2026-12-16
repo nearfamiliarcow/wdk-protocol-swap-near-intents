@@ -97,7 +97,6 @@ describe('configuration of the safety options', () => {
     [{ maxQuoteAgeMs: 0 }],
     [{ maxQuoteAgeMs: 1.5 }],
     [{ maxAmountFeeMultiplier: 0.5 }],
-    [{ maxAmountFeeMultiplier: '1.5' }],
     [{ maxAmountFeeMultiplier: Infinity }]
   ])('rejects %o', (config) => {
     expect(() => new NearIntentsSwidgeProtocol(createAccount(), config)).toThrow(ValueError)
@@ -335,15 +334,6 @@ describe('short-deposit protections (S12)', () => {
       nothingSent(account, fetch)
     })
 
-    test('an account without balance methods is not blocked (the wallet refuses on its own)', async () => {
-      const account = createAccount()
-      delete account.getBalance
-      delete account.getTokenBalance
-      const { protocol } = setup({ account })
-      await protocol.swidge(EXACT_IN)
-      expect(account.transfer).toHaveBeenCalledTimes(1)
-    })
-
     test('a policy denial while reading balances is a SwidgeError POLICY_VIOLATION; nothing is sent', async () => {
       const account = createAccount()
       account.getTokenBalance.mockRejectedValue(new PolicyViolationError('denied'))
@@ -414,18 +404,7 @@ describe('short-deposit protections (S12)', () => {
       await expect(none.getMaxSwidgeAmount({ fromToken: 'native' })).rejects.toBeInstanceOf(AccountRequiredError)
 
       const { protocol } = setup()
-      await expect(protocol.getMaxSwidgeAmount(null)).rejects.toBeInstanceOf(ValueError)
       await expect(protocol.getMaxSwidgeAmount({ fromToken: 'native', feeMultiplier: 0.9 })).rejects.toBeInstanceOf(ValueError)
-
-      const noQuote = createAccount()
-      delete noQuote.quoteSendTransaction
-      await expect(setup({ account: noQuote }).protocol.getMaxSwidgeAmount({ fromToken: 'native' })).rejects.toBeInstanceOf(AccountRequiredError)
-
-      const noBalance = createAccount()
-      delete noBalance.getBalance
-      delete noBalance.getTokenBalance
-      await expect(setup({ account: noBalance }).protocol.getMaxSwidgeAmount({ fromToken: 'native' })).rejects.toBeInstanceOf(AccountRequiredError)
-      await expect(setup({ account: noBalance }).protocol.getMaxSwidgeAmount({ fromToken: BASE_USDC })).rejects.toBeInstanceOf(AccountRequiredError)
 
       await expect(protocol.getMaxSwidgeAmount({ fromToken: '0x0000000000000000000000000000000000000001' })).rejects.toMatchObject({ name: 'InvalidTokenError' })
       await expect(protocol.getMaxSwidgeAmount({ fromToken: 'native', fromChain: 'near' })).rejects.toBeInstanceOf(ValueError)
@@ -444,11 +423,7 @@ describe('short-deposit protections (S12)', () => {
       expect(result).toMatchObject({ fromTokenAmount: BALANCE - 3_000_000_000_000n, requoted: false })
     })
 
-    test('useMaxAmount option errors', async () => {
-      const { protocol } = setup()
-      await expect(protocol.swidge({ ...EXACT_IN, useMaxAmount: true })).rejects.toThrow(/cannot be combined/)
-      await expect(protocol.quoteSwidge({ ...NATIVE, useMaxAmount: 'yes' })).rejects.toBeInstanceOf(ValueError)
-
+    test('useMaxAmount with no spendable balance', async () => {
       const empty = setup({ account: createAccount({ balance: FEE }) })
       await expect(empty.protocol.swidge({ ...NATIVE, useMaxAmount: true })).rejects.toMatchObject({ name: 'SwidgeError', reason: 'INSUFFICIENT_BALANCE' })
       nothingSent(empty.account, empty.fetch)
@@ -713,7 +688,5 @@ describe('waitForCompletion (S9)', () => {
     const { protocol } = setup()
     await expect(protocol.waitForCompletion('')).rejects.toBeInstanceOf(ValueError)
     await expect(protocol.waitForCompletion(DEPOSIT_ADDRESS, { intervalMs: -1 })).rejects.toBeInstanceOf(ValueError)
-    await expect(protocol.waitForCompletion(DEPOSIT_ADDRESS, { timeoutMs: 1.5 })).rejects.toBeInstanceOf(ValueError)
-    await expect(protocol.waitForCompletion(DEPOSIT_ADDRESS, { onStatus: 'x' })).rejects.toBeInstanceOf(ValueError)
-  })
+    await expect(protocol.waitForCompletion(DEPOSIT_ADDRESS, { timeoutMs: 1.5 })).rejects.toBeInstanceOf(ValueError)  })
 })

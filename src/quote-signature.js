@@ -163,11 +163,10 @@ function decodeEd25519Base58 (value) {
 /**
  * Tells whether a string is a valid ed25519 public key ('ed25519:<base58>' or bare base58).
  *
- * @param {unknown} key - The key.
+ * @param {string} key - The key.
  * @returns {boolean} True if the key decodes to 32 bytes.
  */
 export function isValidPublicKey (key) {
-  if (typeof key !== 'string') return false
   try {
     return decodeEd25519Base58(key).length === 32
   } catch {

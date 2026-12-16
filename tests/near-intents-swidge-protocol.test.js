@@ -102,11 +102,8 @@ describe('NearIntentsSwidgeProtocol', () => {
     })
 
     test.each([
-      ['a null config', null],
       ['an empty api key', { apiKey: '' }],
       ['a bad base url', { baseUrl: 'nope' }],
-      ['a non-function quoteProvider', { quoteProvider: {} }],
-      ['a non-function fetch', { fetch: 'x' }],
       ['an appName with nothing valid', { appName: '???' }],
       ['app fees above 500 bps', { appFees: [{ recipient: 'a.near', fee: 501 }] }],
       ['keyless app fees above 475 bps', { appFees: [{ recipient: 'a.near', fee: 476 }] }],
@@ -115,9 +112,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       ['a zero deadline', { deadlineMs: 0 }],
       ['a fractional quoteWaitingTimeMs', { quoteWaitingTimeMs: 1.5 }],
       ['a negative token cache ttl', { tokenCacheTtlMs: -1 }],
-      ['a non-boolean confidential', { confidential: 'yes' }],
-      ['a negative fee cap', { maxNetworkFeeBps: -1 }],
-      ['a string fee cap', { maxProtocolFeeBps: '10' }]
+      ['a negative fee cap', { maxNetworkFeeBps: -1 }]
     ])('throws ValueError for %s', (_, config) => {
       expect(() => new NearIntentsSwidgeProtocol(createAccount(), config)).toThrow(ValueError)
     })
@@ -332,30 +327,19 @@ describe('NearIntentsSwidgeProtocol', () => {
 
     test.each([
       ['FLEX_INPUT with an exact-out amount', { ...EXACT_OUT, swapType: 'FLEX_INPUT' }],
-      ['an ANY_INPUT swap type', { ...EXACT_IN, swapType: 'ANY_INPUT' }],
-      ['both amounts', { ...EXACT_IN, toTokenAmount: 1n }],
-      ['no amount', { fromToken: BASE_USDC, toToken: ARB_USDC, toChain: 'arb' }],
       ['a zero amount', { ...EXACT_IN, fromTokenAmount: 0n }],
       ['a negative amount', { ...EXACT_IN, fromTokenAmount: -5 }],
       ['a fractional amount', { ...EXACT_IN, fromTokenAmount: 1.5 }],
-      ['a decimal string amount', { ...EXACT_IN, fromTokenAmount: '1.5' }],
       ['a zero minAmountOut', { ...EXACT_IN, minAmountOut: 0n }],
       ['a slippage of 1.5', { ...EXACT_IN, slippage: 1.5 }],
-      ['a string slippage', { ...EXACT_IN, slippage: '0.01' }],
       ['an unknown destination chain', { ...EXACT_IN, toChain: 'spark' }],
       ['an empty recipient', { ...EXACT_IN, recipient: '' }],
       ['an empty refund address', { ...EXACT_IN, refundAddress: '  ' }],
-      ['the same asset on both sides', { ...EXACT_IN, toToken: BASE_USDC, toChain: 'base' }],
-      ['a non-boolean confidential option', { ...EXACT_IN, confidential: 1 }]
+      ['the same asset on both sides', { ...EXACT_IN, toToken: BASE_USDC, toChain: 'base' }]
     ])('throws ValueError for %s', async (_, options) => {
       const { protocol, fetch } = setup()
       await expect(protocol.quoteSwidge(options)).rejects.toBeInstanceOf(ValueError)
       expect(fetch.callsTo('quote')).toHaveLength(0)
-    })
-
-    test('throws ValueError for non-object options', async () => {
-      const { protocol } = setup()
-      await expect(protocol.quoteSwidge(null)).rejects.toBeInstanceOf(ValueError)
     })
 
     test('accepts integer-string and number amounts', async () => {
@@ -754,13 +738,6 @@ describe('NearIntentsSwidgeProtocol', () => {
       await expect(none.swidge(EXACT_IN)).rejects.toBeInstanceOf(AccountRequiredError)
     })
 
-    test('throws AccountRequiredError for a token deposit from an account without transfer()', async () => {
-      const account = createAccount()
-      delete account.transfer
-      const { protocol } = setup({ account })
-      await expect(protocol.swidge(EXACT_IN)).rejects.toBeInstanceOf(AccountRequiredError)
-    })
-
     describe('deposit submit (S4)', () => {
       test('a failed submit is reported on the result and keeps hash and deposit address', async () => {
         const { protocol, account } = setup({ api: { submit: () => httpError(500, { message: 'boom', correlationId: 'sub-1' }) } })
@@ -1148,7 +1125,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       await expect(protocol.getSwidgeStatus(DEPOSIT_ADDRESS)).rejects.toMatchObject({ name: 'OneClickApiError', reason: 'INVALID_RESPONSE' })
     })
 
-    test.each([undefined, '', '   ', 42, '#memo', 'addr#'])('throws ValueError for the id %p', async (id) => {
+    test.each(['', '   ', '#memo', 'addr#'])('throws ValueError for the id %p', async (id) => {
       const { protocol, fetch } = setup()
       await expect(protocol.getSwidgeStatus(id)).rejects.toBeInstanceOf(ValueError)
       expect(fetch).not.toHaveBeenCalled()

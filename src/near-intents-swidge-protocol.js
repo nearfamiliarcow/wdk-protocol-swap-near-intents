@@ -17,7 +17,6 @@
 import {
   AccountRequiredError,
   InvalidTokenError,
-  MaximumFeeExceededError,
   NoSuchElementError,
   ProviderError,
   ReadOnlyAccountRequiredError,
@@ -31,29 +30,31 @@ import { DisposalError, ProviderErrorReason, TimeoutError } from '@tetherto/wdk-
 
 import OneClickClient from './one-click-client.js'
 import {
-  ConfidentialSwapError,
-  ConfidentialSwapErrorReason,
   OneClickApiError,
   OneClickRequestError,
   QuoteAlreadyUsedError,
   QuoteExpiredError,
-  QuoteVerificationError,
   QuoteVerificationErrorReason,
   WaitAbortedError,
   balanceErrorReason,
   copyApiDetails,
   errorClassNames
 } from './errors.js'
+import { buildReferral, validateAppFees } from './referral.js'
+import { DEFAULT_QUOTE_SIGNING_PUBLIC_KEY, isValidPublicKey } from './quote-signature.js'
 import {
-  MAX_KEYLESS_APP_FEE_BPS,
-  MAX_TOTAL_FEE_BPS,
-  buildReferral,
-  validateAppFees
-} from './referral.js'
-import { DEFAULT_QUOTE_SIGNING_PUBLIC_KEY, isValidPublicKey, verifyQuoteSignature } from './quote-signature.js'
-import { isValidAddress, sameAddress } from './addresses.js'
+  echoedAppFees,
+  isIntegerString,
+  mapConfidentialRejection,
+  mapQuoteRejection,
+  quoteError,
+  verifyQuoteResponse
+} from './quote-verification.js'
+import { buildFees, checkFeeCaps, feeSource, tokenSymbol } from './fees.js'
+import { toStatusResult } from './status.js'
+import { isValidAddress } from './addresses.js'
 import { isDepositUsed, markDepositUsed } from './deposit-registry.js'
-import { getAccountFeeProfile, sameToken } from './account-types.js'
+import { getAccountFeeProfile } from './account-types.js'
 import { DEFAULT_TOKEN_CACHE_TTL_MS, getTokenSnapshot, isNativeToken } from './token-registry.js'
 import {
   detectAccountFamily,
@@ -62,9 +63,6 @@ import {
   isSourceChainFamily,
   toOneClickChainId
 } from './chains.js'
-
-/** The 1Click asset id of native Bitcoin (quotes with Bitcoin on either side do not verify). */
-const BTC_ASSET_ID = 'nep141:btc.omft.near'
 
 /** @typedef {import('@tetherto/wdk-wallet').IWalletAccount} IWalletAccount */
 /** @typedef {import('@tetherto/wdk-wallet').IWalletAccountReadOnly} IWalletAccountReadOnly */
@@ -329,8 +327,25 @@ export const DEFAULT_MAX_QUOTE_AGE_MS = 120_000
  */
 export const DEFAULT_MAX_AMOUNT_FEE_MULTIPLIER = 1.5
 
+/** The smallest gas reserve multiplier of native max sends. */
+const MIN_FEE_MULTIPLIER = 1
+
+/** The largest gas reserve multiplier of native max sends. */
+const MAX_FEE_MULTIPLIER = 100
+
+/** Fee multipliers keep this many fractions of a unit (six decimal places). */
+const FEE_MULTIPLIER_SCALE = 1_000_000
+
+/** Basis points in one whole (100%). */
+const BPS_PER_UNIT = 10_000
+
+/** The default polling interval of waitForCompletion: 5 seconds. */
 const DEFAULT_WAIT_INTERVAL_MS = 5_000
+
+/** The default timeout of waitForCompletion: 1 hour. */
 const DEFAULT_WAIT_TIMEOUT_MS = 60 * 60 * 1000
+
+/** How long waitForCompletion counts a 404 as pending by default: 2 minutes. */
 const DEFAULT_NOT_FOUND_GRACE_MS = 120_000
 
 /** Statuses after which a swidge cannot change any more. */
@@ -367,16 +382,6 @@ const ID_MEMO_SEPARATOR = '#'
 const GLOBAL_FETCH_SCOPE = {}
 
 /**
- * Tells whether a value is a string of decimal digits.
- *
- * @param {unknown} value - The value to check.
- * @returns {boolean} True if the value is an integer string.
- */
-function isIntegerString (value) {
-  return typeof value === 'string' && /^\d+$/.test(value)
-}
-
-/**
  * Converts an ISO date to a unix timestamp in seconds.
  *
  * @param {string | undefined} iso - An ISO date.
@@ -391,19 +396,18 @@ function toUnixSeconds (iso) {
 /**
  * Validates an amount option and converts it to a bigint.
  *
- * @param {unknown} value - An amount in base units (bigint, safe integer or integer string).
+ * @param {number | bigint} value - An amount in base units.
  * @param {string} name - The option name, for errors.
  * @returns {bigint} The amount, as a bigint.
- * @throws {ValueError} If the amount is not an integer.
+ * @throws {ValueError} If the amount is a number that is not a safe integer.
  * @throws {ValueError} If the amount is not greater than zero.
  */
 function toPositiveBigInt (value, name) {
-  let amount
-  if (typeof value === 'bigint') amount = value
-  else if (typeof value === 'number' && Number.isSafeInteger(value)) amount = BigInt(value)
-  else if (isIntegerString(value)) amount = BigInt(/** @type {string} */ (value))
-  else throw new ValueError(`The '${name}' option must be an integer amount in base units (bigint or safe integer).`)
+  if (typeof value === 'number' && !Number.isSafeInteger(value)) {
+    throw new ValueError(`The '${name}' option must be an integer amount in base units (bigint or safe integer).`)
+  }
 
+  const amount = BigInt(value)
   if (amount <= 0n) throw new ValueError(`The '${name}' option must be greater than zero.`)
   return amount
 }
@@ -411,15 +415,15 @@ function toPositiveBigInt (value, name) {
 /**
  * Validates a fee cap option and converts it to a number.
  *
- * @param {unknown} value - A fee cap in bps (number or bigint), or undefined or null for no cap.
+ * @param {number | bigint | undefined} value - A fee cap in bps, or undefined for no cap.
  * @param {string} name - The option name, for errors.
  * @returns {number | undefined} The cap in bps, or undefined if no cap is set.
- * @throws {ValueError} If the cap is not a non-negative number.
+ * @throws {ValueError} If the cap is not a finite, non-negative number.
  */
 function toFeeCap (value, name) {
-  if (value === undefined || value === null) return undefined
-  const cap = typeof value === 'bigint' ? Number(value) : value
-  if (typeof cap !== 'number' || !Number.isFinite(cap) || cap < 0) {
+  if (value === undefined) return undefined
+  const cap = Number(value)
+  if (!Number.isFinite(cap) || cap < 0) {
     throw new ValueError(`The '${name}' option must be a non-negative number of basis points.`)
   }
   return cap
@@ -428,14 +432,14 @@ function toFeeCap (value, name) {
 /**
  * Validates a fee multiplier option.
  *
- * @param {unknown} value - A fee multiplier.
+ * @param {number} value - A fee multiplier.
  * @param {string} name - The option name, for errors.
  * @returns {number} The multiplier, unchanged.
- * @throws {ValueError} If the multiplier is not a number between 1 and 100.
+ * @throws {ValueError} If the multiplier is not between 1 and 100.
  */
 function toFeeMultiplier (value, name) {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value < 1 || value > 100) {
-    throw new ValueError(`The '${name}' option must be a number between 1 and 100.`)
+  if (!(value >= MIN_FEE_MULTIPLIER && value <= MAX_FEE_MULTIPLIER)) {
+    throw new ValueError(`The '${name}' option must be a number between ${MIN_FEE_MULTIPLIER} and ${MAX_FEE_MULTIPLIER}.`)
   }
   return value
 }
@@ -448,8 +452,8 @@ function toFeeMultiplier (value, name) {
  * @returns {bigint} The product, rounded up.
  */
 function scaleFee (fee, multiplier) {
-  const scale = 1_000_000n
-  return (fee * BigInt(Math.round(multiplier * 1_000_000)) + scale - 1n) / scale
+  const scale = BigInt(FEE_MULTIPLIER_SCALE)
+  return (fee * BigInt(Math.round(multiplier * FEE_MULTIPLIER_SCALE)) + scale - 1n) / scale
 }
 
 /**
@@ -490,13 +494,13 @@ export function encodeSwidgeId (depositAddress, depositMemo) {
  * Decodes a swidge id into deposit address and memo.
  *
  * @internal
- * @param {unknown} id - The swidge id: the deposit address, or '<address>#<memo>'.
+ * @param {string} id - The swidge id: the deposit address, or '<address>#<memo>'.
  * @returns {{ depositAddress: string, depositMemo?: string }} The deposit address and, if the id has one, the memo.
- * @throws {ValueError} If the id is not a non-empty string.
+ * @throws {ValueError} If the id is empty or blank.
  * @throws {ValueError} If the id has a memo separator with an empty address or memo.
  */
 export function decodeSwidgeId (id) {
-  if (typeof id !== 'string' || id.trim() === '') {
+  if (id.trim() === '') {
     throw new ValueError('The swidge id must be a non-empty string (the deposit address returned by swidge).')
   }
 
@@ -547,10 +551,6 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @param {NearIntentsSwidgeProtocolConfig} [config] - The NEAR Intents protocol configuration.
    */
   constructor (account, config = {}) {
-    if (config === null || typeof config !== 'object') {
-      throw new ValueError('The configuration must be an object.')
-    }
-
     // The API key never reaches this._config (K4): it lives only in the client's private field.
     const { apiKey, ...publicConfig } = config
 
@@ -579,10 +579,6 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       retryDelayMs: config.retryDelayMs
     })
 
-    if (config.quoteProvider !== undefined && typeof config.quoteProvider !== 'function') {
-      throw new ValueError("The 'quoteProvider' option must be a function.")
-    }
-
     /**
      * The 1Click referral tag sent with every quote ('tether-wdk' or '<appname>-tether-wdk').
      *
@@ -609,25 +605,15 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
      * @private
      * @type {AppFee[] | undefined}
      */
-    this._appFees = validateAppFees(config.appFees, { authenticated: this._authenticated })
+    this._appFees = validateAppFees(config.appFees, this._authenticated)
 
     if (config.defaultSlippage !== undefined) this._toSlippageBps(config.defaultSlippage, 'defaultSlippage')
 
-    for (const name of ['deadlineMs', 'quoteWaitingTimeMs', 'tokenCacheTtlMs']) {
+    for (const name of /** @type {const} */ (['deadlineMs', 'quoteWaitingTimeMs', 'tokenCacheTtlMs'])) {
       const value = config[name]
       if (value !== undefined && (!Number.isSafeInteger(value) || value < 0 || (name === 'deadlineMs' && value === 0))) {
         throw new ValueError(`The '${name}' option must be a ${name === 'deadlineMs' ? 'positive' : 'non-negative'} integer (ms).`)
       }
-    }
-
-    if (config.confidential !== undefined && typeof config.confidential !== 'boolean') {
-      throw new ValueError("The 'confidential' option must be a boolean.")
-    }
-
-    if (config.swapType !== undefined && config.swapType !== 'EXACT_INPUT' && config.swapType !== 'FLEX_INPUT') {
-      throw new ValueError(config.swapType === 'ANY_INPUT'
-        ? "The 'ANY_INPUT' swap type is not supported."
-        : "The 'swapType' configuration only accepts 'EXACT_INPUT' or 'FLEX_INPUT'.")
     }
 
     toFeeCap(config.maxNetworkFeeBps, 'maxNetworkFeeBps')
@@ -728,7 +714,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       fromTokenAmount: amountIn,
       toTokenAmount: BigInt(response.quote.amountOut),
       toTokenAmountMin: BigInt(response.quote.minAmountOut),
-      fees: this._buildFees(context, response, networkFee),
+      fees: buildFees(this._account, context, response, networkFee, this._appFees),
       estimatedDuration: typeof response.quote.timeEstimate === 'number' ? response.quote.timeEstimate : undefined,
       expiry: toUnixSeconds(response.quote.deadline ?? request.deadline),
       minAmountIn: isIntegerString(response.quote.minAmountIn) ? BigInt(response.quote.minAmountIn) : amountIn,
@@ -736,7 +722,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       confidential: context.confidential,
       confidentiality: request.confidentiality,
       networkFeeMode: getAccountFeeProfile(this._account).feeMode,
-      appFeesEchoed: this._echoedAppFees(response),
+      appFeesEchoed: echoedAppFees(response),
       networkFeeEstimate,
       correlationId: response.correlationId
     }
@@ -781,8 +767,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     }
 
     const caps = {
-      maxNetworkFeeBps: toFeeCap(config?.maxNetworkFeeBps, 'maxNetworkFeeBps') ?? toFeeCap(this._config.maxNetworkFeeBps, 'maxNetworkFeeBps'),
-      maxProtocolFeeBps: toFeeCap(config?.maxProtocolFeeBps, 'maxProtocolFeeBps') ?? toFeeCap(this._config.maxProtocolFeeBps, 'maxProtocolFeeBps')
+      maxNetworkFeeBps: toFeeCap(config.maxNetworkFeeBps, 'maxNetworkFeeBps') ?? toFeeCap(this._config.maxNetworkFeeBps, 'maxNetworkFeeBps'),
+      maxProtocolFeeBps: toFeeCap(config.maxProtocolFeeBps, 'maxProtocolFeeBps') ?? toFeeCap(this._config.maxProtocolFeeBps, 'maxProtocolFeeBps')
     }
 
     const resolved = await this._resolveAmountOptions(options)
@@ -818,7 +804,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     const profile = getAccountFeeProfile(this._account)
     let deposit
     try {
-      deposit = await this._sendDeposit(context, response, depositAddress, depositMemo, amountIn)
+      deposit = await this._sendDeposit(context, depositAddress, depositMemo, amountIn)
     } catch (error) {
       throw this._wrapSendError(error, context, depositId, depositAddress)
     }
@@ -870,7 +856,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       confidential: context.confidential,
       confidentiality: response.quoteRequest.confidentiality ?? 'public',
       networkFeeMode: profile.feeMode,
-      appFeesEchoed: this._echoedAppFees(response),
+      appFeesEchoed: echoedAppFees(response),
       depositSubmitted,
       depositSubmitError,
       correlationId: response.correlationId,
@@ -903,10 +889,6 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {SwidgeError} If the balance does not cover the gas reserve (INSUFFICIENT_BALANCE), a wallet policy denies a wallet call (POLICY_VIOLATION), the account has been disposed (ACCOUNT_DISPOSED), or the wallet fails the estimate with a transaction or transfer error (NETWORK_FEE_ESTIMATE_FAILED). The wallet's error is the 'cause'.
    */
   async getMaxSwidgeAmount (options) {
-    if (options === null || typeof options !== 'object') {
-      throw new ValueError('The options must be an object.')
-    }
-
     const multiplier = options.feeMultiplier === undefined ? undefined : toFeeMultiplier(options.feeMultiplier, 'feeMultiplier')
 
     if (!this._account) {
@@ -937,8 +919,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    */
   async reportDepositTransaction (id, txHash) {
     const { depositAddress, depositMemo } = decodeSwidgeId(id)
-    if (typeof txHash !== 'string' || txHash.trim() === '') {
-      throw new ValueError('The transaction hash must be a non-empty string.')
+    if (txHash.trim() === '') {
+      throw new ValueError('The transaction hash must not be empty.')
     }
 
     const submit = { txHash: txHash.trim(), depositAddress }
@@ -971,15 +953,12 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       signal,
       onStatus,
       statusOptions
-    } = options ?? {}
+    } = options
 
-    for (const [name, value] of [['intervalMs', intervalMs], ['timeoutMs', timeoutMs], ['notFoundGraceMs', notFoundGraceMs]]) {
-      if (!Number.isSafeInteger(value) || /** @type {number} */ (value) < 0) {
+    for (const [name, value] of /** @type {[string, number][]} */ ([['intervalMs', intervalMs], ['timeoutMs', timeoutMs], ['notFoundGraceMs', notFoundGraceMs]])) {
+      if (!Number.isSafeInteger(value) || value < 0) {
         throw new ValueError(`The '${name}' option must be a non-negative integer (ms).`)
       }
-    }
-    if (onStatus !== undefined && typeof onStatus !== 'function') {
-      throw new ValueError("The 'onStatus' option must be a function.")
     }
 
     decodeSwidgeId(id)
@@ -1051,97 +1030,9 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       })
     }
 
-    const rawStatus = response.status
-    const quoteResponse = response.quoteResponse ?? {}
-    const quote = quoteResponse.quote ?? {}
-    const details = response.swapDetails ?? {}
-    const deadlineMs = Date.parse(quote.deadline)
-    const deadline = Number.isFinite(deadlineMs) ? Math.floor(deadlineMs / 1000) : undefined
+    const chains = await this._statusChains(options, response.quoteResponse?.quoteRequest)
 
-    /** @type {SwidgeStatus} */
-    let status
-    switch (rawStatus) {
-      case 'PENDING_DEPOSIT':
-        status = Number.isFinite(deadlineMs) && Date.now() > deadlineMs ? 'expired' : 'pending'
-        break
-      case 'KNOWN_DEPOSIT_TX':
-      case 'PROCESSING':
-        status = 'pending'
-        break
-      case 'INCOMPLETE_DEPOSIT':
-        status = 'action-required'
-        break
-      case 'SUCCESS':
-        status = 'completed'
-        break
-      case 'REFUNDED':
-        status = 'refunded'
-        break
-      case 'FAILED':
-        status = 'failed'
-        break
-      default:
-        status = 'pending'
-    }
-
-    const chains = await this._statusChains(options, quoteResponse.quoteRequest)
-
-    /** @type {SwidgeTransaction[]} */
-    const transactions = []
-    for (const tx of Array.isArray(details.originChainTxHashes) ? details.originChainTxHashes : []) {
-      if (typeof tx?.hash === 'string') transactions.push({ hash: tx.hash, chain: chains.from, type: 'source' })
-    }
-    for (const tx of Array.isArray(details.destinationChainTxHashes) ? details.destinationChainTxHashes : []) {
-      if (typeof tx?.hash === 'string') transactions.push({ hash: tx.hash, chain: chains.to, type: 'destination' })
-    }
-
-    const swapType = ['EXACT_INPUT', 'EXACT_OUTPUT', 'FLEX_INPUT'].includes(quoteResponse.quoteRequest?.swapType)
-      ? quoteResponse.quoteRequest.swapType
-      : undefined
-    const minAmountIn = isIntegerString(quote.minAmountIn) ? BigInt(quote.minAmountIn) : undefined
-    const deposited = isIntegerString(details.depositedAmount) ? BigInt(details.depositedAmount) : undefined
-
-    /** @type {NearIntentsSwidgeStatusResult} */
-    const result = {
-      status,
-      transactions,
-      rawStatus,
-      updatedAt: response.updatedAt,
-      correlationId: response.correlationId,
-      swapType,
-      minAmountIn,
-      depositedAmount: deposited,
-      refundedAmount: isIntegerString(details.refundedAmount) ? BigInt(details.refundedAmount) : undefined,
-      refundReason: typeof details.refundReason === 'string' ? details.refundReason : undefined
-    }
-
-    // FLEX_INPUT: deposits from minAmountIn up are swapped; a total below it is refunded.
-    if (status === 'refunded' && swapType === 'FLEX_INPUT' && result.refundReason === undefined &&
-      minAmountIn !== undefined && deposited !== undefined && deposited < minAmountIn) {
-      result.refundReason = 'DEPOSIT_BELOW_MIN_AMOUNT_IN'
-    }
-
-    // Not a 1Click status: derived here from PENDING_DEPOSIT and the quote deadline.
-    if (status === 'expired') result.derived = true
-
-    if (status === 'action-required') {
-      // EXACT_INPUT needs the full amountIn; EXACT_OUTPUT and FLEX_INPUT need minAmountIn.
-      const required = swapType === 'EXACT_INPUT' || !isIntegerString(quote.minAmountIn) ? quote.amountIn : quote.minAmountIn
-      const requiredAmount = isIntegerString(required) ? BigInt(required) : 0n
-      const depositedAmount = deposited ?? 0n
-
-      result.actionRequired = {
-        reason: 'INCOMPLETE_DEPOSIT',
-        requiredAmount,
-        depositedAmount,
-        shortfall: requiredAmount > depositedAmount ? requiredAmount - depositedAmount : 0n,
-        deadline,
-        depositAddress,
-        depositMemo
-      }
-    }
-
-    return result
+    return toStatusResult(response, { depositAddress, depositMemo, fromChain: chains.from, toChain: chains.to }, Date.now())
   }
 
   /**
@@ -1249,13 +1140,13 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    *
    * @private
    * @param {TokenSnapshot} snapshot - The token list snapshot.
-   * @param {unknown} chain - The chain reference.
+   * @param {string | number} chain - The chain reference.
    * @param {string} name - The option name, for errors.
    * @returns {string} The 1Click chain id.
    * @throws {ValueError} If the chain is unknown or not listed by 1Click.
    */
   _resolveListedChain (snapshot, chain, name) {
-    const id = toOneClickChainId(/** @type {any} */ (chain), snapshot.chains)
+    const id = toOneClickChainId(chain, snapshot.chains)
     if (id === undefined || !snapshot.hasChain(id)) {
       throw new ValueError(`The '${name}' option '${String(chain)}' is not a chain supported by 1Click.`)
     }
@@ -1269,7 +1160,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    *
    * @private
    * @param {TokenSnapshot} snapshot - The token list snapshot.
-   * @param {unknown} fromChainOption - The per-call 'fromChain' option.
+   * @param {string | number | undefined} fromChainOption - The per-call 'fromChain' option.
    * @returns {Promise<string>} The 1Click source chain id.
    * @throws {ValueError} If the source chain cannot be determined, is unknown, or is not a supported source chain.
    * @throws {ProviderError} If an EVM account's provider fails to return its chain id (reason CHAIN_ID_READ_FAILED).
@@ -1326,16 +1217,16 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
 
   /**
    * @private
-   * @param {unknown} slippage - The slippage, as a decimal.
+   * @param {number} slippage - The slippage, as a decimal.
    * @param {string} name - The option name.
    * @returns {number} The slippage in basis points.
-   * @throws {ValueError} If the slippage is not a number in [0, 1).
+   * @throws {ValueError} If the slippage is not in [0, 1).
    */
   _toSlippageBps (slippage, name) {
-    if (typeof slippage !== 'number' || !Number.isFinite(slippage) || slippage < 0 || slippage >= 1) {
+    if (!(slippage >= 0 && slippage < 1)) {
       throw new ValueError(`The '${name}' option must be a decimal between 0 and 1 (e.g. 0.01 for 1%).`)
     }
-    return Math.round(slippage * 10_000)
+    return Math.round(slippage * BPS_PER_UNIT)
   }
 
   /**
@@ -1347,45 +1238,26 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @returns {Promise<{ request: Object, context: QuoteContext }>} The request and its context.
    */
   async _buildQuoteRequest (options, dry) {
-    if (options === null || typeof options !== 'object') {
-      throw new ValueError('The swidge options must be an object.')
-    }
-
-    const hasIn = options.fromTokenAmount !== undefined && options.fromTokenAmount !== null
-    const hasOut = options.toTokenAmount !== undefined && options.toTokenAmount !== null
-
-    if (hasIn && hasOut) {
-      throw new ValueError("Set either 'fromTokenAmount' (exact-in) or 'toTokenAmount' (exact-out), not both.")
-    }
-    if (!hasIn && !hasOut) {
-      throw new ValueError("Set 'fromTokenAmount' (exact-in) or 'toTokenAmount' (exact-out).")
-    }
-
+    const hasIn = options.fromTokenAmount !== undefined
     const swapType = this._resolveSwapType(options.swapType, hasIn)
 
     const amount = hasIn
       ? toPositiveBigInt(options.fromTokenAmount, 'fromTokenAmount')
-      : toPositiveBigInt(options.toTokenAmount, 'toTokenAmount')
+      : toPositiveBigInt(/** @type {number | bigint} */ (options.toTokenAmount), 'toTokenAmount')
 
-    if (options.minAmountOut !== undefined && options.minAmountOut !== null) {
-      toPositiveBigInt(options.minAmountOut, 'minAmountOut')
-    }
+    if (options.minAmountOut !== undefined) toPositiveBigInt(options.minAmountOut, 'minAmountOut')
 
     const slippageBps = this._toSlippageBps(options.slippage ?? this._config.defaultSlippage ?? DEFAULT_SLIPPAGE,
       options.slippage !== undefined ? 'slippage' : 'defaultSlippage')
 
-    // D8: an explicit choice (call, then config) wins; otherwise confidential whenever an
+    // An explicit choice (call, then config) wins; otherwise confidential whenever an
     // authenticated path is configured, public in pure keyless mode (1Click answers keyless
     // confidential quotes with 401).
-    const confidentialOption = options.confidential ?? this._config.confidential
-    if (confidentialOption !== undefined && typeof confidentialOption !== 'boolean') {
-      throw new ValueError("The 'confidential' option must be a boolean.")
-    }
-    const confidential = confidentialOption ?? this._authenticated
+    const confidential = options.confidential ?? this._config.confidential ?? this._authenticated
 
     const snapshot = await this._getSnapshot()
     const sourceChain = await this._resolveSourceChain(snapshot, options.fromChain)
-    const destinationChain = options.toChain === undefined || options.toChain === null
+    const destinationChain = options.toChain === undefined
       ? sourceChain
       : this._resolveListedChain(snapshot, options.toChain, 'toChain')
 
@@ -1399,10 +1271,9 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
 
     const address = this._account ? await this._account.getAddress() : undefined
 
-    for (const name of ['recipient', 'refundAddress']) {
-      const value = options[name]
-      if (value !== undefined && value !== null && (typeof value !== 'string' || value.trim() === '')) {
-        throw new ValueError(`The '${name}' option must be a non-empty string.`)
+    for (const name of /** @type {const} */ (['recipient', 'refundAddress'])) {
+      if (options[name]?.trim() === '') {
+        throw new ValueError(`The '${name}' option must not be empty.`)
       }
     }
 
@@ -1460,20 +1331,16 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * option; FLEX_INPUT is opt-in, per call or by configuration (exact-in amounts only).
    *
    * @private
-   * @param {unknown} requested - The 'swapType' option.
+   * @param {NearIntentsSwapType | undefined} requested - The 'swapType' option.
    * @param {boolean} hasIn - True if 'fromTokenAmount' is set.
-   * @returns {'EXACT_INPUT' | 'EXACT_OUTPUT' | 'FLEX_INPUT'} The swap type.
-   * @throws {ValueError} If the swap type is not supported or does not match the amount option.
+   * @returns {NearIntentsSwapType} The swap type.
+   * @throws {ValueError} If the swap type does not match the amount option.
    */
   _resolveSwapType (requested, hasIn) {
     const implied = hasIn ? 'EXACT_INPUT' : 'EXACT_OUTPUT'
 
-    if (requested === undefined || requested === null) {
+    if (requested === undefined) {
       return hasIn && this._config.swapType === 'FLEX_INPUT' ? 'FLEX_INPUT' : implied
-    }
-
-    if (requested === 'ANY_INPUT') {
-      throw new ValueError("The 'ANY_INPUT' swap type is not supported.")
     }
 
     if (requested === 'FLEX_INPUT') {
@@ -1481,14 +1348,10 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       return 'FLEX_INPUT'
     }
 
-    if (requested === 'EXACT_INPUT' || requested === 'EXACT_OUTPUT') {
-      if (requested !== implied) {
-        throw new ValueError(`The swap type '${requested}' does not match the amount option: use '${requested === 'EXACT_INPUT' ? 'fromTokenAmount' : 'toTokenAmount'}'.`)
-      }
-      return implied
+    if (requested !== implied) {
+      throw new ValueError(`The swap type '${requested}' does not match the amount option: use '${requested === 'EXACT_INPUT' ? 'fromTokenAmount' : 'toTokenAmount'}'.`)
     }
-
-    throw new ValueError("The 'swapType' option must be 'EXACT_INPUT', 'EXACT_OUTPUT' or 'FLEX_INPUT'.")
+    return implied
   }
 
   /**
@@ -1545,11 +1408,11 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
   async _requestQuote (request, context) {
     let response
 
-    if (typeof this._config.quoteProvider === 'function') {
+    if (this._config.quoteProvider !== undefined) {
       try {
         response = await this._config.quoteProvider(JSON.parse(JSON.stringify(request)))
       } catch (error) {
-        const confidentialError = this._mapConfidentialRejection(error, request)
+        const confidentialError = mapConfidentialRejection(error, request)
         if (confidentialError) throw confidentialError
         const names = errorClassNames(error)
         if (names.has('WdkError') && QUOTE_REQUEST_CONTRACT.some(name => names.has(name))) throw error
@@ -1561,183 +1424,18 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       try {
         response = await this._client.getQuote(request)
       } catch (error) {
-        const confidentialError = this._mapConfidentialRejection(error, request)
+        const confidentialError = mapConfidentialRejection(error, request)
         if (confidentialError) throw confidentialError
-        if (error instanceof OneClickRequestError) throw this._mapQuoteRejection(error, request, context)
+        if (error instanceof OneClickRequestError) throw mapQuoteRejection(error, request, context)
         throw error
       }
     }
 
-    const quote = response?.quote
-    if (quote === null || typeof quote !== 'object' || response.quoteRequest === null || typeof response.quoteRequest !== 'object') {
-      throw this._quoteError('the response has no quote or quoteRequest', 'INVALID_RESPONSE', response)
-    }
-
-    for (const field of ['amountIn', 'amountOut', 'minAmountOut']) {
-      if (!isIntegerString(quote[field])) {
-        throw this._quoteError(`quote.${field} is not an integer amount`, 'INVALID_RESPONSE', response)
-      }
-    }
-
-    if (response.quoteRequest.referral !== request.referral) {
-      throw this._quoteError(`the quote's referral '${response.quoteRequest.referral}' is not '${request.referral}'`, 'QUOTE_MISMATCH', response)
-    }
-
-    this._verifyQuote(request, response, context)
-
-    return response
-  }
-
-  /**
-   * Explains a known cause of a failed quote signature, if there is one: Bitcoin on either
-   * side (W2) or a '(DEPRECATED)' 1Click asset (phase 9 sweep, 2026-12-08).
-   *
-   * @private
-   * @param {any} request - The quote request.
-   * @param {Partial<QuoteContext>} [context] - The quote context.
-   * @returns {string} The hint, starting with a space, or ''.
-   */
-  _signatureFailureHint (request, context) {
-    const assets = [request?.originAsset, request?.destinationAsset]
-    const snapshot = context?.snapshot
-
-    if (assets.includes(BTC_ASSET_ID) || assets.some(id => snapshot?.byAssetId.get(id)?.blockchain === 'btc')) {
-      return ' This is likely the known 1Click issue: quotes with Bitcoin as the source or the destination currently fail signature verification, so Bitcoin is blocked until 1Click fixes it.'
-    }
-
-    for (const id of assets) {
-      const token = snapshot?.byAssetId.get(id)
-      if (!snapshot || !token || !token.symbol.toUpperCase().includes('DEPRECATED')) continue
-      const replacement = isNativeToken(token) ? snapshot.getNative(token.blockchain) : snapshot.findEquivalent(token, token.blockchain)
-      const suggestion = replacement && replacement.assetId !== id ? ` Use the current asset '${replacement.assetId}' instead.` : ''
-      return ` The asset '${id}' is marked deprecated by 1Click, and quotes for deprecated assets fail signature verification.${suggestion}`
-    }
-
-    return ''
-  }
-
-  /**
-   * Builds a verification error about a quote response.
-   *
-   * @private
-   * @param {string} problem - What is wrong.
-   * @param {string} reason - The error reason.
-   * @param {any} response - The quote response.
-   * @param {string} [hint] - An optional explanation, starting with a space, put at the end.
-   * @returns {QuoteVerificationError} The error.
-   */
-  _quoteError (problem, reason, response, hint = '') {
-    const correlationId = typeof response?.correlationId === 'string' ? response.correlationId : undefined
-    return new QuoteVerificationError(`Unusable 1Click quote: ${problem}.${correlationId ? ` (correlationId: ${correlationId})` : ''} Nothing was sent.${hint}`, { reason, correlationId })
-  }
-
-  /**
-   * Verifies a quote against the request that produced it (S1, S2): the 1Click signature, the
-   * echoed request fields, and the quoted amounts.
-   *
-   * @private
-   * @param {any} request - The quote request.
-   * @param {any} response - The quote response.
-   * @param {Partial<QuoteContext>} [context] - The quote context (for a hint on signature failures).
-   * @throws {QuoteVerificationError} If the signature is invalid or anything does not match.
-   */
-  _verifyQuote (request, response, context) {
-    const { INVALID_SIGNATURE, QUOTE_MISMATCH } = QuoteVerificationErrorReason
-
-    if (!verifyQuoteSignature(response, this._quoteSigningPublicKey)) {
-      // W2: live quotes with Bitcoin on either side, and quotes for '(DEPRECATED)' assets,
-      // currently fail here (cause on 1Click's side). Fail closed: an unverified quote is never used.
-      if (typeof response?.signature !== 'string') {
-        throw this._quoteError('it is not signed', INVALID_SIGNATURE, response)
-      }
-      throw this._quoteError('its 1Click signature did not verify', INVALID_SIGNATURE, response, this._signatureFailureHint(request, context))
-    }
-
-    const echoed = response.quoteRequest
-
-    for (const field of ['dry', 'swapType', 'originAsset', 'destinationAsset', 'depositType', 'recipientType', 'refundType', 'referral', 'amount', 'slippageTolerance']) {
-      if (echoed[field] !== request[field]) {
-        throw this._quoteError(`the quote's ${field} '${echoed[field]}' is not the requested '${request[field]}'`, QUOTE_MISMATCH, response)
-      }
-    }
-
-    for (const field of ['recipient', 'refundTo']) {
-      if (!sameAddress(echoed[field], request[field])) {
-        throw this._quoteError(`the quote's ${field} '${echoed[field]}' is not the requested '${request[field]}'`, QUOTE_MISMATCH, response)
-      }
-    }
-
-    const confidentiality = echoed.confidentiality ?? 'public'
-    if (confidentiality !== request.confidentiality) {
-      throw this._quoteError(`the quote's confidentiality '${confidentiality}' is not the requested '${request.confidentiality}'`, QUOTE_MISMATCH, response)
-    }
-
-    if (!this._appFeesEchoMatches(request.appFees, echoed.appFees)) {
-      throw this._quoteError("the quote's app fees are not the requested ones", QUOTE_MISMATCH, response)
-    }
-
-    const quote = response.quote
-    const amount = BigInt(request.amount)
-    const amountIn = BigInt(quote.amountIn)
-    const amountOut = BigInt(quote.amountOut)
-    const minAmountOut = BigInt(quote.minAmountOut)
-
-    if (amountIn <= 0n) {
-      throw this._quoteError('the quoted input is zero', QUOTE_MISMATCH, response)
-    }
-
-    if (request.swapType === 'EXACT_OUTPUT') {
-      if (amountOut < amount) {
-        throw this._quoteError(`the quoted output ${amountOut} is below the requested ${amount}`, QUOTE_MISMATCH, response)
-      }
-      if (isIntegerString(quote.minAmountIn) && BigInt(quote.minAmountIn) > amountIn) {
-        throw this._quoteError(`the quoted min. input ${quote.minAmountIn} exceeds the max. input ${amountIn}`, QUOTE_MISMATCH, response)
-      }
-    } else if (amountIn !== amount) {
-      throw this._quoteError(`the quoted input ${amountIn} differs from the requested ${amount}`, QUOTE_MISMATCH, response)
-    } else if (request.swapType === 'FLEX_INPUT' && isIntegerString(quote.minAmountIn) && BigInt(quote.minAmountIn) > amountIn) {
-      throw this._quoteError(`the quoted min. input ${quote.minAmountIn} exceeds the input ${amountIn}`, QUOTE_MISMATCH, response)
-    }
-
-    if (minAmountOut > amountOut) {
-      throw this._quoteError(`the quoted min. output ${minAmountOut} exceeds the output ${amountOut}`, QUOTE_MISMATCH, response)
-    }
-  }
-
-  /**
-   * Checks the app fees 1Click returned in the quote against the requested ones. The
-   * recipients must match exactly and in the same order. Each returned fee must equal the
-   * requested fee or, keyless only, half of it (rounded down or up).
-   *
-   * @private
-   * @param {AppFee[] | undefined} requested - The requested app fees.
-   * @param {unknown} echoed - The app fees in the quote's echoed request.
-   * @returns {boolean} True if the echo is acceptable.
-   */
-  _appFeesEchoMatches (requested, echoed) {
-    const want = Array.isArray(requested) ? requested : []
-    const got = Array.isArray(echoed) ? echoed : []
-    if (want.length !== got.length) return false
-
-    return want.every((appFee, index) => {
-      const echo = got[index]
-      if (echo === null || typeof echo !== 'object' || echo.recipient !== appFee.recipient) return false
-      if (echo.fee === appFee.fee) return true
-      return !this._authenticated && Number.isSafeInteger(appFee.fee) &&
-        (echo.fee === Math.floor(appFee.fee / 2) || echo.fee === Math.ceil(appFee.fee / 2))
+    return verifyQuoteResponse(request, response, {
+      publicKey: this._quoteSigningPublicKey,
+      authenticated: this._authenticated,
+      snapshot: context.snapshot
     })
-  }
-
-  /**
-   * Returns the app fees 1Click echoed in a quote, as plain { recipient, fee } objects.
-   *
-   * @private
-   * @param {any} response - The verified quote response.
-   * @returns {AppFee[]} The echoed app fees (empty if none).
-   */
-  _echoedAppFees (response) {
-    const list = response?.quoteRequest?.appFees
-    return Array.isArray(list) ? list.map(({ recipient, fee }) => ({ recipient, fee })) : []
   }
 
   /**
@@ -1747,23 +1445,11 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @private
    * @param {NearIntentsSwidgeOptions} options - The swidge options.
    * @returns {Promise<NearIntentsSwidgeOptions>} The options with an explicit amount.
-   * @throws {ValueError} If 'useMaxAmount' is combined with an amount.
    * @throws {SwidgeError} If the max. amount is zero.
    */
   async _resolveAmountOptions (options) {
-    if (options === null || typeof options !== 'object') {
-      throw new ValueError('The swidge options must be an object.')
-    }
-
-    const { useMaxAmount, ...rest } = options
-    if (useMaxAmount === undefined || useMaxAmount === false) return rest
-    if (useMaxAmount !== true) throw new ValueError("The 'useMaxAmount' option must be a boolean.")
-
-    for (const name of ['fromTokenAmount', 'toTokenAmount']) {
-      if (rest[name] !== undefined && rest[name] !== null) {
-        throw new ValueError(`The 'useMaxAmount' option cannot be combined with '${name}'.`)
-      }
-    }
+    const { useMaxAmount, ...rest } = /** @type {NearIntentsSwidgeOptions & { useMaxAmount?: boolean }} */ (options)
+    if (!useMaxAmount) return /** @type {NearIntentsSwidgeOptions} */ (rest)
 
     const max = await this.getMaxSwidgeAmount({ fromToken: rest.fromToken, fromChain: rest.fromChain })
     if (max <= 0n) {
@@ -1801,12 +1487,12 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     const quote = response.quote
 
     if (typeof quote.depositAddress !== 'string' || quote.depositAddress.trim() === '') {
-      throw this._quoteError('the live quote has no deposit address', QuoteVerificationErrorReason.INVALID_RESPONSE, response)
+      throw quoteError('the live quote has no deposit address', QuoteVerificationErrorReason.INVALID_RESPONSE, response)
     }
 
     const depositAddress = quote.depositAddress
     if (!isValidAddress(context.sourceChain, depositAddress)) {
-      throw this._quoteError(`the deposit address '${depositAddress}' is not a valid '${context.sourceChain}' address`, QuoteVerificationErrorReason.INVALID_DEPOSIT_ADDRESS, response)
+      throw quoteError(`the deposit address '${depositAddress}' is not a valid '${context.sourceChain}' address`, QuoteVerificationErrorReason.INVALID_DEPOSIT_ADDRESS, response)
     }
 
     const depositMemo = typeof quote.depositMemo === 'string' && quote.depositMemo !== '' ? quote.depositMemo : undefined
@@ -1815,7 +1501,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     if (depositMemo !== undefined) this._checkMemoSupport(context, depositMemo)
 
     if (!Number.isFinite(Date.parse(quote.deadline))) {
-      throw this._quoteError('the live quote has no valid deadline', QuoteVerificationErrorReason.INVALID_RESPONSE, response)
+      throw quoteError('the live quote has no valid deadline', QuoteVerificationErrorReason.INVALID_RESPONSE, response)
     }
     this._checkQuoteFreshness(response, receivedAt)
 
@@ -1839,9 +1525,9 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
         action: `estimate the network fee of the ${context.originToken.symbol} deposit`
       })
     }
-    const fees = this._buildFees(context, response, networkFee)
+    const fees = buildFees(this._account, context, response, networkFee, this._appFees)
 
-    this._checkFeeCaps(caps, fees, context, amountIn)
+    checkFeeCaps(caps, fees, context, amountIn)
 
     const shortfall = await this._checkBalances(context, amountIn, networkFee)
 
@@ -1888,38 +1574,13 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
   }
 
   /**
-   * Works out where the deposit's network fee is paid from (D18).
-   *
-   * @private
-   * @param {{ originToken: OneClickToken }} context - The quote context.
-   * @returns {{ profile: import('./account-types.js').AccountFeeProfile, inSource: boolean, feeToken?: string }}
-   *   The account's fee profile; 'inSource' if the fee comes out of the source token's balance;
-   *   'feeToken' the contract address of a separate fee token ('token' mode), if known.
-   */
-  _feeSource (context) {
-    const profile = getAccountFeeProfile(this._account)
-    const native = isNativeToken(context.originToken)
-
-    if (profile.feeMode === 'native') return { profile, inSource: native }
-    if (profile.feeMode === 'sponsored') return { profile, inSource: false }
-
-    const feeToken = profile.feeToken === 'source-token'
-      ? (native ? undefined : context.originToken.contractAddress)
-      : profile.feeToken
-
-    if (!native && sameToken(feeToken, context.originToken.contractAddress)) return { profile, inSource: true }
-    return { profile, inSource: false, feeToken }
-  }
-
-  /**
    * Checks that the balances cover the deposit (M2, D18):
    * - native gas: a native deposit needs balance >= amount + fee; a token deposit needs token
    *   balance >= amount and native balance >= fee;
    * - fee paid in a token (gasless): if it is the source token, token balance >= amount + fee;
    *   otherwise source balance >= amount and fee token balance >= fee;
    * - sponsored: source balance >= amount; no gas needed.
-   * Checks the account cannot run (no balance methods, unknown fee token) are skipped. Account
-   * errors pass through.
+   * The fee token check is skipped when the account does not expose its fee token.
    *
    * @private
    * @param {QuoteContext} context - The quote context.
@@ -1933,12 +1594,12 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     const native = isNativeToken(context.originToken)
     const symbol = context.originToken.symbol
     const nativeSymbol = getChainInfo(context.sourceChain).nativeToken ?? 'native token'
-    const { profile, inSource, feeToken } = this._feeSource(context)
+    const { profile, inSource, feeToken } = feeSource(this._account, context)
 
     const required = inSource ? amountIn + fee : amountIn
     const balance = await this._readBalance(account, native ? undefined : context.originToken.contractAddress)
 
-    if (balance !== undefined && balance < required) {
+    if (balance < required) {
       const feeText = !inSource
         ? ''
         : profile.feeMode === 'native'
@@ -1953,7 +1614,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
 
     if (profile.feeMode === 'native') {
       const nativeBalance = await this._readBalance(account, undefined)
-      if (nativeBalance !== undefined && nativeBalance < fee) {
+      if (nativeBalance < fee) {
         return new SwidgeError(`Insufficient ${nativeSymbol} for gas: ${nativeBalance} < ${fee} (estimated gas of the ${symbol} deposit). Nothing was sent.`, {
           reason: SwidgeErrorReason.INSUFFICIENT_BALANCE
         })
@@ -1967,8 +1628,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       ? await this._readPaymasterBalance(account)
       : await this._readBalance(account, feeToken)
 
-    if (feeBalance !== undefined && feeBalance < fee) {
-      const feeSymbol = this._tokenSymbol(context, feeToken)
+    if (feeBalance < fee) {
+      const feeSymbol = tokenSymbol(context, feeToken)
       return new SwidgeError(`Insufficient ${feeSymbol} for the gasless network fee: ${feeBalance} < ${fee} (fee of the ${symbol} deposit, paid in ${feeSymbol}). Nothing was sent.`, {
         reason: SwidgeErrorReason.INSUFFICIENT_TOKEN_BALANCE
       })
@@ -1982,11 +1643,9 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @param {any} account - The account.
    * @param {string | undefined} token - A token contract address, or undefined for the native token.
    * @param {string[]} [contract] - The errors the calling public method declares (default: those of swidge).
-   * @returns {Promise<bigint | undefined>} The balance, or undefined if the account cannot read it.
+   * @returns {Promise<bigint>} The balance, in base units.
    */
   async _readBalance (account, token, contract = SWIDGE_CONTRACT) {
-    const method = token === undefined ? 'getBalance' : 'getTokenBalance'
-    if (typeof account?.[method] !== 'function') return undefined
     try {
       return BigInt(await (token === undefined ? account.getBalance() : account.getTokenBalance(token)))
     } catch (error) {
@@ -2066,7 +1725,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * Checks, before a live quote creates a deposit address, that the source balance can cover
    * the input: balance >= amount for exact-in and flex-input swaps, balance > 0 for exact-out
    * swaps (the input is known only from the quote). The gas is checked after the quote, with the
-   * fee estimate of the real deposit. Skipped if the account cannot read the balance.
+   * fee estimate of the real deposit.
    *
    * @private
    * @param {QuoteContext} context - The quote context.
@@ -2075,7 +1734,6 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
   async _precheckBalance (context) {
     const native = isNativeToken(context.originToken)
     const balance = await this._readBalance(this._account, native ? undefined : context.originToken.contractAddress)
-    if (balance === undefined) return undefined
 
     const exactOut = context.swapType === 'EXACT_OUTPUT'
     if (exactOut ? balance > 0n : balance >= context.amount) return undefined
@@ -2113,30 +1771,6 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
   }
 
   /**
-   * @private
-   * @param {{ sourceChain: string, snapshot?: TokenSnapshot }} context - The quote context.
-   * @param {string} address - A token contract address on the source chain.
-   * @returns {OneClickToken | undefined} The 1Click token, if listed.
-   */
-  _findSourceToken (context, address) {
-    try {
-      return context.snapshot?.resolve(context.sourceChain, address)
-    } catch {
-      return undefined
-    }
-  }
-
-  /**
-   * @private
-   * @param {{ sourceChain: string, snapshot?: TokenSnapshot }} context - The quote context.
-   * @param {string} address - A token contract address on the source chain.
-   * @returns {string} The token's symbol, or its address.
-   */
-  _tokenSymbol (context, address) {
-    return this._findSourceToken(context, address)?.symbol ?? address
-  }
-
-  /**
    * Computes the max. input amount (M3).
    *
    * @private
@@ -2145,7 +1779,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @param {number} [multiplier] - The fee multiplier (default: the configuration, else 1.5).
    * @param {string[]} [contract] - The errors the calling public method declares (default: those of swidge).
    * @returns {Promise<bigint>} The max. amount.
-   * @throws {ReadOnlyAccountRequiredError} If the account cannot read balances or estimate fees.
+   * @throws {ProviderError} If the wallet returns no fee estimate (reason NETWORK_FEE_ESTIMATE_FAILED).
    */
   async _computeMaxAmount (context, knownFee, multiplier, contract = SWIDGE_CONTRACT) {
     const account = /** @type {any} */ (this._account)
@@ -2158,20 +1792,10 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     })
 
     const balance = await this._readBalance(account, native ? undefined : context.originToken.contractAddress, contract)
-    if (balance === undefined) {
-      throw new ReadOnlyAccountRequiredError(native
-        ? 'The max. amount requires an account that supports getBalance().'
-        : 'The max. amount of a token requires an account that supports getTokenBalance().')
-    }
 
     // The fee is reserved only when it comes out of the source token: native gas on a native
-    // send, or a gasless fee paid in the source token itself (D18).
-    if (balance <= 0n || !this._feeSource(context).inSource) return balance > 0n ? balance : 0n
-
-    const estimator = native ? 'quoteSendTransaction' : 'quoteTransfer'
-    if (typeof account[estimator] !== 'function') {
-      throw new ReadOnlyAccountRequiredError(`The max. amount requires an account that supports ${estimator}() to reserve the network fee.`)
-    }
+    // send, or a gasless fee paid in the source token itself.
+    if (balance <= 0n || !feeSource(this._account, context).inSource) return balance > 0n ? balance : 0n
 
     const self = await account.getAddress()
 
@@ -2192,7 +1816,9 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
 
     if (estimate === undefined && lastError !== undefined) throw walletError(lastError)
     if (estimate === undefined) {
-      throw new ReadOnlyAccountRequiredError('The account returned no fee estimate; the max. native amount cannot be computed.')
+      throw new ProviderError(`The wallet returned no fee estimate for a ${context.originToken.symbol} send; the max. amount cannot be computed. Nothing was sent.`, {
+        reason: 'NETWORK_FEE_ESTIMATE_FAILED'
+      })
     }
 
     const fee = knownFee !== undefined && knownFee > estimate ? knownFee : estimate
@@ -2223,95 +1849,13 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
   }
 
   /**
-   * Maps a 1Click rejection of a confidential quote to a {@link ConfidentialSwapError} (D8):
-   * HTTP 401/403 (or an authentication message) about confidential quotes means a partner key
-   * is needed. 1Click accepted FLEX_INPUT + confidential 'basic' in keyed dry quotes on
-   * 2026-12-08, so FLEX_INPUT stays confidential by default on authenticated paths; the
-   * FLEX_INPUT branch below is only a defensive fallback in case 1Click later rejects that
-   * combination (a 4xx naming confidentiality or flex). The request is never retried as public.
-   *
-   * @private
-   * @param {unknown} error - The error of the API or the quote provider.
-   * @param {any} request - The quote request.
-   * @returns {ConfidentialSwapError | undefined} The mapped error, or undefined if unrelated.
-   */
-  _mapConfidentialRejection (error, request) {
-    if (request.confidentiality !== 'basic' || error === null || typeof error !== 'object') return undefined
-
-    const source = /** @type {any} */ (error)
-    const message = typeof source.apiMessage === 'string' ? source.apiMessage : typeof source.message === 'string' ? source.message : ''
-    const status = typeof source.status === 'number' ? source.status : undefined
-    const correlation = typeof source.correlationId === 'string' ? ` (correlationId: ${source.correlationId})` : ''
-
-    let mapped
-    if (/confidential/i.test(message) && (status === 401 || status === 403 || /authenticat|unauthori[sz]ed|api key/i.test(message))) {
-      mapped = new ConfidentialSwapError(
-        `1Click requires partner authentication for confidential swaps (${message})${correlation}. Configure a partner API key ('apiKey'), or a proxy ('baseUrl') or 'quoteProvider' that adds one; or set 'confidential: false' to swap publicly. Nothing was sent.`,
-        { reason: ConfidentialSwapErrorReason.AUTHENTICATION_REQUIRED, cause: error })
-    } else if (request.swapType === 'FLEX_INPUT' && /confidential|flex/i.test(message) && status !== undefined && status >= 400 && status < 500) {
-      mapped = new ConfidentialSwapError(
-        `1Click rejected a confidential FLEX_INPUT swap (${message})${correlation}. Use an exact-in swap, or set 'confidential: false' for this FLEX_INPUT swap. Nothing was sent.`,
-        { reason: ConfidentialSwapErrorReason.FLEX_INPUT_UNSUPPORTED, cause: error })
-    } else {
-      return undefined
-    }
-
-    for (const key of ['method', 'path', 'status', 'correlationId', 'body', 'apiMessage']) {
-      if (source[key] !== undefined) mapped[key] = source[key]
-    }
-    return mapped
-  }
-
-  /**
-   * Maps a 1Click quote rejection (HTTP 400) to a clear message (E1).
-   *
-   * @private
-   * @param {OneClickRequestError} error - The rejection.
-   * @param {any} request - The quote request.
-   * @param {QuoteContext} context - The quote context.
-   * @returns {OneClickRequestError} The error with a clear message.
-   */
-  _mapQuoteRejection (error, request, context) {
-    const message = error.apiMessage ?? ''
-    const pair = `${context.originToken.symbol} on '${context.sourceChain}' -> ${context.destinationToken.symbol} on '${context.destinationChain}'`
-
-    let text
-    if (Array.isArray(request.appFees) && request.appFees.length > 0 && /fee/i.test(message) &&
-      !/too low|too small|minimum/i.test(message)) {
-      const total = request.appFees.reduce((sum, appFee) => sum + appFee.fee, 0)
-      text = `1Click rejected the 'appFees' (total ${total} bps; the module allows at most ${MAX_KEYLESS_APP_FEE_BPS} bps keyless and ${MAX_TOTAL_FEE_BPS} bps with a key): ${message}`
-    } else if (/deposit\s*mode/i.test(message)) {
-      // The module sends deposits without a memo ('SIMPLE', the API default); origins that
-      // accept only MEMO deposits are rejected with "Incorrect depositMode".
-      text = `1Click needs a memo deposit (depositMode MEMO) for ${pair}; memo deposit chains are not supported as a source by this module: ${message}`
-    } else if (/refund/i.test(message)) {
-      text = `1Click rejected the refund address '${request.refundTo}' for '${context.sourceChain}': ${message}`
-    } else if (/recipient/i.test(message)) {
-      text = `1Click rejected the recipient '${request.recipient}': it must be a valid address on '${context.destinationChain}' (${message})`
-    } else if (/too low|too small|minimum|at least/i.test(message)) {
-      text = `The amount is too low for ${pair}: ${message}`
-    } else if (/^\s*failed to get quote\.?\s*$/i.test(message)) {
-      // 1Click's generic answer, seen live for amounts below the route minimum (1 unit of USDC).
-      text = `1Click returned no quote for ${pair}. The amount may be below the route minimum, or the pair may not be supported; try a larger amount: ${message}`
-    } else if (/not supported|unsupported|no route|no quote|failed to get quote|not found|not valid|invalid/i.test(message)) {
-      text = `1Click cannot quote ${pair}: ${message}`
-    } else {
-      text = `1Click rejected the quote request for ${pair}: ${message || `HTTP ${error.status}`}`
-    }
-
-    if (error.correlationId) text += ` (correlationId: ${error.correlationId})`
-
-    return copyApiDetails(new OneClickRequestError(text, { method: error.method, path: error.path, cause: error }), error)
-  }
-
-  /**
    * @private
    * @param {NearIntentsSwidgeOptions} options - The swidge options.
    * @param {any} response - The quote response.
    * @throws {SwidgeError} If the quoted minimum output is below 'minAmountOut'.
    */
   _checkMinAmountOut (options, response) {
-    if (options.minAmountOut === undefined || options.minAmountOut === null) return
+    if (options.minAmountOut === undefined) return
 
     const wanted = BigInt(options.minAmountOut)
     const quoted = BigInt(response.quote.minAmountOut)
@@ -2323,26 +1867,23 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
   }
 
   /**
-   * Estimates the network fee of the deposit with the account, if it can quote transactions.
-   * Errors from the account (including policy and disposal errors) pass through unchanged.
+   * Estimates the network fee of the deposit with the bound account. Errors from the account
+   * are left to the caller to map.
    *
    * @private
    * @param {{ originToken: OneClickToken }} context - The quote context.
    * @param {string} to - The deposit (or placeholder) address.
    * @param {bigint} amount - The deposit amount.
    * @param {string} [memo] - The deposit memo (native TON only, sent as a text comment).
-   * @returns {Promise<bigint | undefined>} The fee, in the source chain's native base units.
+   * @returns {Promise<bigint | undefined>} The fee, in the source chain's native base units, or undefined if the wallet returned no fee.
    */
   async _estimateNetworkFee (context, to, amount, memo) {
     const account = /** @type {any} */ (this._account)
-    if (!account) return undefined
 
     let quote
     if (isNativeToken(context.originToken)) {
-      if (typeof account.quoteSendTransaction !== 'function') return undefined
       quote = await account.quoteSendTransaction(memo === undefined ? { to, value: amount } : { to, value: amount, body: memo })
     } else {
-      if (typeof account.quoteTransfer !== 'function') return undefined
       quote = await account.quoteTransfer({ token: context.originToken.contractAddress, recipient: to, amount })
     }
 
@@ -2354,20 +1895,19 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
 
   /**
    * Sends the deposit: a native send for native tokens, a token transfer otherwise. Errors
-   * from the account (including policy and disposal errors) pass through unchanged.
+   * from the account are left to the caller to map.
    *
    * A deposit memo is attached as the TON text comment ('body'); any other memo was refused
-   * before (D11).
+   * before.
    *
    * @private
    * @param {QuoteContext} context - The quote context.
-   * @param {any} response - The verified quote response.
    * @param {string} depositAddress - The deposit address.
    * @param {string | undefined} depositMemo - The deposit memo.
    * @param {bigint} amount - The deposit amount (always the quoted amountIn).
    * @returns {Promise<{ hash?: string, fee?: bigint }>} The wallet's result.
    */
-  async _sendDeposit (context, response, depositAddress, depositMemo, amount) {
+  async _sendDeposit (context, depositAddress, depositMemo, amount) {
     const account = /** @type {any} */ (this._account)
 
     if (isNativeToken(context.originToken)) {
@@ -2380,129 +1920,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
 
     if (depositMemo !== undefined) this._checkMemoSupport(context, depositMemo)
 
-    if (typeof account.transfer !== 'function') {
-      throw new AccountRequiredError('swidge() of a token requires an account that supports transfer().')
-    }
-
     return account.transfer({ token: context.originToken.contractAddress, recipient: depositAddress, amount })
-  }
-
-  /**
-   * Builds the itemised fees: the deposit's network fee estimate, the 1Click withdrawal fee
-   * and each app fee as requested.
-   *
-   * @private
-   * @param {QuoteContext} context - The quote context.
-   * @param {any} response - The quote response.
-   * @param {bigint | undefined} networkFee - The network fee estimate.
-   * @returns {SwidgeFee[]} The fees.
-   */
-  _buildFees (context, response, networkFee) {
-    /** @type {SwidgeFee[]} */
-    const fees = []
-
-    if (networkFee !== undefined) {
-      const { profile, inSource, feeToken } = this._feeSource(context)
-      const nativeAsset = context.snapshot.getNative(context.sourceChain)?.assetId ?? 'native'
-
-      let token = nativeAsset
-      let description = 'Estimated network fee of the deposit.'
-
-      if (profile.feeMode === 'sponsored') {
-        description = 'Estimated network fee of the deposit, paid by a sponsor.'
-      } else if (profile.feeMode === 'token') {
-        const address = inSource ? context.originToken.contractAddress : feeToken
-        const listed = address === undefined ? undefined : this._findSourceToken(context, address)
-        token = listed?.assetId ?? address ?? 'unknown'
-        description = `Estimated network fee of the deposit, paid in ${listed?.symbol ?? address ?? 'a fee token'}.`
-      }
-
-      fees.push({ type: 'network', amount: networkFee, token, chain: context.sourceChain, included: false, description })
-    }
-
-    if (isIntegerString(response.quote.withdrawFee)) {
-      fees.push({
-        type: 'protocol',
-        amount: BigInt(response.quote.withdrawFee),
-        token: context.destinationToken.assetId,
-        chain: context.destinationChain,
-        included: true,
-        description: '1Click withdrawal fee.'
-      })
-    }
-
-    const amountIn = BigInt(response.quote.amountIn)
-    for (const appFee of this._appFees ?? []) {
-      fees.push({
-        type: 'affiliate',
-        amount: amountIn * BigInt(appFee.fee) / 10_000n,
-        token: context.originToken.assetId,
-        chain: context.sourceChain,
-        included: true,
-        description: `App fee of ${appFee.fee} bps for ${appFee.recipient}.`
-      })
-    }
-
-    return fees
-  }
-
-  /**
-   * Checks the optional fee caps (D15). Fees in another token than the input are converted
-   * with the 1Click USD prices; if a price is missing, the cap fails closed.
-   *
-   * @private
-   * @param {{ maxNetworkFeeBps?: number, maxProtocolFeeBps?: number }} caps - The caps.
-   * @param {SwidgeFee[]} fees - The fees.
-   * @param {QuoteContext} context - The quote context.
-   * @param {bigint} amountIn - The input amount.
-   * @throws {MaximumFeeExceededError} If a fee exceeds its cap, or cannot be checked.
-   */
-  _checkFeeCaps (caps, fees, context, amountIn) {
-    const checks = [['network', caps.maxNetworkFeeBps, 'maxNetworkFeeBps'], ['protocol', caps.maxProtocolFeeBps, 'maxProtocolFeeBps']]
-
-    for (const [type, cap, name] of checks) {
-      if (cap === undefined) continue
-
-      let bps = 0
-      for (const fee of fees.filter(f => f.type === type)) {
-        const value = this._feeBps(fee, context, amountIn)
-        if (value === undefined) {
-          throw new MaximumFeeExceededError(`The ${type} fee cannot be checked against '${name}': 1Click has no USD price for ${fee.token}. Nothing was sent.`, {})
-        }
-        bps += value
-      }
-
-      if (bps > /** @type {number} */ (cap)) {
-        throw new MaximumFeeExceededError(`The ${type} fee (${bps.toFixed(2)} bps of the input) exceeds '${name}' (${cap} bps). Nothing was sent.`, {})
-      }
-    }
-  }
-
-  /**
-   * @private
-   * @param {SwidgeFee} fee - The fee.
-   * @param {QuoteContext} context - The quote context.
-   * @param {bigint} amountIn - The input amount.
-   * @returns {number | undefined} The fee in bps of the input, or undefined if it cannot be priced.
-   */
-  _feeBps (fee, context, amountIn) {
-    if (fee.amount === 0n) return 0
-
-    if (fee.token === context.originToken.assetId) {
-      return Number(fee.amount * 100_000_000n / amountIn) / 10_000
-    }
-
-    const feeToken = context.snapshot.getByAssetId(fee.token)
-    const inPrice = context.originToken.price
-    const feePrice = feeToken?.price
-
-    if (!feeToken || typeof inPrice !== 'number' || inPrice <= 0 || typeof feePrice !== 'number' || feePrice <= 0) {
-      return undefined
-    }
-
-    const feeUsd = Number(fee.amount) / 10 ** feeToken.decimals * feePrice
-    const inUsd = Number(amountIn) / 10 ** context.originToken.decimals * inPrice
-    return feeUsd / inUsd * 10_000
   }
 
   /**

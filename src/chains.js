@@ -116,11 +116,11 @@ export function getChainInfo (id) {
  * @returns {string | undefined} The 1Click chain identifier, or undefined if the reference is unknown.
  */
 export function toOneClickChainId (chain, knownIds = []) {
-  if (typeof chain === 'number' || typeof chain === 'bigint') {
-    return BY_EVM_CHAIN_ID.get(Number(chain))?.id
+  if (typeof chain === 'number') {
+    return BY_EVM_CHAIN_ID.get(chain)?.id
   }
 
-  if (typeof chain !== 'string' || chain.trim() === '') {
+  if (chain.trim() === '') {
     return undefined
   }
 

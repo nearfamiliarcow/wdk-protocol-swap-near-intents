@@ -182,11 +182,11 @@ export function isNearAccountId (address) {
  * dedicated check get a generic one (1-128 printable characters, no whitespace).
  *
  * @param {string} chain - The 1Click chain id.
- * @param {unknown} address - The address.
+ * @param {string} address - The address.
  * @returns {boolean} True if the address has a valid format for the chain.
  */
 export function isValidAddress (chain, address) {
-  if (typeof address !== 'string' || address === '' || address !== address.trim()) return false
+  if (address === '' || address !== address.trim()) return false
 
   const { type } = getChainInfo(chain)
 

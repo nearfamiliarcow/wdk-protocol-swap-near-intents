@@ -55,11 +55,6 @@ describe('isValidAddress (S8)', () => {
   ])('rejects %s address %s', (chain, address) => {
     expect(isValidAddress(chain, address)).toBe(false)
   })
-
-  test('rejects non-strings', () => {
-    expect(isValidAddress('base', undefined)).toBe(false)
-    expect(isValidAddress('base', 42)).toBe(false)
-  })
 })
 
 describe('sameAddress', () => {

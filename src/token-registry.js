@@ -134,11 +134,12 @@ export class TokenSnapshot {
    * @param {string} token - The token reference.
    * @returns {OneClickToken} The token.
    * @throws {ValueError} If the token reference is empty.
+   * @throws {ValueError} If the token reference is a malformed 1Click asset id.
    * @throws {InvalidTokenError} If the token is not supported on the chain.
    */
   resolve (chain, token) {
-    if (typeof token !== 'string' || token.trim() === '') {
-      throw new ValueError('A token must be a non-empty string (contract address, \'native\' or 1Click asset id).')
+    if (token.trim() === '') {
+      throw new ValueError('A token must not be empty (contract address, \'native\' or 1Click asset id).')
     }
 
     const ref = token.trim()

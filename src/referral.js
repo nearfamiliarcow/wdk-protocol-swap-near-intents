@@ -33,12 +33,6 @@ export const MAX_TOTAL_FEE_BPS = 500
 /** Max. total of all app fees in keyless mode, in basis points. */
 export const MAX_KEYLESS_APP_FEE_BPS = 475
 
-/** Max. total of all app fees on an authenticated path, in basis points. */
-export const MAX_AUTHENTICATED_APP_FEE_BPS = MAX_TOTAL_FEE_BPS
-
-/** Format of a valid 1Click referral: lowercase letters and digits, joined by single '-', '_' or '.'. */
-export const REFERRAL_PATTERN = /^[a-z0-9]+(?:[-_.][a-z0-9]+)*$/
-
 /**
  * Normalises an app name for use in the referral tag: lowercase, every character other than
  * a-z, 0-9, '-', '_' and '.' becomes '-', runs of separators collapse to one, leading and
@@ -46,13 +40,9 @@ export const REFERRAL_PATTERN = /^[a-z0-9]+(?:[-_.][a-z0-9]+)*$/
  *
  * @param {string} appName - The app name.
  * @returns {string} The normalised app name.
- * @throws {ValueError} If the app name is not a string, or nothing valid is left after normalising.
+ * @throws {ValueError} If nothing valid is left after normalising.
  */
 export function normalizeAppName (appName) {
-  if (typeof appName !== 'string') {
-    throw new ValueError("The 'appName' option must be a string.")
-  }
-
   const trimSeparators = (value) => value.replace(/^[-_.]+|[-_.]+$/g, '')
 
   let name = appName.toLowerCase()
@@ -71,25 +61,18 @@ export function normalizeAppName (appName) {
 
 /**
  * Builds the 1Click referral tag (D4): 'tether-wdk', or '<appName>-tether-wdk' when an app
- * name is configured. `undefined`, `null` and the placeholder 'your-app-name' mean unset.
+ * name is configured. `undefined` and the placeholder 'your-app-name' mean unset.
  *
- * @param {string | null} [appName] - The app name.
+ * @param {string} [appName] - The app name.
  * @returns {string} The referral tag.
  * @throws {ValueError} If the app name has no valid characters.
  */
 export function buildReferral (appName) {
-  if (appName === undefined || appName === null || appName === APP_NAME_PLACEHOLDER) {
+  if (appName === undefined || appName === APP_NAME_PLACEHOLDER) {
     return BASE_REFERRAL
   }
 
-  const referral = `${normalizeAppName(appName)}-${BASE_REFERRAL}`
-
-  /* istanbul ignore next: guaranteed by normalizeAppName */
-  if (!REFERRAL_PATTERN.test(referral) || referral.length > 57) {
-    throw new ValueError(`The 'appName' option '${appName}' cannot form a valid referral.`)
-  }
-
-  return referral
+  return `${normalizeAppName(appName)}-${BASE_REFERRAL}`
 }
 
 /**
@@ -97,26 +80,21 @@ export function buildReferral (appName) {
  * 475 bps keyless or 500 bps on an authenticated path (API key, proxy or quote provider; a
  * custom fetch alone is keyless).
  *
- * @param {unknown} appFees - The app fees.
- * @param {{ authenticated?: boolean }} [options] - authenticated: true if an authenticated path is configured (default false, the stricter keyless limit).
+ * @param {AppFee[] | undefined} appFees - The app fees.
+ * @param {boolean} authenticated - True if an authenticated path is configured (500 bps limit), false for the stricter keyless limit (475 bps).
  * @returns {AppFee[] | undefined} A normalised copy of the app fees, or undefined if none are set.
- * @throws {ValueError} If the app fees are invalid.
+ * @throws {ValueError} If a recipient is empty.
+ * @throws {ValueError} If a fee is not a non-negative integer.
+ * @throws {ValueError} If the total exceeds the limit.
  */
-export function validateAppFees (appFees, { authenticated = false } = {}) {
-  if (appFees === undefined || appFees === null) return undefined
-
-  if (!Array.isArray(appFees)) {
-    throw new ValueError("The 'appFees' option must be an array of { recipient, fee }.")
-  }
+export function validateAppFees (appFees, authenticated) {
+  if (appFees === undefined) return undefined
 
   let total = 0
 
-  const result = appFees.map((entry, index) => {
-    const recipient = entry?.recipient
-    const fee = entry?.fee
-
-    if (typeof recipient !== 'string' || recipient.trim() === '') {
-      throw new ValueError(`appFees[${index}].recipient must be a non-empty string.`)
+  const result = appFees.map(({ recipient, fee }, index) => {
+    if (recipient.trim() === '') {
+      throw new ValueError(`appFees[${index}].recipient must not be empty.`)
     }
 
     if (!Number.isInteger(fee) || fee < 0) {
@@ -128,12 +106,9 @@ export function validateAppFees (appFees, { authenticated = false } = {}) {
     return { recipient: recipient.trim(), fee }
   })
 
-  if (authenticated && total > MAX_AUTHENTICATED_APP_FEE_BPS) {
-    throw new ValueError(`The total of 'appFees' is ${total} bps; the module allows at most ${MAX_AUTHENTICATED_APP_FEE_BPS} bps with a key.`)
-  }
-
-  if (!authenticated && total > MAX_KEYLESS_APP_FEE_BPS) {
-    throw new ValueError(`The total of 'appFees' is ${total} bps; the module allows at most ${MAX_KEYLESS_APP_FEE_BPS} bps keyless.`)
+  const limit = authenticated ? MAX_TOTAL_FEE_BPS : MAX_KEYLESS_APP_FEE_BPS
+  if (total > limit) {
+    throw new ValueError(`The total of 'appFees' is ${total} bps; the module allows at most ${limit} bps ${authenticated ? 'with a key' : 'keyless'}.`)
   }
 
   return result.length > 0 ? result : undefined

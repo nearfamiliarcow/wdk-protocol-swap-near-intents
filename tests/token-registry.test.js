@@ -149,7 +149,7 @@ describe('TokenSnapshot', () => {
     const error = catchError(() => snapshot.resolve('base', ''))
 
     expect(error).toBeInstanceOf(ValueError)
-    expect(error).toMatchObject({ message: "A token must be a non-empty string (contract address, 'native' or 1Click asset id)." })
+    expect(error).toMatchObject({ message: "A token must not be empty (contract address, 'native' or 1Click asset id)." })
   })
 
   test('skips malformed entries', () => {
@@ -221,7 +221,6 @@ describe('toOneClickChainId', () => {
     ['Ethereum', 'eth'],
     [42161, 'arb'],
     ['8453', 'base'],
-    [8453n, 'base'],
     ['bitcoin', 'btc'],
     ['solana', 'sol'],
     ['tron', 'tron'],

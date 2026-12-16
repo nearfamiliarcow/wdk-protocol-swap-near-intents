@@ -80,7 +80,7 @@ describe('OneClickClient', () => {
       const error = catchError(() => new OneClickClient({ apiKey: '  ', fetch: jest.fn() }))
 
       expect(error).toBeInstanceOf(ValueError)
-      expect(error).toMatchObject({ message: "The 'apiKey' option must be a non-empty string." })
+      expect(error).toMatchObject({ message: "The 'apiKey' option must not be empty." })
     })
 
     test.each([

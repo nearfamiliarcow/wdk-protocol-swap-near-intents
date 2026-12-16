@@ -84,11 +84,11 @@ function paymasterToken (config) {
 /**
  * Detects how an account pays network fees (D18).
  *
- * @param {unknown} account - The wallet account (possibly a policy Proxy).
+ * @param {object | undefined} account - The wallet account (possibly a policy Proxy), or undefined if none is bound.
  * @returns {AccountFeeProfile} The account's fee profile.
  */
 export function getAccountFeeProfile (account) {
-  if (account === null || account === undefined || (typeof account !== 'object' && typeof account !== 'function')) return STANDARD
+  if (account === undefined) return STANDARD
 
   const config = read(account, '_config')
 
