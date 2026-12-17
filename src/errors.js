@@ -113,6 +113,8 @@ export const NearIntentsErrorReason = {
  * @property {string} depositAddress - The 1Click deposit address the signed intent transfers to.
  * @property {string} intentDeadline - The deadline of the signed intent, as its payload writes it (RFC 3339 UTC): until then 1Click can still execute it.
  * @property {string} [correlationId] - The 1Click correlation id of the failed submission, else of the generated intent, if known.
+ * @property {import('./near-intents-swidge-protocol.js').OneClickQuoteResponse} quoteResponse - The verified quote of the spend, as on a spend result: pass the error to waitForConfidentialSettlement to see from the balance whether the spend settled.
+ * @property {import('./near-intents-swidge-protocol.js').ConfidentialBalanceEntry[]} confidentialBalanceBefore - The amounts of the origin and destination tokens in the balance read before the live quote, as on a spend result; waitForConfidentialSettlement compares with them.
  */
 
 /**
