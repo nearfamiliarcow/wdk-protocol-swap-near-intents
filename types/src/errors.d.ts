@@ -92,7 +92,7 @@ export type DepositErrorDetails = {
  * throws once the signed intent was submitted.
  */
 export type IntentErrorDetails = {
-  /** The swidge id of the spend (its deposit address), to pass to getSwidgeStatus. */
+  /** The swidge id of the spend (its deposit address); 1Click has no status for it, so check the balance. */
   id: string
   /** The 1Click deposit address the signed intent transfers to. */
   depositAddress: string

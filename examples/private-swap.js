@@ -27,7 +27,6 @@ export async function swapPrivately (nearIntents, amount) {
     toToken: BALANCE_USDC,
     fromTokenAmount: amount
   })
-  await nearIntents.waitForCompletion(result.id)
-
-  return nearIntents.getConfidentialBalances()
+  // 1Click has no status for a spend: settled once USDT is debited and USDC credited.
+  return nearIntents.waitForConfidentialSettlement(result)
 }

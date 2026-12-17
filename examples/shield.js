@@ -18,19 +18,24 @@ const TRON_USDT = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t' // USDT on Tron
 // Experimental. Shields USDT from the account's own chain into its NEAR Confidential Balance.
 // The deposit is a normal token transfer with the usual balance checks. Needs a partner key.
 export async function shieldUsdt (nearIntents, amount) {
-  // Sign in first: the quote carries the session, and the balance read needs it.
+  // Sign in first: the quote carries the session, and the balance reads need it.
   await nearIntents.authenticateConfidentialBalance()
+  const before = await nearIntents.getConfidentialBalances()
 
   const result = await nearIntents.swidge({ fromToken: USDT, toToken: USDT, fromTokenAmount: amount, toConfidentialBalance: true })
-  const { status } = await nearIntents.waitForCompletion(result.id) // 'completed' once credited
 
-  return { status, balances: await nearIntents.getConfidentialBalances() }
+  // 1Click has no status for a shield: the balance confirms it. Only reads, never resends.
+  const { status, balances } = await nearIntents.waitForConfidentialSettlement(result, { before })
+  return { status, balances } // 'SETTLED' once credited, else 'TIMEOUT'
 }
 
 // Experimental. Another account of your app pays the shield: here its Tron account sends USDT to
 // the deposit address. The NEAR Confidential Balance belongs to the account behind nearIntents,
-// which signs and sends nothing. Pay the deposit address once.
+// which only signs in to read its balance. Pay the deposit address once.
 export async function shieldFromTron (nearIntents, tronAccount, amount) {
+  await nearIntents.authenticateConfidentialBalance()
+  const before = await nearIntents.getConfidentialBalances()
+
   const deposit = await nearIntents.createShieldDeposit({
     fromChain: 'tron',
     fromToken: TRON_USDT,
@@ -40,5 +45,5 @@ export async function shieldFromTron (nearIntents, tronAccount, amount) {
   })
 
   await tronAccount.transfer({ token: deposit.fromTokenAddress, recipient: deposit.depositAddress, amount: deposit.amountIn })
-  return deposit.id // follow it with nearIntents.getSwidgeStatus(deposit.id)
+  return nearIntents.waitForConfidentialSettlement(deposit, { before })
 }
