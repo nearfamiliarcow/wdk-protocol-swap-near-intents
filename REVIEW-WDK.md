@@ -303,6 +303,14 @@ Test changes forced by the fix: the fake `/v0/auth/authenticate` of `tests/suppo
 
 Coverage on fix/nonce-salt (`npm run test:coverage`): 99.43% lines, 97.70% branches (thresholds 99 / 94); `src/intents-nonce.js` 100%. `npm test`: 1267 passed (1236 on main; 31 net added). `npm run lint`, `npm run check:types`, `npm run test:bare` and `npm run test:bare-packed` pass. No live call: the NEAR RPC and 1Click are fakes behind the injected fetch.
 
+## Mainnet finding: shield status (2026-12-17, harness test T2)
+
+For reviewers. A mainnet shield of 8 USDT from Solana worked on chain, but 1Click `GET /v0/status` answered 404 "Deposit address not found" for its deposit address, with and without the partner key, for 30 minutes. On chain, 1Click swept the deposit within 3 seconds, minted it to its per-quote account on intents.near and sent it to its private treasury with an encrypted recipient memo. So the shield was processed and the status endpoint does not show it.
+
+What this means for the module: `getSwidgeStatus(id)` and `waitForCompletion(id)` cannot confirm a shield live. Today the module throws `NoSuchElementError` for it, and `waitForCompletion` times out. Docs that say "follow a shield with `getSwidgeStatus`" are wrong for shields until 1Click changes this. Confirm a shield by reading `getConfidentialBalances()` for the credit. The mainnet harness does this: it waits 2 minutes on the status, then polls the owner balance, and records the 404 as a finding.
+
+Status: README and API-SPEC wording still to be changed after the mainnet run finishes and we know whether spend status behaves the same. A question for 1Click about the 404 is open (Tyler sends it). The offline fake used to walk every status to success, which hid this; the harness fake now answers 404 forever.
+
 ## Cannot comply
 
 These rules cannot be met without breaking a hard safety rule. The safety rule is kept; each item goes to Tether as a question.
