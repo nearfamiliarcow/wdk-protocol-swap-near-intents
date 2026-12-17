@@ -282,6 +282,27 @@ Secondary scope, the mainnet harness (not counted): the tests reviewer noted pat
 
 Coverage on shield/s7 (`npm run test:coverage`): 99.42% lines, 97.64% branches (thresholds 99 / 94). `npm test`: 1236 passed (as at shield/s6; s7 adds no repo test, see R3 above). `npm run lint`, `npm run check:types`, `npm run test:bare` and `npm run test:bare-packed` pass.
 
+## Nonce salt fix (branch fix/nonce-salt)
+
+Scope: the live sign-in bug found on mainnet on 2026-12-17 (`../triage-T1-auth401.md`). The sign-in nonce carried the hardcoded salt `e110f317`, which intents.near no longer accepts (`current_salt` is `252812b3`), so every sign-in failed with HTTP 401 `signature verification failed`. The module now reads `current_salt` from intents.near over a NEAR RPC (`confidentialBalance.nearRpcUrl`), caches it 5 minutes per fetch function and url, drops it on a refused sign-in, and throws `ProviderError` `NONCE_SALT_READ_FAILED` before signing when it cannot read it; `nonceSalt` overrides. Files checked: `git diff main..fix/nonce-salt` over `src`, `types`, `tests`, README, API-SPEC, AGENTS, CHANGELOG. Method: each pass one independent reviewer reading all six skills in full over the whole range, fixes, then a new reviewer.
+
+| Skill | Pass 1 | Pass 2 | Pass 3 | Pass 4 | Pass 5 | Fixed in |
+|---|---|---|---|---|---|---|
+| wdk-review-module | 0 | 0 | 0 | 0 | 0 | |
+| wdk-review-errors | 0 | 1 (E1, kept, see below) | 0 | 0 | 0 | |
+| wdk-review-dts | 0 | 0 | 0 | 0 | 1 (TD6 `@internal` on a typedef) | `fixes from the last WDK skill pass` |
+| wdk-review-jsdocs | 2 (R13 bare `object`, R32 rationale) | 1 (R28 tautological `@param`) | 2 (R28 `timeoutMs` and the request docs) | 0 | 1 (R28 cache wording) | `fixes from the WDK skill run` to `fixes from the last WDK skill pass` |
+| wdk-review-tests | 3 (R5, R3, R6) | 3 (R1/R2 exact payload, R3, `DUMMY_` naming) | 3 (R5, R2, R3) | 2 (R2 exact NEAR RPC calls, packed flow) | 1 (R2 exact sign-in calls) | same |
+| code-of-conduct | 2 (C001 duplicated signer, T001) | 2 (C001 duplicated fetch race, unused parameter and exports) | 1 (C001 default fetch) | 1 (C001 url check) | 0 | same |
+
+Docs against code: pass 2 found the JSON-RPC `id` and headers missing from API-SPEC and "8 hex characters" where the code needs 8 lowercase hex characters (README); pass 1 noted the README `cause` wording. All fixed. Pass 5's fixes were checked by the full suite, lint, types and both Bare runs, not by a sixth reviewer pass.
+
+Reviewer disagreement resolved by keeping the change: wdk-review-errors E1 (pass 2) says to use an enum value when one fits; a timeout or network failure of the salt read could take `ProviderErrorReason.REQUEST_TIMEOUT` or `NETWORK_ERROR`. Kept `NONCE_SALT_READ_FAILED` for every salt read failure: it is the one reason that tells the caller what to do (set `nearRpcUrl` or `nonceSalt`), the transport error stays the `cause`, and the message says timeout or request failure. Passes 3 to 5 accepted it as a recorded decision.
+
+Test changes forced by the fix: the fake `/v0/auth/authenticate` of `tests/support.js` (and of `tests/bare/packed-flow.js`) now checks like intents.near (signature per standard, signer, versioned nonce with the current salt) instead of answering any body, so a stale salt fails offline. Wallet stubs that returned a canned signature now sign with the throwaway keys (`signAsEvmWallet`); the precomputed sign-in fixtures were re-signed with the same keys; the README tests use the throwaway EVM owner for the confidential examples. The salt cache is keyed by the fetch function, so the confidential test files use a new fetch function per test.
+
+Coverage on fix/nonce-salt (`npm run test:coverage`): 99.43% lines, 97.70% branches (thresholds 99 / 94); `src/intents-nonce.js` 100%. `npm test`: 1267 passed (1236 on main; 31 net added). `npm run lint`, `npm run check:types`, `npm run test:bare` and `npm run test:bare-packed` pass. No live call: the NEAR RPC and 1Click are fakes behind the injected fetch.
+
 ## Cannot comply
 
 These rules cannot be met without breaking a hard safety rule. The safety rule is kept; each item goes to Tether as a question.
