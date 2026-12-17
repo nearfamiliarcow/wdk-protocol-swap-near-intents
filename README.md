@@ -806,7 +806,7 @@ Fee caps: `maxNetworkFeeBps` and `maxProtocolFeeBps` (config or per `swidge` cal
 | `ConfidentialSwapError` `CONFIDENTIAL_AUTH_REJECTED` | 1Click refused the signed sign-in (`signature verification failed`, `invalid nonce`, `timestamp validation failed`); the 1Click error is the `cause` | Check the device clock and `nonceSalt`; report the `correlationId` |
 | `ConfidentialSwapError` `CONFIDENTIAL_OWNER_UNSUPPORTED`, `UnsupportedOperationError` | The account cannot own a NEAR Confidential Balance (not EVM, Solana or Tron, or an ERC-4337 account) | Use an EVM, Solana or Tron account |
 | `ConfidentialSwapError` `CONFIDENTIAL_INTENT_REJECTED` | A spend (`fromConfidentialBalance`): the intent 1Click generated is not exactly the expected transfer. Nothing was signed; the quote is marked used. | Do not retry blindly. Report the `correlationId`. |
-| `ConfidentialSwapError` `CONFIDENTIAL_SIGNATURE_REJECTED` | A spend: 1Click refused the signed intent with HTTP 400 or 401 and exactly `signature verification failed`, `invalid nonce` or `timestamp validation failed`, and reports it as not executed. Has `id` and `depositAddress`. | Check `getSwidgeStatus(error.id)` first and the device clock; never sign a second intent for the same quote; get a new quote once the status shows the spend did not happen |
+| `ConfidentialSwapError` `CONFIDENTIAL_SIGNATURE_REJECTED` | A spend: 1Click refused the signed intent with HTTP 400 or 401 and exactly `signature verification failed`, `Signature verification failed`, `invalid nonce` or `timestamp validation failed`, and reports it as not executed. Has `id` and `depositAddress`. | Check `getSwidgeStatus(error.id)` first and the device clock; never sign a second intent for the same quote; get a new quote once the status shows the spend did not happen |
 | `ProviderError` `INTENT_OUTCOME_UNKNOWN` | A spend: the submission of the signed intent failed without saying whether 1Click executed it (timeout, network error, other HTTP status; `cause`). Has `id`, `depositAddress`, `correlationId`. | Check `getSwidgeStatus(error.id)` before a new spend |
 | `ProviderError` `INTENT_SIGN_FAILED` | The wallet failed to sign the sign-in message or a spend's intent, or returned a signature in an unexpected format (`cause`) | Retry, or check the wallet |
 | `SwidgeError` `SPEND_IN_PROGRESS` | A spend while another spend of the same NEAR Confidential Balance is in progress in this process. Nothing was sent. | Wait for the first spend, read the balance, then try again |
@@ -893,12 +893,14 @@ export function explain (error) {
 
 The module keeps no keys, seeds or signatures. The account and its signer stay in the wallet, and disposing them is the wallet's job (`wdk.dispose()` or the wallet manager). After that, `swidge` throws `DisposalError` before any request; `quoteSwidge` still works where the wallet can read its address, and stays dry (a wallet that refuses the fee estimate after disposal gives `SwidgeError` `ACCOUNT_DISPOSED`).
 
-Per-account values: the NEAR Confidential Balance access token, after `authenticateConfidentialBalance()`, and the in-progress mark of a spend (released when the spend settles). The token is held in memory only, keyed by the account object (a `WeakMap`) and by the `baseUrl` and a non-reversible fingerprint of the `apiKey` (never exposed), and dropped on expiry, on `clearConfidentialSession()`, and on the first use after the account is disposed through `account.dispose()` or the wallet manager (`wdk.dispose()`); that use throws `DisposalError`. With `cacheSession: false` it is never kept.
+Per-account value: the NEAR Confidential Balance access token, after `authenticateConfidentialBalance()`. It is held in memory only, keyed by the account object (a `WeakMap`) and by the `baseUrl` and a non-reversible fingerprint of the `apiKey` (never exposed), and dropped on expiry, on `clearConfidentialSession()`, and on the first use after the account is disposed through `account.dispose()` or the wallet manager (`wdk.dispose()`); that use throws `DisposalError`. With `cacheSession: false` it is never kept.
 
-Two caches are process-wide and outlive an account on purpose:
+This state is process-wide and outlives an account on purpose:
 
 - The used-deposit-address registry (one send per quote). It must outlive the account and the protocol instance, or a quote could be sent twice from a new instance. It holds deposit addresses (with memo) and expiry times only. Entries are dropped one hour after the quote deadline, and at most 10,000 are kept.
 - The 1Click token list cache. It holds public data only.
+- The spend in-progress marks: one per NEAR Confidential Balance owner id while a spend runs, shared by every account object and protocol instance with that owner id, and released when the spend settles. They hold owner ids only.
+- The session scopes: one empty marker per `baseUrl` and API key used for a NEAR Confidential Balance session, keyed by the base url and a non-reversible fingerprint of the key (never exposed). They hold no token and are kept for the life of the process.
 
 ## Migration
 
