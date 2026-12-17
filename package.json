@@ -87,7 +87,9 @@
     ],
     "moduleNameMapper": {
       "^@defuse-protocol/wdk-protocol-swidge-near-intents$": "<rootDir>/tests/readme/package.js",
-      "^@tetherto/wdk-wallet-evm$": "<rootDir>/tests/readme/wallet-evm.js"
+      "^@tetherto/wdk-wallet-evm$": "<rootDir>/tests/readme/wallet-evm.js",
+      "^@tetherto/wdk-wallet-solana$": "<rootDir>/tests/readme/wallet-solana.js",
+      "^@tetherto/wdk-wallet-tron$": "<rootDir>/tests/readme/wallet-tron.js"
     }
   },
   "standard": {
