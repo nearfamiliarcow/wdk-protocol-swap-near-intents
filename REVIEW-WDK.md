@@ -353,6 +353,17 @@ For reviewers. At 21:05 UTC a sign-in failed with `ProviderError` `NONCE_SALT_RE
 
 Fixed on branch fix/salt-rpc (see "NEAR RPC fallback for the salt read" in `PLAN-AUDIT.md`): the default is the ordered list `https://rpc.fastnear.com`, `https://rpc.mainnet.near.org`; `nearRpcUrl` also takes a list of 1 to 5. The read is a read-only view call, so on HTTP 429, 5xx, a timeout or a network error a url is retried once after `retryDelayMs` (at most 1 s) and then the next url is tried, each url within an equal share of `timeoutMs`. A malformed answer or another status still fails closed at once, and there is still no fallback salt. The error lists the origin of each url tried and each outcome. The 5 minute cache (now per fetch and url list) and its drop on a refused sign-in are unchanged. We could not check NEAR's current list of recommended public RPCs; the docs tell production integrators to set their own. Open: the live retest of T12 with the repacked module.
 
+## Design note for reviewers: one owner per wallet (branch feat/canonical-owner, 2026-12-17)
+
+For reviewers. Approved by Tyler on 2026-12-17. Full text: `DESIGN-OWNER.md` (not published) and API-SPEC 11.1.1.
+
+- Problem: WDK registers this protocol per chain, so each account owned its own NEAR Confidential Balance, and a user on EVM and Solana had two. The goal is one private balance per wallet.
+- M8 (sign only with the constructor's account, no second signer) decides the mechanism. WDK core builds each protocol with its own account and config only (`_buildProtocol`), so the protocol cannot reach sibling accounts, and holding one would make it a second signer. The owner is therefore a public reference in the config, `confidentialBalance.owner` (`{ accountId, family, index, blockchain }`), chosen once by the new exported function `resolveConfidentialOwner(wdk, { blockchains, owner? })`, which reads accounts through WDK's public `getAccount` and the owner's address only.
+- Each instance compares the reference with its bound account. The owner's instance signs as before. Every other instance shields into the owner's balance (its own deposit send, as before), answers `getConfidentialAccountId` with the owner id, reads the balance with the owner account's session (same scope only), and refuses sign-in and spends with `ConfidentialSwapError` `CONFIDENTIAL_NOT_OWNER` before any request. No instance ever signs for an account it was not constructed with.
+- Errors (M3, E-rules): `resolveConfidentialOwner` is a module-added function, so it throws its own `WdkError` subclasses: `ValueError`, `ConfidentialSwapError` `CONFIDENTIAL_OWNER_UNSUPPORTED`, WDK errors of the wallet unchanged, other wallet failures as `ProviderError` `OWNER_READ_FAILED` with the `cause`. `quoteSwidge` and `swidge` throw the new reason on `ConfidentialSwapError`, a `ProviderError` subclass they already declare. Every new `@throws` has a test (`tests/confidential-owner.test.js`) through the public API only.
+- Types (TD1): `types/src/confidential-owner.d.ts` written by hand, exported from `types/index.d.ts`; `tests/types/usage.ts` passes a real `WDK` instance as the wallet.
+- Without `owner`, behaviour is unchanged (every earlier test passes as is).
+
 ## Cannot comply
 
 These rules cannot be met without breaking a hard safety rule. The safety rule is kept; each item goes to Tether as a question.
