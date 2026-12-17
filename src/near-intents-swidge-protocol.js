@@ -234,7 +234,7 @@ import {
  * @property {AppFeeOption[]} [appFees] - The app fees charged on every swidge; in total at most 475 bps keyless and 500 bps with 'apiKey', 'baseUrl' or 'quoteProvider'.
  * @property {string | number} [fromChain] - The source chain: a WDK blockchain name ('arbitrum'), a 1Click chain id ('arb') or an EVM chain id (42161) (default: detected from the account).
  * @property {number} [defaultSlippage] - The slippage tolerance, as a decimal from 0 to below 1 (default: 0.01, i.e. 1%).
- * @property {number} [deadlineMs] - How long the deposit address of a live quote accepts deposits, in ms, a positive integer (default: 30 minutes; 2 hours for Bitcoin-family source chains).
+ * @property {number} [deadlineMs] - How long the deposit address of a live quote accepts deposits, in ms, a positive integer (default: 30 minutes; 2 hours for Bitcoin-family source chains). For a spend from the NEAR Confidential Balance, 1Click adds 72 hours to the requested deadline and writes the result into the intent.
  * @property {number} [quoteWaitingTimeMs] - How long 1Click waits for solver quotes, in ms, a non-negative integer (default: the 1Click default).
  * @property {boolean} [confidential] - True for confidential ('basic') swaps, false for public ones (default: true with 'apiKey', 'baseUrl' or 'quoteProvider', false otherwise).
  * @property {'EXACT_INPUT' | 'FLEX_INPUT'} [swapType] - The swap type of swidges with 'fromTokenAmount' (default: 'EXACT_INPUT').
@@ -245,7 +245,7 @@ import {
  * @property {number | bigint} [maxNetworkFeeBps] - The max. network fee of a swidge, in bps of the input amount (default: no cap).
  * @property {number | bigint} [maxProtocolFeeBps] - The max. protocol fee of a swidge, in bps of the input amount (default: no cap).
  * @property {string} [quoteSigningPublicKey] - The 1Click quote signing public key, 'ed25519:<base58>' (default: the key of the 1Click SDK).
- * @property {number} [maxQuoteAgeMs] - The max. age of a live quote when its deposit is sent, in ms, a positive integer (default: 120000).
+ * @property {number} [maxQuoteAgeMs] - The max. age of a live quote when its deposit is sent or, for a spend from the NEAR Confidential Balance, when its intent is signed, in ms, a positive integer (default: 120000). For a spend this, not the intent deadline (about 72 hours), keeps the quoted price fresh.
  * @property {number} [maxAmountFeeMultiplier] - The multiple of the network fee estimate a max. send keeps for gas, from 1 to 100 (default: 1.5).
  * @property {NearIntentsConfidentialBalanceConfig} [confidentialBalance] - The settings of the account's NEAR Confidential Balance session (default: the default of each setting).
  * @see https://docs.near-intents.org/integration/distribution-channels/1click-api/authentication
@@ -653,8 +653,11 @@ import {
 /** The default slippage tolerance: 1%. */
 const DEFAULT_SLIPPAGE = 0.01
 
+// For a spend from the NEAR Confidential Balance this is the price freshness check: 1Click may
+// execute the signed intent until its deadline, about 72 hours ahead (mainnet T4).
+
 /**
- * Default max. age of a quote when its deposit is sent: 2 minutes.
+ * Default max. age of a quote when its deposit is sent or its spend intent is signed: 2 minutes.
  *
  * @internal
  */

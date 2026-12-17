@@ -1311,6 +1311,37 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate])
       })
 
+      // Mainnet T4: the intent deadline is about 72 hours out, so 'maxQuoteAgeMs', not the intent
+      // deadline, keeps the quoted price fresh. A caller may set it shorter than the default.
+      test("should throw a QuoteExpiredError 'QUOTE_STALE' for a T4-shaped spend once the quote is older than a shorter 'maxQuoteAgeMs', and sign nothing", async () => {
+        routeSpend({
+          generateIntent: () => {
+            jest.setSystemTime(NOW + 31_000)
+            return generateIntentResponse(spendPayload(liveQuote, EVM.accountId))
+          }
+        })
+        const protocol = createProtocol(await signedInOwner(), { maxQuoteAgeMs: 30_000 })
+
+        await expectRejection(protocol.swidge(WITHDRAW), QuoteExpiredError, {
+          reason: 'QUOTE_STALE',
+          message: `The 1Click quote is 31 s old, more than 'maxQuoteAgeMs' (30000 ms). (correlationId: ${LIVE_QUOTE.correlationId}) Nothing was sent; request a new quote.`
+        })
+        expect(signMock).not.toHaveBeenCalled()
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate])
+      })
+
+      test("should throw a QuoteExpiredError 'QUOTE_STALE' before the intent for a spend quote signed more than 'maxQuoteAgeMs' ago", async () => {
+        routeSpend({ quote: (request) => (liveQuote = quoteResponse(request, { depositAddress: nextSpendDepositAddress(), timestamp: new Date(NOW - 121_000).toISOString() })) })
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectRejection(protocol.swidge(WITHDRAW), QuoteExpiredError, {
+          reason: 'QUOTE_STALE',
+          message: `The 1Click quote is 121 s old, more than 'maxQuoteAgeMs' (120000 ms). (correlationId: ${LIVE_QUOTE.correlationId}) Nothing was sent; request a new quote.`
+        })
+        expect(signMock).not.toHaveBeenCalled()
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote])
+      })
+
       test('should throw a QuoteAlreadyUsedError for a deposit address this process already used, before the intent', async () => {
         const DUMMY_DEPOSIT_ADDRESS = nextSpendDepositAddress()
         routeSpend({ quote: (request) => (liveQuote = quoteResponse(request, { depositAddress: DUMMY_DEPOSIT_ADDRESS })) })

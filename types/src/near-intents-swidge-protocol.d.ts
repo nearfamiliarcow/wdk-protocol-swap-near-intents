@@ -179,7 +179,7 @@ export type NearIntentsSwidgeProtocolConfig = {
   fromChain?: string | number
   /** The slippage tolerance, as a decimal from 0 to below 1 (default: 0.01, i.e. 1%). */
   defaultSlippage?: number
-  /** How long the deposit address of a live quote accepts deposits, in ms, a positive integer (default: 30 minutes; 2 hours for Bitcoin-family source chains). */
+  /** How long the deposit address of a live quote accepts deposits, in ms, a positive integer (default: 30 minutes; 2 hours for Bitcoin-family source chains). For a spend from the NEAR Confidential Balance, 1Click adds 72 hours to the requested deadline and writes the result into the intent. */
   deadlineMs?: number
   /** How long 1Click waits for solver quotes, in ms, a non-negative integer (default: the 1Click default). */
   quoteWaitingTimeMs?: number
@@ -201,7 +201,7 @@ export type NearIntentsSwidgeProtocolConfig = {
   maxProtocolFeeBps?: number | bigint
   /** The 1Click quote signing public key, 'ed25519:<base58>' (default: the key of the 1Click SDK). */
   quoteSigningPublicKey?: string
-  /** The max. age of a live quote when its deposit is sent, in ms, a positive integer (default: 120000). */
+  /** The max. age of a live quote when its deposit is sent or, for a spend from the NEAR Confidential Balance, when its intent is signed, in ms, a positive integer (default: 120000). For a spend this, not the intent deadline (about 72 hours), keeps the quoted price fresh. */
   maxQuoteAgeMs?: number
   /** The multiple of the network fee estimate a max. send keeps for gas, from 1 to 100 (default: 1.5). */
   maxAmountFeeMultiplier?: number
