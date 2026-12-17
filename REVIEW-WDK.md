@@ -27,6 +27,8 @@ Branch `shield/s5` (NEAR Confidential Balance red-team fixes, 2026-12-16): the s
 
 Branch `shield/s7` (docs match the code, 2026-12-16): the six skills were run over everything changed in s5, s6 and s7 by six independent reviewers, then rechecked twice; 9, then 1, then 0 findings; see "NEAR Confidential Balance s7" below. M18 stays Cannot comply.
 
+Branch `fix/nonce-salt`, intent deadline fix (mainnet T4, 2026-12-17): the six skills were run on every file the fix changed, four passes by independent reviewers (8, 10, 4, then 3 findings counting docs against code, none in module, errors or dts); see "Intent deadline fix" below.
+
 Known upstream issue, being fixed by 1Click: quotes with Bitcoin on either side fail the 1Click signature check. The module keeps the check fail-closed and has no Bitcoin exception. This is not counted as a module violation.
 
 ## wdk-review-module
@@ -310,6 +312,23 @@ For reviewers. A mainnet shield of 8 USDT from Solana worked on chain, but 1Clic
 What this means for the module: `getSwidgeStatus(id)` and `waitForCompletion(id)` cannot confirm a shield live. Today the module throws `NoSuchElementError` for it, and `waitForCompletion` times out. Docs that say "follow a shield with `getSwidgeStatus`" are wrong for shields until 1Click changes this. Confirm a shield by reading `getConfidentialBalances()` for the credit. The mainnet harness does this: it waits 2 minutes on the status, then polls the owner balance, and records the 404 as a finding.
 
 Status: README and API-SPEC wording still to be changed after the mainnet run finishes and we know whether spend status behaves the same. A question for 1Click about the 404 is open (Tyler sends it). The offline fake used to walk every status to success, which hid this; the harness fake now answers 404 forever.
+
+## Intent deadline fix (branch fix/nonce-salt, mainnet T4)
+
+Scope: `git diff 281e6eb..HEAD` over `src`, `types`, `tests`, README, API-SPEC, AGENTS, CHANGELOG, PLAN-AUDIT (see the next section for the finding). Method as for the nonce salt fix: each pass one new independent reviewer reading all six skills in full over the whole range, then fixes.
+
+| Skill | Pass 1 | Pass 2 | Pass 3 | Pass 4 | Fixed in |
+|---|---|---|---|---|---|
+| wdk-review-module | 0 | 0 | 0 | 0 | |
+| wdk-review-errors | 0 | 0 | 0 | 0 | |
+| wdk-review-dts | 0 | 0 | 0 | 0 | |
+| wdk-review-jsdocs | 1 (R32 rationale in the `maxIntentLifetimeMs` typedef) | 2 (R32 behaviour on the `deadlineMs` typedef; run id in comments) | 2 (R25 inline object in a typedef; run id in the shipped CHANGELOG) | 0 | `fixes from the WDK skill pass` to `fixes from the third WDK skill pass` |
+| wdk-review-tests | 3 (R1 type-only assertion, R6 partial result, R3 two stale-quote tests) | 3 (R3 duplicate row, jargon in names, nonce filler comment) | 2 (`DUMMY_` prefix, R3 fake-output assertions) | 3 (R3 duplicate test and row, `DUMMY_` prefix) | same, and `fixes from the fourth WDK skill pass` |
+| code-of-conduct | 1 (P001, kept: one branch is Tyler's decision) | 1 (C001 duplicated typedef; reverted in pass 3 for R25) | 0 | 0 | |
+
+Docs against code: pass 1 found the README error table without `intentDeadline` and an unclear message ("can execute twice", now "next to the first"); pass 2 found run ids in API-SPEC, two "not yet tested live" lines, and a PLAN-AUDIT row and test name out of date. All fixed. Pass 4's fixes were checked by the full suite, lint, types and both Bare runs, not by a fifth reviewer pass.
+
+Coverage (`npm run test:coverage`): 99.44% lines, 97.70% branches (thresholds 99 / 94); `src/confidential-intent.js` and `src/intents-nonce.js` 100%. `npm test`: 1278 passed (1267 before; 11 net added). `npm run lint`, `npm run check:types`, `npm run test:bare` and `npm run test:bare-packed` pass. `npm audit --omit=dev`: 0 vulnerabilities; the full audit lists 28 in dev tooling only (jest and standard via `glob`, `ethers` via `@tetherto/wdk-wallet-evm`), unchanged by this branch. No live call.
 
 ## Mainnet finding: spend intent deadline (2026-12-17, harness test T4)
 
