@@ -234,7 +234,7 @@ import {
  * @property {AppFeeOption[]} [appFees] - The app fees charged on every swidge; in total at most 475 bps keyless and 500 bps with 'apiKey', 'baseUrl' or 'quoteProvider'.
  * @property {string | number} [fromChain] - The source chain: a WDK blockchain name ('arbitrum'), a 1Click chain id ('arb') or an EVM chain id (42161) (default: detected from the account).
  * @property {number} [defaultSlippage] - The slippage tolerance, as a decimal from 0 to below 1 (default: 0.01, i.e. 1%).
- * @property {number} [deadlineMs] - How long the deposit address of a live quote accepts deposits, in ms, a positive integer (default: 30 minutes; 2 hours for Bitcoin-family source chains). For a spend from the NEAR Confidential Balance, 1Click adds 72 hours to the requested deadline and writes the result into the intent.
+ * @property {number} [deadlineMs] - How long the deposit address of a live quote accepts deposits, in ms, a positive integer (default: 30 minutes; 2 hours for Bitcoin-family source chains).
  * @property {number} [quoteWaitingTimeMs] - How long 1Click waits for solver quotes, in ms, a non-negative integer (default: the 1Click default).
  * @property {boolean} [confidential] - True for confidential ('basic') swaps, false for public ones (default: true with 'apiKey', 'baseUrl' or 'quoteProvider', false otherwise).
  * @property {'EXACT_INPUT' | 'FLEX_INPUT'} [swapType] - The swap type of swidges with 'fromTokenAmount' (default: 'EXACT_INPUT').
@@ -654,7 +654,7 @@ import {
 const DEFAULT_SLIPPAGE = 0.01
 
 // For a spend from the NEAR Confidential Balance this is the price freshness check: 1Click may
-// execute the signed intent until its deadline, about 72 hours ahead (mainnet T4).
+// execute the signed intent until its deadline, about 72 hours ahead (seen on mainnet, 2026-12-17).
 
 /**
  * Default max. age of a quote when its deposit is sent or its spend intent is signed: 2 minutes.

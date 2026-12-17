@@ -179,7 +179,7 @@ export type NearIntentsSwidgeProtocolConfig = {
   fromChain?: string | number
   /** The slippage tolerance, as a decimal from 0 to below 1 (default: 0.01, i.e. 1%). */
   defaultSlippage?: number
-  /** How long the deposit address of a live quote accepts deposits, in ms, a positive integer (default: 30 minutes; 2 hours for Bitcoin-family source chains). For a spend from the NEAR Confidential Balance, 1Click adds 72 hours to the requested deadline and writes the result into the intent. */
+  /** How long the deposit address of a live quote accepts deposits, in ms, a positive integer (default: 30 minutes; 2 hours for Bitcoin-family source chains). */
   deadlineMs?: number
   /** How long 1Click waits for solver quotes, in ms, a non-negative integer (default: the 1Click default). */
   quoteWaitingTimeMs?: number

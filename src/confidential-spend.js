@@ -57,6 +57,7 @@ import { errorMessage, findOptional, impliedSwapType } from './utils.js'
 /** @typedef {import('./one-click-client.js').OneClickToken} OneClickToken */
 /** @typedef {import('./confidential-signers.js').ConfidentialOwner} ConfidentialOwner */
 /** @typedef {import('./errors.js').IntentErrorDetails} IntentErrorDetails */
+/** @typedef {import('./confidential-intent.js').VerifiedIntent} VerifiedIntent */
 
 /**
  * The swidge options a spend from a NEAR Confidential Balance refuses or requires, as far as the
@@ -116,13 +117,12 @@ import { errorMessage, findOptional, impliedSwapType } from './utils.js'
  */
 
 /**
- * The unsigned intent of a spend, verified and ready to sign.
+ * The unsigned intent of a spend, verified and ready to sign: the payload string and its deadline
+ * (until then 1Click can execute the signed intent), and the 1Click correlation id of the
+ * generation, if any.
  *
  * @internal
- * @typedef {Object} VerifiedSpendIntent
- * @property {string} payload - The exact payload string 1Click generated, to sign as is.
- * @property {string} deadline - The payload deadline, as the payload writes it: until then 1Click can execute the signed intent.
- * @property {string} [correlationId] - The 1Click correlation id of the generation, if any.
+ * @typedef {VerifiedIntent & { correlationId?: string }} VerifiedSpendIntent
  */
 
 /**

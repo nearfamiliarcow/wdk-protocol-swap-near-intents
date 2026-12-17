@@ -697,12 +697,9 @@ describe('NearIntentsSwidgeProtocol', () => {
       ])
     })
 
-    // Mainnet T4 (2026-12-17): 1Click writes the quote deadline, the requested deadline plus 72
-    // hours, into the intent. Before the fix the 10-minute default cap refused it.
     test.each([
       ["'intents.near' as the verifying contract", { verifying_contract: 'intents.near' }, {}],
       ["'intents.far' as the verifying contract", { verifying_contract: 'intents.far' }, {}],
-      ['a deadline equal to the quote deadline, 72 hours 30 minutes from now, with the default cap', { deadline: SPEND_QUOTE_DEADLINE }, {}],
       ['a deadline one second from now', { deadline: '2026-12-16T12:00:01.000Z' }, {}],
       ["a deadline exactly 'maxIntentLifetimeMs' from now", { deadline: '2026-12-16T12:01:00.000Z' }, { maxIntentLifetimeMs: 60_000 }],
       // Red-team F9: only an empty memo passes now (before s5 'dummy-memo' did).
@@ -925,7 +922,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       // Mainnet T4 (2026-12-17): requested deadline NOW + 30 minutes, quote deadline, intent
       // deadline and nonce deadline all NOW + 72 hours 30 minutes. The 10-minute cap refused it.
-      test('should sign the intent of a T4-shaped spend under the default configuration: quote, intent and nonce deadline 72 hours 30 minutes from now', async () => {
+      test('should sign an intent dated at the quote deadline, 72 hours after the requested one, under the default cap', async () => {
         const protocol = createProtocol(await signedInOwner())
 
         const result = await protocol.swidge(WITHDRAW)
@@ -937,12 +934,11 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(Buffer.from(payload.nonce, 'base64').readBigUInt64LE(9)).toBe(BigInt(Date.parse(SPEND_QUOTE_DEADLINE)) * 1_000_000n)
         expect(signMock).toHaveBeenCalledTimes(1)
         expect(signMock).toHaveBeenCalledWith(generatedPayload())
-        expect(postedBodies(fetchMock, '/v0/submit-intent')).toHaveLength(1)
         expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate, URL_OF.submit])
         expect(result).toEqual(spendResult(liveQuote))
       })
 
-      test("should refuse the intent of a T4-shaped spend with a 'maxIntentLifetimeMs' of 600000, and sign nothing", async () => {
+      test("should refuse an intent dated at the quote deadline with a 'maxIntentLifetimeMs' of 600000, and sign nothing", async () => {
         const protocol = createProtocol(await signedInOwner(), { confidentialBalance: { maxIntentLifetimeMs: 600_000 } })
 
         await expectRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, {
@@ -1304,7 +1300,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       test.each([
         ['the default', {}, 121_000, "121 s old, more than 'maxQuoteAgeMs' (120000 ms)"],
         ['a shorter', { maxQuoteAgeMs: 30_000 }, 31_000, "31 s old, more than 'maxQuoteAgeMs' (30000 ms)"]
-      ])("should throw a QuoteExpiredError 'QUOTE_STALE' if the quote of a T4-shaped spend grew older than %s 'maxQuoteAgeMs' while the intent was generated, and sign nothing", async (_, config, ageMs, age) => {
+      ])("should throw a QuoteExpiredError 'QUOTE_STALE' if the quote grew older than %s 'maxQuoteAgeMs' while the intent was generated, and sign nothing", async (_, config, ageMs, age) => {
         routeSpend({
           generateIntent: () => {
             jest.setSystemTime(NOW + ageMs)

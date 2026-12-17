@@ -60,7 +60,7 @@ import { asRecord, isRecord } from './utils.js'
  */
 
 // 1Click writes the quote deadline into the intent it generates. For a CONFIDENTIAL_INTENTS
-// deposit that is the requested deadline plus 72 hours (mainnet T4, 2026-12-17), and the docs
+// deposit that is the requested deadline plus 72 hours (seen on mainnet, 2026-12-17), and the docs
 // allow up to 96 hours. The quote deadline rule is what binds the intent; this cap only refuses a
 // deadline beyond 1Click's documented maximum. A caller may set a lower cap, but then every
 // 1Click spend is refused until 1Click shortens its deadline. Price freshness is 'maxQuoteAgeMs'.

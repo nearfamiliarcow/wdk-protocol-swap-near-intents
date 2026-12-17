@@ -406,9 +406,10 @@ const NONCE_RANDOM_LENGTH = 7
 
 // Before s5 the nonce was the bytes 0 to 31, which the nonce check refuses (red-team F8).
 /**
- * Builds the nonce of a generated intent, as 1Click lays it out: the versioned nonce header, the
- * deadline (u64 little endian, ns), the start time NOW (ns) and the dummy bytes 1 to 7. A deadline
- * that is not a date string (the refusal tests) gives a deadline field of 0.
+ * Builds the nonce of a generated intent: the versioned nonce header, the deadline (u64 little
+ * endian, ns), then filler the module does not read (NOW in ns and the bytes 1 to 7; 1Click's
+ * nonce had random bytes there on mainnet). A deadline that is not a date string (the refusal
+ * tests) gives a deadline field of 0.
  *
  * @param {unknown} deadline - The deadline to write into the nonce, as an RFC 3339 string.
  */
