@@ -88,8 +88,12 @@ const NONCE_RANDOM_LENGTH = 7
  */
 export const NONCE_OFFSET = Object.freeze({ version: 4, salt: 5, deadline: 9, start: 17, random: 25 })
 
-/** Nanoseconds per millisecond. */
-const NS_PER_MS = 1_000_000n
+/**
+ * Nanoseconds per millisecond.
+ *
+ * @internal
+ */
+export const NS_PER_MS = 1_000_000n
 
 /** The verifying contract of the authentication payload. */
 const AUTH_VERIFYING_CONTRACT = 'intents.near'

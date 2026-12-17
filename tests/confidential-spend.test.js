@@ -818,6 +818,17 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       const TOKEN = `imt:${CONFIDENTIAL_TREASURY}:${NEAR_USDT_ASSET}`
 
+      /** NOW and SPEND_QUOTE_DEADLINE in ns since epoch. */
+      const NOW_NS = BigInt(NOW) * 1_000_000n
+      const DEADLINE_NS = BigInt(Date.parse(SPEND_QUOTE_DEADLINE)) * 1_000_000n
+
+      /** The nonce of the expected transfer with its deadline field (bytes 9 to 16, u64 little endian) set to `deadlineNs`. */
+      function nonceWithDeadline (deadlineNs) {
+        const bytes = Buffer.from(intentNonce(SPEND_QUOTE_DEADLINE), 'base64')
+        bytes.writeBigUInt64LE(deadlineNs, 9)
+        return bytes.toString('base64')
+      }
+
       test.each([
         ['not valid JSON', () => '{"intents":', () => 'the payload is not valid JSON'],
         ['a JSON array, not an object', () => '[]', () => 'the payload is not a JSON object'],
@@ -846,6 +857,11 @@ describe('NearIntentsSwidgeProtocol', () => {
         ['a nonce of the bytes 0 to 31', changed(payload => { payload.nonce = Buffer.from(Array.from({ length: 32 }, (_, index) => index)).toString('base64') }), () => 'the nonce is not a versioned intents nonce (magic 5628f6c6, version 0)'],
         ['a nonce with the magic and version 1', changed(payload => { const bytes = Buffer.from(payload.nonce, 'base64'); bytes[4] = 1; payload.nonce = bytes.toString('base64') }), () => 'the nonce is not a versioned intents nonce (magic 5628f6c6, version 0)'],
         ['a nonce with the last magic byte changed', changed(payload => { const bytes = Buffer.from(payload.nonce, 'base64'); bytes[3] = 0xc7; payload.nonce = bytes.toString('base64') }), () => 'the nonce is not a versioned intents nonce (magic 5628f6c6, version 0)'],
+        // Red-team F8: the deadline in the nonce must not be after the payload deadline.
+        ['a nonce deadline 1 ms after the payload deadline', changed(payload => { payload.nonce = intentNonce('2026-12-19T12:30:00.001Z') }), () => `the nonce deadline 2026-12-19T12:30:00.001Z is after the payload deadline ${SPEND_QUOTE_DEADLINE}`],
+        ['a nonce deadline 1 ns after the payload deadline', changed(payload => { payload.nonce = nonceWithDeadline(DEADLINE_NS + 1n) }), () => `the nonce deadline 2026-12-19T12:30:00.000000001Z is after the payload deadline ${SPEND_QUOTE_DEADLINE}`],
+        ['the largest nonce deadline', changed(payload => { payload.nonce = nonceWithDeadline(2n ** 64n - 1n) }), () => `the nonce deadline 2554-07-21T23:34:33.709551615Z is after the payload deadline ${SPEND_QUOTE_DEADLINE}`],
+        ['a nonce deadline 1 ns after a payload deadline with a fraction of 9 digits', changed(payload => { payload.deadline = '2026-12-16T12:05:00.123456789Z'; payload.nonce = nonceWithDeadline(NOW_NS + 300_123_456_790n) }), () => 'the nonce deadline 2026-12-16T12:05:00.123456790Z is after the payload deadline 2026-12-16T12:05:00.123456789Z'],
         ['another receiver', changed(payload => { payload.intents[0].receiver_id = 'dummy-other.near' }), (quote) => `the receiver 'dummy-other.near' is not the quote's deposit address '${quote.quote.depositAddress}'`],
         ['a second token', changed(payload => { payload.intents[0].tokens[`imt:${CONFIDENTIAL_TREASURY}:${NEAR_USDC_ASSET}`] = '1' }), () => `the transfer must move exactly one token, '${TOKEN}'`],
         ['no token', changed(payload => { payload.intents[0].tokens = {} }), () => `the transfer must move exactly one token, '${TOKEN}'`],
@@ -975,6 +991,24 @@ describe('NearIntentsSwidgeProtocol', () => {
         })
         expect(signMock).not.toHaveBeenCalled()
         expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate])
+      })
+
+      // Not after, rather than equal: an earlier nonce deadline from 1Click does not break spends.
+      test.each([
+        ['equal to the payload deadline', () => DEADLINE_NS, SPEND_QUOTE_DEADLINE],
+        ['1 ns before the payload deadline', () => DEADLINE_NS - 1n, SPEND_QUOTE_DEADLINE],
+        ['1 hour before the payload deadline', () => DEADLINE_NS - 3_600_000_000_000n, SPEND_QUOTE_DEADLINE],
+        ['equal to a payload deadline with a fraction of 9 digits', () => NOW_NS + 300_123_456_789n, '2026-12-16T12:05:00.123456789Z']
+      ])('should sign an intent with a nonce deadline %s', async (_, deadlineNs, deadline) => {
+        const intentOf = (quote) => spendPayload(quote, EVM.accountId, { deadline, nonce: nonceWithDeadline(deadlineNs()) })
+        routeSpend({ generateIntent: () => generateIntentResponse(intentOf(liveQuote)) })
+        const protocol = createProtocol(await signedInOwner())
+
+        const result = await protocol.swidge(WITHDRAW)
+
+        expect(signMock).toHaveBeenCalledTimes(1)
+        expect(signMock).toHaveBeenCalledWith(JSON.stringify(intentOf(liveQuote)))
+        expect(result).toEqual(spendResult(liveQuote))
       })
 
       // Red-team F1: the payloads of hostile-payloads.json repeat a key; the last copy of each is
