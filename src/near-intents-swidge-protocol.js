@@ -259,7 +259,7 @@ import {
  * @typedef {Object} NearIntentsConfidentialBalanceConfig
  * @property {number} [sessionDeadlineMs] - How long the signed authentication payload is valid, in ms, an integer from 1 to 3600000 (default: 300000).
  * @property {string} [nonceSalt] - The intents.near salt written into the payload nonce, as 8 hex characters; set, it skips the NEAR RPC read (default: the current salt of intents.near, read from 'nearRpcUrl' at sign-in and cached for 5 minutes).
- * @property {string} [nearRpcUrl] - The NEAR RPC the current salt of intents.near is read from (view 'current_salt'), an https url without credentials (default: 'https://rpc.mainnet.near.org').
+ * @property {string | string[]} [nearRpcUrl] - The NEAR RPC the current salt of intents.near is read from (view 'current_salt'): an https url without credentials, or a list of 1 to 5, tried in order; a url that answers HTTP 429 or 5xx, times out or cannot be reached is retried once, then the next is tried (default: ['https://rpc.fastnear.com', 'https://rpc.mainnet.near.org']).
  * @property {boolean} [cacheSession] - True to keep the access token in memory per account until it expires; false to sign a new session for every balance read and keep no token (default: true).
  * @property {number} [maxIntentLifetimeMs] - The longest time from now to the deadline of a spend intent the account signs, in ms, an integer from 1 to 345600000; a later deadline is refused, and so is one after the quote deadline (default: 345600000, 96 hours).
  * @property {ConfidentialVerifyingContract[]} [verifyingContracts] - The verifying contracts a spend intent may name, a non-empty list; any other is refused (default: ['intents.near', 'intents.far']).
@@ -913,8 +913,9 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'confidentialBalance.nonceSalt' is not 8 hex characters.
    * @throws {ValueError} If 'confidentialBalance.maxIntentLifetimeMs' is not an integer from 1 to 345600000.
    * @throws {ValueError} If 'confidentialBalance.verifyingContracts' is empty.
-   * @throws {ValueError} If 'confidentialBalance.nearRpcUrl' is not a valid https url.
-   * @throws {ValueError} If 'confidentialBalance.nearRpcUrl' contains credentials.
+   * @throws {ValueError} If 'confidentialBalance.nearRpcUrl' is an empty list or lists more than 5 urls.
+   * @throws {ValueError} If 'confidentialBalance.nearRpcUrl' is, or lists, a url that is not a valid https url.
+   * @throws {ValueError} If 'confidentialBalance.nearRpcUrl' is, or lists, a url that contains credentials.
    */
 
   /**
@@ -943,8 +944,9 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'confidentialBalance.nonceSalt' is not 8 hex characters.
    * @throws {ValueError} If 'confidentialBalance.maxIntentLifetimeMs' is not an integer from 1 to 345600000.
    * @throws {ValueError} If 'confidentialBalance.verifyingContracts' is empty.
-   * @throws {ValueError} If 'confidentialBalance.nearRpcUrl' is not a valid https url.
-   * @throws {ValueError} If 'confidentialBalance.nearRpcUrl' contains credentials.
+   * @throws {ValueError} If 'confidentialBalance.nearRpcUrl' is an empty list or lists more than 5 urls.
+   * @throws {ValueError} If 'confidentialBalance.nearRpcUrl' is, or lists, a url that is not a valid https url.
+   * @throws {ValueError} If 'confidentialBalance.nearRpcUrl' is, or lists, a url that contains credentials.
    */
 
   /**
@@ -973,8 +975,9 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'confidentialBalance.nonceSalt' is not 8 hex characters.
    * @throws {ValueError} If 'confidentialBalance.maxIntentLifetimeMs' is not an integer from 1 to 345600000.
    * @throws {ValueError} If 'confidentialBalance.verifyingContracts' is empty.
-   * @throws {ValueError} If 'confidentialBalance.nearRpcUrl' is not a valid https url.
-   * @throws {ValueError} If 'confidentialBalance.nearRpcUrl' contains credentials.
+   * @throws {ValueError} If 'confidentialBalance.nearRpcUrl' is an empty list or lists more than 5 urls.
+   * @throws {ValueError} If 'confidentialBalance.nearRpcUrl' is, or lists, a url that is not a valid https url.
+   * @throws {ValueError} If 'confidentialBalance.nearRpcUrl' is, or lists, a url that contains credentials.
    */
   constructor (account, config = {}) {
     // The API key never reaches this._config: it lives only in the client's private field.
@@ -1977,7 +1980,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @returns {ConfidentialRequest} The request context.
    */
   _confidentialRequest (method) {
-    const saltSource = { fetch: resolveFetch(this._config.fetch), cacheScope: this._cacheScope, timeoutMs: this._client.timeoutMs }
+    const saltSource = { fetch: resolveFetch(this._config.fetch), cacheScope: this._cacheScope, timeoutMs: this._client.timeoutMs, retryDelayMs: this._client.retryDelayMs }
     return { account: this._account, client: this._client, settings: this._config.confidentialBalance ?? {}, saltSource, method }
   }
 

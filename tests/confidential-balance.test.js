@@ -29,6 +29,7 @@ import {
   DEFAULT_BASE_URL,
   DUMMY_API_KEY,
   DUMMY_CURRENT_SALT,
+  NEAR_RPC_FALLBACK_URL,
   NEAR_RPC_URL,
   STALE_SALT,
   evmSignedData,
@@ -165,9 +166,9 @@ function createProtocol (account, config = {}) {
   return new NearIntentsSwidgeProtocol(account, { fetch: testFetch, retryDelayMs: 0, ...config })
 }
 
-/** The fetch calls to 1Click: every call but the salt reads of the NEAR RPC. */
+/** The fetch calls to 1Click: every call but the salt reads of the default NEAR RPCs. */
 function oneClickCalls () {
-  return fetchMock.mock.calls.filter(([url]) => url !== NEAR_RPC_URL)
+  return fetchMock.mock.calls.filter(([url]) => url !== NEAR_RPC_URL && url !== NEAR_RPC_FALLBACK_URL)
 }
 
 /** Asserts the module's fetch calls: the salt read of the NEAR RPC first, then the sign-in. */
@@ -471,14 +472,170 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       const SALT_ERROR_ADVICE = "Nothing was signed. Retry later, set 'confidentialBalance.nearRpcUrl' to another NEAR RPC, or set 'confidentialBalance.nonceSalt'."
 
-      /** Asserts that the only request was the salt read of the NEAR RPC: nothing went to 1Click. */
+      /** The message of NONCE_SALT_READ_FAILED for a report of the urls tried. */
+      const saltReadFailed = (report) => `Could not read the current nonce salt of intents.near from the NEAR RPC (${report}). ${SALT_ERROR_ADVICE}`
+
+      /** The urls of the fetch calls, in order. */
+      const fetchedUrls = () => fetchMock.mock.calls.map(([url]) => url)
+
+      /** Asserts that every fetch call to a url other than 1Click's was the exact salt view call. */
+      function expectExactSaltReads () {
+        for (const [url, init] of fetchMock.mock.calls) {
+          if (!url.startsWith(DEFAULT_BASE_URL)) expect(init).toEqual(saltRpcInit())
+        }
+      }
+
+      /** Asserts that the only request was one salt read of the first NEAR RPC: nothing went to 1Click. */
       function expectOnlySaltRead () {
         expect(fetchMock).toHaveBeenCalledTimes(1)
         expect(fetchMock).toHaveBeenCalledWith(NEAR_RPC_URL, saltRpcInit())
       }
 
+      /** A NEAR RPC handler that answers the first default url with `first` and the second with `second`. */
+      const byUrl = (first, second) => (_, url) => url === NEAR_RPC_URL ? first() : second()
+
+      const rateLimited = () => jsonResponse({ message: 'dummy-rate-limited' }, 429)
+      const currentSalt = () => viewCallResponse(DUMMY_CURRENT_SALT)
+
+      test('should read the salt from the second default NEAR RPC when the first answers HTTP 429 twice', async () => {
+        routeFetch(fetchMock, { nearRpc: byUrl(rateLimited, currentSalt) })
+        const protocol = createProtocol(evmAccount())
+
+        const session = await protocol.authenticateConfidentialBalance()
+
+        expect(session).toEqual({ accountId: EVM.accountId, standard: 'erc191', expiresAt: EXPIRES_AT })
+        expect(fetchedUrls()).toEqual([NEAR_RPC_URL, NEAR_RPC_URL, NEAR_RPC_FALLBACK_URL, AUTH_URL])
+        expectExactSaltReads()
+        expect(signedSalt()).toBe(DUMMY_CURRENT_SALT)
+      })
+
       test.each([
-        ['an HTTP 503', () => jsonResponse({ message: 'dummy-unavailable' }, 503), 'HTTP 503'],
+        ['an HTTP 500', () => jsonResponse({}, 500)],
+        ['an HTTP 502', () => jsonResponse({}, 502)],
+        ['a network error', () => { throw new TypeError('fetch failed') }]
+      ])('should try the second default NEAR RPC after %s twice on the first', async (_, failure) => {
+        routeFetch(fetchMock, { nearRpc: byUrl(failure, currentSalt) })
+
+        await createProtocol(evmAccount()).authenticateConfidentialBalance()
+
+        expect(fetchedUrls()).toEqual([NEAR_RPC_URL, NEAR_RPC_URL, NEAR_RPC_FALLBACK_URL, AUTH_URL])
+        expect(signedSalt()).toBe(DUMMY_CURRENT_SALT)
+      })
+
+      test('should try the second default NEAR RPC, without a retry, when the first does not answer within its share of the time budget', async () => {
+        routeFetch(fetchMock, { nearRpc: byUrl(() => new Promise(() => {}), currentSalt) })
+
+        await createProtocol(evmAccount(), { timeoutMs: 40 }).authenticateConfidentialBalance()
+
+        expect(fetchedUrls()).toEqual([NEAR_RPC_URL, NEAR_RPC_FALLBACK_URL, AUTH_URL])
+        expect(signedSalt()).toBe(DUMMY_CURRENT_SALT)
+      })
+
+      test("should read the salt from the same NEAR RPC after an HTTP 429 and a wait of 'retryDelayMs'", async () => {
+        const times = []
+        routeFetch(fetchMock, {
+          nearRpc: () => {
+            times.push(performance.now())
+            return times.length === 1 ? rateLimited() : currentSalt()
+          }
+        })
+        const protocol = createProtocol(evmAccount(), { retryDelayMs: 50 })
+
+        await protocol.authenticateConfidentialBalance()
+
+        expect(fetchedUrls()).toEqual([NEAR_RPC_URL, NEAR_RPC_URL, AUTH_URL])
+        expectExactSaltReads()
+        expect(times[1] - times[0]).toBeGreaterThanOrEqual(45)
+        expect(signedSalt()).toBe(DUMMY_CURRENT_SALT)
+      })
+
+      test('should throw a ProviderError NONCE_SALT_READ_FAILED naming every NEAR RPC tried and each status when all fail, before anything is signed', async () => {
+        routeFetch(fetchMock, { nearRpc: byUrl(rateLimited, () => jsonResponse({}, 503)) })
+        const protocol = createProtocol(evmAccount())
+
+        const promise = protocol.authenticateConfidentialBalance()
+
+        await expect(promise).rejects.toBeInstanceOf(ProviderError)
+        await expect(promise).rejects.toMatchObject({
+          reason: 'NONCE_SALT_READ_FAILED',
+          message: saltReadFailed('https://rpc.fastnear.com: HTTP 429, then HTTP 429; https://rpc.mainnet.near.org: HTTP 503, then HTTP 503')
+        })
+        expect(signMock).not.toHaveBeenCalled()
+        expect(fetchedUrls()).toEqual([NEAR_RPC_URL, NEAR_RPC_URL, NEAR_RPC_FALLBACK_URL, NEAR_RPC_FALLBACK_URL])
+        expectExactSaltReads()
+      })
+
+      test("should end the read within 'timeoutMs', the wait before a retry included", async () => {
+        routeFetch(fetchMock, { nearRpc: rateLimited })
+        const protocol = createProtocol(evmAccount(), { timeoutMs: 40, retryDelayMs: 5_000 })
+        const start = performance.now()
+
+        const promise = protocol.authenticateConfidentialBalance()
+
+        await expect(promise).rejects.toMatchObject({
+          reason: 'NONCE_SALT_READ_FAILED',
+          message: saltReadFailed('https://rpc.fastnear.com: HTTP 429; https://rpc.mainnet.near.org: HTTP 429')
+        })
+        expect(performance.now() - start).toBeLessThan(1_000)
+        expect(fetchedUrls()).toEqual([NEAR_RPC_URL, NEAR_RPC_FALLBACK_URL])
+      })
+
+      test('should neither retry nor try another NEAR RPC after a malformed answer, even after a failure that may pass', async () => {
+        const URLS = ['https://dummy-near-rpc-1.example', 'https://dummy-near-rpc-2.example', 'https://dummy-near-rpc-3.example']
+        routeFetch(fetchMock, {
+          nearRpc: (_, url) => url === URLS[0] ? jsonResponse({}, 503) : new Response('dummy-not-json', { status: 200 })
+        })
+        const protocol = createProtocol(evmAccount(), { confidentialBalance: { nearRpcUrl: URLS } })
+
+        const promise = protocol.authenticateConfidentialBalance()
+
+        await expect(promise).rejects.toMatchObject({
+          reason: 'NONCE_SALT_READ_FAILED',
+          message: saltReadFailed('https://dummy-near-rpc-1.example: HTTP 503, then HTTP 503; https://dummy-near-rpc-2.example: the answer is not JSON')
+        })
+        expect(signMock).not.toHaveBeenCalled()
+        expect(fetchedUrls()).toEqual([URLS[0], URLS[0], URLS[1]])
+      })
+
+      test('should name only the origin of a NEAR RPC url, never its path or query, and not retry an HTTP 401', async () => {
+        const URL_WITH_KEY = 'https://dummy-near-rpc.example/v3/dummy-secret-key?apiKey=dummy-secret-key'
+        routeFetch(fetchMock, { nearRpc: () => jsonResponse({ message: 'dummy-unauthorized' }, 401) })
+        const protocol = createProtocol(evmAccount(), { confidentialBalance: { nearRpcUrl: [URL_WITH_KEY, NEAR_RPC_URL] } })
+
+        const promise = protocol.authenticateConfidentialBalance()
+
+        await expect(promise).rejects.toMatchObject({
+          reason: 'NONCE_SALT_READ_FAILED',
+          message: saltReadFailed('https://dummy-near-rpc.example: HTTP 401')
+        })
+        expect((await promise.catch(error => error)).message).not.toContain('dummy-secret-key')
+        expect(fetchedUrls()).toEqual([URL_WITH_KEY])
+      })
+
+      test('should keep the salt cache per NEAR RPC url list: one url and a list of it share it, another order does not', async () => {
+        const [A, B] = ['https://dummy-near-rpc-a.example', 'https://dummy-near-rpc-b.example']
+        const account = evmAccount()
+        await createProtocol(account, { confidentialBalance: { nearRpcUrl: A } }).authenticateConfidentialBalance()
+        await createProtocol(account, { confidentialBalance: { nearRpcUrl: [A] } }).authenticateConfidentialBalance()
+        await createProtocol(account, { confidentialBalance: { nearRpcUrl: [A, B] } }).authenticateConfidentialBalance()
+        await createProtocol(account, { confidentialBalance: { nearRpcUrl: [A, B] } }).authenticateConfidentialBalance()
+
+        await createProtocol(account, { confidentialBalance: { nearRpcUrl: [B, A] } }).authenticateConfidentialBalance()
+
+        expect(fetchedUrls().filter(url => url !== AUTH_URL)).toEqual([A, A, B])
+      })
+
+      test('should keep the salt cache per fetch function, with the same NEAR RPC url list', async () => {
+        const account = evmAccount()
+        await createProtocol(account).authenticateConfidentialBalance()
+
+        await createProtocol(account, { fetch: (url, init) => fetchMock(url, init) }).authenticateConfidentialBalance()
+
+        expect(fetchedUrls()).toEqual([NEAR_RPC_URL, AUTH_URL, NEAR_RPC_URL, AUTH_URL])
+      })
+
+      test.each([
+        ['an HTTP 404', () => jsonResponse({ message: 'dummy-not-found' }, 404), 'HTTP 404'],
         ['an answer that is not JSON', () => new Response('dummy-not-json', { status: 200 }), 'the answer is not JSON'],
         ['a JSON-RPC error', () => ({ jsonrpc: '2.0', id: 'wdk-near-intents-salt', error: { name: 'HANDLER_ERROR', cause: { name: 'UNKNOWN_ACCOUNT' } } }), 'the answer holds no salt of 8 hex characters'],
         ['a view error', () => ({ jsonrpc: '2.0', id: 'wdk-near-intents-salt', result: { error: 'wasm execution failed', logs: [] } }), 'the answer holds no salt of 8 hex characters'],
@@ -490,7 +647,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         ['a value that is not a byte', () => ({ result: { result: [0x22, 256, 0x22] } }), 'the answer holds no salt of 8 hex characters'],
         ['a result that is not a list', () => ({ result: { result: '"252812b3"' } }), 'the answer holds no salt of 8 hex characters'],
         ['a result of more than 64 bytes', () => viewCallResponse('a'.repeat(63)), 'the answer holds no salt of 8 hex characters']
-      ])('should throw a ProviderError NONCE_SALT_READ_FAILED for %s, before anything is signed', async (_, answer, problem) => {
+      ])('should throw a ProviderError NONCE_SALT_READ_FAILED for %s from the first NEAR RPC, with no retry nor other url (fail closed), before anything is signed', async (_, answer, problem) => {
         routeFetch(fetchMock, { nearRpc: answer })
         const protocol = createProtocol(evmAccount())
 
@@ -499,7 +656,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expect(promise).rejects.toBeInstanceOf(ProviderError)
         await expect(promise).rejects.toMatchObject({
           reason: 'NONCE_SALT_READ_FAILED',
-          message: `Could not read the current nonce salt of intents.near from the NEAR RPC (${problem}). ${SALT_ERROR_ADVICE}`
+          message: saltReadFailed(`https://rpc.fastnear.com: ${problem}`)
         })
         expect(signMock).not.toHaveBeenCalled()
         expectOnlySaltRead()
@@ -515,11 +672,11 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expect(promise).rejects.toBeInstanceOf(ProviderError)
         await expect(promise).rejects.toMatchObject({
           reason: 'NONCE_SALT_READ_FAILED',
-          message: `Could not read the current nonce salt of intents.near from the NEAR RPC (the request failed). ${SALT_ERROR_ADVICE}`,
+          message: saltReadFailed('https://rpc.fastnear.com: the request failed, then the request failed; https://rpc.mainnet.near.org: the request failed, then the request failed'),
           cause: DUMMY_ERROR
         })
         expect(signMock).not.toHaveBeenCalled()
-        expectOnlySaltRead()
+        expect(fetchedUrls()).toEqual([NEAR_RPC_URL, NEAR_RPC_URL, NEAR_RPC_FALLBACK_URL, NEAR_RPC_FALLBACK_URL])
       })
 
       test('should not cache a failed salt read: the next sign-in reads the salt again', async () => {
@@ -530,11 +687,11 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         await protocol.authenticateConfidentialBalance()
 
-        expectSaltReads(2)
+        expect(fetchedUrls()).toEqual([NEAR_RPC_URL, NEAR_RPC_URL, NEAR_RPC_FALLBACK_URL, NEAR_RPC_FALLBACK_URL, NEAR_RPC_URL, AUTH_URL])
         expect(signedSalt()).toBe(DUMMY_CURRENT_SALT)
       })
 
-      test("should throw a ProviderError NONCE_SALT_READ_FAILED when the NEAR RPC does not answer within 'timeoutMs'", async () => {
+      test("should throw a ProviderError NONCE_SALT_READ_FAILED when no NEAR RPC answers within 'timeoutMs', shared between them", async () => {
         routeFetch(fetchMock, { nearRpc: () => new Promise(() => {}) })
         const protocol = createProtocol(evmAccount(), { timeoutMs: 20 })
 
@@ -543,10 +700,10 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expect(promise).rejects.toBeInstanceOf(ProviderError)
         await expect(promise).rejects.toMatchObject({
           reason: 'NONCE_SALT_READ_FAILED',
-          message: `Could not read the current nonce salt of intents.near from the NEAR RPC (timed out after 20 ms). ${SALT_ERROR_ADVICE}`
+          message: saltReadFailed('https://rpc.fastnear.com: timed out after 10 ms; https://rpc.mainnet.near.org: timed out after 10 ms')
         })
         expect(signMock).not.toHaveBeenCalled()
-        expectOnlySaltRead()
+        expect(fetchedUrls()).toEqual([NEAR_RPC_URL, NEAR_RPC_FALLBACK_URL])
       })
 
       test("should throw NONCE_SALT_READ_FAILED from getConfidentialBalances with 'cacheSession' false, before anything is signed", async () => {
@@ -558,10 +715,10 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expect(promise).rejects.toBeInstanceOf(ProviderError)
         await expect(promise).rejects.toMatchObject({
           reason: 'NONCE_SALT_READ_FAILED',
-          message: `Could not read the current nonce salt of intents.near from the NEAR RPC (HTTP 502). ${SALT_ERROR_ADVICE}`
+          message: saltReadFailed('https://rpc.fastnear.com: HTTP 502, then HTTP 502; https://rpc.mainnet.near.org: HTTP 502, then HTTP 502')
         })
         expect(signMock).not.toHaveBeenCalled()
-        expectOnlySaltRead()
+        expect(fetchedUrls()).toEqual([NEAR_RPC_URL, NEAR_RPC_URL, NEAR_RPC_FALLBACK_URL, NEAR_RPC_FALLBACK_URL])
       })
     })
 
@@ -1276,7 +1433,11 @@ describe('NearIntentsSwidgeProtocol', () => {
     test.each([
       ['nearRpcUrl is not a url', { nearRpcUrl: 'dummy-not-a-url' }, "The 'confidentialBalance.nearRpcUrl' option must be a valid https url."],
       ['nearRpcUrl is http', { nearRpcUrl: 'http://rpc.mainnet.near.org' }, "The 'confidentialBalance.nearRpcUrl' option must be a valid https url."],
-      ['nearRpcUrl has credentials', { nearRpcUrl: 'https://dummy-user:dummy-password@dummy-near-rpc.example' }, "The 'confidentialBalance.nearRpcUrl' option must not contain credentials."]
+      ['nearRpcUrl has credentials', { nearRpcUrl: 'https://dummy-user:dummy-password@dummy-near-rpc.example' }, "The 'confidentialBalance.nearRpcUrl' option must not contain credentials."],
+      ['nearRpcUrl is an empty list', { nearRpcUrl: [] }, "The 'confidentialBalance.nearRpcUrl' option must be an https url or a list of 1 to 5 https urls."],
+      ['nearRpcUrl lists 6 urls', { nearRpcUrl: Array.from({ length: 6 }, (_, i) => `https://dummy-near-rpc-${i}.example`) }, "The 'confidentialBalance.nearRpcUrl' option must be an https url or a list of 1 to 5 https urls."],
+      ['nearRpcUrl lists an http url', { nearRpcUrl: ['https://rpc.fastnear.com', 'http://rpc.mainnet.near.org'] }, "The 'confidentialBalance.nearRpcUrl' option must be a valid https url."],
+      ['nearRpcUrl lists a url with credentials', { nearRpcUrl: ['https://dummy-user:dummy-password@dummy-near-rpc.example'] }, "The 'confidentialBalance.nearRpcUrl' option must not contain credentials."]
     ])('should throw a ValueError if %s', (_, CONFIDENTIAL_BALANCE, MESSAGE) => {
       let error
       try {

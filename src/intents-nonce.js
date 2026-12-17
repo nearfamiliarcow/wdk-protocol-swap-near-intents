@@ -20,7 +20,7 @@ import { ProviderError } from '@tetherto/wdk-wallet/protocols'
 
 import { NearIntentsErrorReason } from './errors.js'
 import { createTimeoutSignal, fetchUntilAborted } from './one-click-client.js'
-import { asRecord } from './utils.js'
+import { asRecord, sleep } from './utils.js'
 
 /** @typedef {import('./token-registry.js').CacheScope} CacheScope */
 /** @typedef {import('./one-click-client.js').FetchFunction} FetchFunction */
@@ -98,13 +98,27 @@ export const NS_PER_MS = 1_000_000n
 /** The verifying contract of the authentication payload. */
 const AUTH_VERIFYING_CONTRACT = 'intents.near'
 
+// rpc.mainnet.near.org is deprecated for production use and heavily rate limited (HTTP 429
+// seen on mainnet, 2026-12-17), so it is only the fallback.
+
 /**
- * The NEAR RPC the current salt of intents.near is read from (configurable:
+ * The NEAR RPCs the current salt of intents.near is read from, in order (configurable:
  * 'confidentialBalance.nearRpcUrl').
  *
  * @internal
+ * @type {readonly string[]}
  */
-export const DEFAULT_NEAR_RPC_URL = 'https://rpc.mainnet.near.org'
+export const DEFAULT_NEAR_RPC_URLS = Object.freeze(['https://rpc.fastnear.com', 'https://rpc.mainnet.near.org'])
+
+/**
+ * The most NEAR RPC urls 'confidentialBalance.nearRpcUrl' may list.
+ *
+ * @internal
+ */
+export const MAX_NEAR_RPC_URLS = 5
+
+/** The longest wait before the one retry of a NEAR RPC url, in ms. */
+const MAX_SALT_RETRY_DELAY_MS = 1_000
 
 // 5 minutes, as the SaltManager of intents-sdk.
 
@@ -129,7 +143,8 @@ const SALT_PATTERN = /^[0-9a-f]{8}$/
  * @typedef {Object} SaltSource
  * @property {FetchFunction} fetch - The fetch function the NEAR RPC is called with.
  * @property {CacheScope} cacheScope - The cache scope: the configured fetch function, or a shared scope for the global fetch.
- * @property {number} timeoutMs - The timeout of the NEAR RPC request, in ms.
+ * @property {number} timeoutMs - The time budget of the whole read, all urls and retries included, in ms.
+ * @property {number} retryDelayMs - The wait before the one retry of a url, in ms (capped at 1 second; 0 retries at once).
  */
 
 /**
@@ -142,18 +157,51 @@ const SALT_PATTERN = /^[0-9a-f]{8}$/
  */
 
 /**
+ * The outcome of one attempt to read the salt from one NEAR RPC url.
+ *
+ * @internal
+ * @typedef {Object} SaltAttempt
+ * @property {string} [salt] - The salt, if the attempt read one.
+ * @property {string} [problem] - What went wrong, if it did not.
+ * @property {boolean} [transient] - True if the problem may pass (HTTP 429 or 5xx, a timeout or a network error): the url is retried once, then the next url is tried.
+ * @property {unknown} [cause] - The error behind the problem, if any.
+ */
+
+/**
  * The salts read from intents.near, by cache scope (the fetch function in use), then by NEAR
- * RPC url. They hold salts only, which are public.
+ * RPC url list. They hold salts only, which are public.
  *
  * @type {WeakMap<CacheScope, Map<string, SaltCacheEntry>>}
  */
 const SALT_CACHE = new WeakMap()
 
 /**
+ * Returns the NEAR RPC urls of the 'nearRpcUrl' setting, in the order they are tried.
+ *
+ * @internal
+ * @param {string | readonly string[] | undefined} nearRpcUrl - The setting: one url, a list of urls, or unset.
+ * @returns {readonly string[]} The urls: the setting, or the default list if unset.
+ */
+export function nearRpcUrlsOf (nearRpcUrl) {
+  if (nearRpcUrl === undefined) return DEFAULT_NEAR_RPC_URLS
+  return typeof nearRpcUrl === 'string' ? [nearRpcUrl] : nearRpcUrl
+}
+
+/**
+ * Returns the cache key of a NEAR RPC url list.
+ *
+ * @param {readonly string[]} rpcUrls - The urls, in order.
+ * @returns {string} The key: the urls as a JSON array.
+ */
+function saltCacheKey (rpcUrls) {
+  return JSON.stringify(rpcUrls)
+}
+
+/**
  * Returns the salt cache of a cache scope, created empty if missing.
  *
  * @param {CacheScope} cacheScope - The cache scope: the fetch function in use, or the shared scope of the global fetch.
- * @returns {Map<string, SaltCacheEntry>} The salts of the scope, by NEAR RPC url.
+ * @returns {Map<string, SaltCacheEntry>} The salts of the scope, by NEAR RPC url list.
  */
 function saltCacheOf (cacheScope) {
   let scope = SALT_CACHE.get(cacheScope)
@@ -167,8 +215,8 @@ function saltCacheOf (cacheScope) {
 /**
  * Builds the error of a failed salt read, before anything is signed.
  *
- * @param {string} problem - What went wrong.
- * @param {unknown} [cause] - The error behind the failure, if any.
+ * @param {string} problem - What went wrong: each url tried (its origin only) and the outcome of each attempt.
+ * @param {unknown} [cause] - The error behind the last failure that had one, if any.
  * @returns {ProviderError} A provider error with reason 'NONCE_SALT_READ_FAILED'.
  */
 function saltReadError (problem, cause) {
@@ -197,87 +245,133 @@ function decodeSaltResult (body) {
   }
 }
 
+/** The request of the 'current_salt' view: a read-only NEAR RPC 'call_function' at final finality. */
+const SALT_REQUEST = Object.freeze({
+  method: 'POST',
+  headers: Object.freeze({ Accept: 'application/json', 'Content-Type': 'application/json' }),
+  body: JSON.stringify({
+    jsonrpc: '2.0',
+    id: 'wdk-near-intents-salt',
+    method: 'query',
+    params: { request_type: 'call_function', finality: 'final', account_id: AUTH_VERIFYING_CONTRACT, method_name: 'current_salt', args_base64: EMPTY_ARGS_BASE64 }
+  })
+})
+
 /**
- * Reads the current salt of intents.near: a read-only NEAR RPC 'call_function' of the view
- * 'current_salt' at final finality. Sends one request, never retried; signs nothing.
+ * Sends the 'current_salt' view call to one NEAR RPC url, once.
  *
  * @param {FetchFunction} fetch - The fetch function to call the NEAR RPC with.
- * @param {string} rpcUrl - The JSON-RPC endpoint the view call is posted to: 'nearRpcUrl', or the default NEAR RPC.
- * @param {number} timeoutMs - The timeout of the request, in ms.
- * @returns {Promise<string>} The salt, 8 lowercase hex characters.
- * @throws {ProviderError} If the NEAR RPC cannot be reached, times out, fails or returns no salt of 8 hex characters (reason NONCE_SALT_READ_FAILED).
+ * @param {string} rpcUrl - The JSON-RPC endpoint the view call is posted to.
+ * @param {AbortSignal} signal - The signal that ends the time slice of the url.
+ * @param {number} sliceMs - The time slice of the url, in ms, for the timeout message.
+ * @returns {Promise<SaltAttempt>} The salt, or what went wrong and whether it may pass.
  */
-async function fetchCurrentSalt (fetch, rpcUrl, timeoutMs) {
-  const init = {
-    method: 'POST',
-    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      jsonrpc: '2.0',
-      id: 'wdk-near-intents-salt',
-      method: 'query',
-      params: { request_type: 'call_function', finality: 'final', account_id: AUTH_VERIFYING_CONTRACT, method_name: 'current_salt', args_base64: EMPTY_ARGS_BASE64 }
-    })
-  }
-
-  const { signal, clear } = createTimeoutSignal(timeoutMs)
+async function attemptSaltRead (fetch, rpcUrl, signal, sliceMs) {
   let status, text
   try {
-    const { response, responseText } = await fetchUntilAborted(fetch, rpcUrl, { ...init, signal })
+    const { response, responseText } = await fetchUntilAborted(fetch, rpcUrl, { ...SALT_REQUEST, headers: { ...SALT_REQUEST.headers }, signal })
     status = response.status
     text = responseText
   } catch (cause) {
-    throw saltReadError(signal.aborted ? `timed out after ${timeoutMs} ms` : 'the request failed', cause)
-  } finally {
-    clear()
+    return { problem: signal.aborted ? `timed out after ${sliceMs} ms` : 'the request failed', transient: true, cause }
   }
 
-  if (status < 200 || status >= 300) throw saltReadError(`HTTP ${status}`)
+  if (status < 200 || status >= 300) return { problem: `HTTP ${status}`, transient: status === 429 || status >= 500 }
 
   let body
   try {
     body = JSON.parse(text)
   } catch {
-    throw saltReadError('the answer is not JSON')
+    return { problem: 'the answer is not JSON', transient: false }
   }
 
   const salt = decodeSaltResult(body)
-  if (salt === undefined) throw saltReadError('the answer holds no salt of 8 hex characters')
-  return salt
+  return salt === undefined ? { problem: 'the answer holds no salt of 8 hex characters', transient: false } : { salt }
+}
+
+/**
+ * Reads the current salt of intents.near: the read-only view 'current_salt', posted to each NEAR
+ * RPC url in order until one answers. Signs nothing.
+ *
+ * A read-only view call may be repeated safely, so a url that answers HTTP 429 or 5xx, times out
+ * or cannot be reached is retried once after a short wait, then the next url is tried. An answer
+ * with no salt of 8 hex characters, or another HTTP status, ends the read at once (fail closed): no
+ * retry, no other url, no fallback salt. Each url has an equal slice of the time budget
+ * ('timeoutMs'), its retry included, so the whole read ends within the budget.
+ *
+ * @param {SaltSource} source - The fetch, time budget and retry delay of the read.
+ * @param {readonly string[]} rpcUrls - The JSON-RPC endpoints the view call is posted to, in order.
+ * @returns {Promise<string>} The salt, 8 lowercase hex characters.
+ * @throws {ProviderError} If no url returns a salt of 8 hex characters (reason NONCE_SALT_READ_FAILED); the message names the origin of each url tried and the outcome of each attempt.
+ */
+async function fetchCurrentSalt ({ fetch, timeoutMs, retryDelayMs }, rpcUrls) {
+  const sliceMs = Math.max(1, Math.floor(timeoutMs / rpcUrls.length))
+  const retryDelay = Math.min(retryDelayMs, MAX_SALT_RETRY_DELAY_MS)
+  /** @type {string[]} */
+  const report = []
+  let cause
+
+  for (const rpcUrl of rpcUrls) {
+    /** @type {string[]} */
+    const problems = []
+    const { signal, clear } = createTimeoutSignal(sliceMs)
+    let failed
+    try {
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        if (attempt === 2 && retryDelay > 0 && await sleep(retryDelay, signal)) break
+        const result = await attemptSaltRead(fetch, rpcUrl, signal, sliceMs)
+        if (result.salt !== undefined) return result.salt
+        problems.push(/** @type {string} */ (result.problem))
+        cause = result.cause ?? cause
+        if (!result.transient) failed = true
+        if (!result.transient || signal.aborted) break
+      }
+    } finally {
+      clear()
+    }
+
+    // The origin only: a path or query may hold the API key of a NEAR RPC provider.
+    report.push(`${new URL(rpcUrl).origin}: ${problems.join(', then ')}`)
+    if (failed) break
+  }
+
+  throw saltReadError(report.join('; '), cause)
 }
 
 /**
  * Returns the current salt of intents.near: the cached one of the cache scope and NEAR RPC url
- * if it was read less than 5 minutes ago, else one read with {@link fetchCurrentSalt} and cached.
- * A failed read is not cached, {@link forgetCurrentSalt} drops the cached salt, and sign-ins that
- * miss the cache at the same time each read it.
+ * list if it was read less than 5 minutes ago, else one read with {@link fetchCurrentSalt} and
+ * cached. A failed read is not cached, {@link forgetCurrentSalt} drops the cached salt, and
+ * sign-ins that miss the cache at the same time each read it.
  *
  * @internal
- * @param {SaltSource} source - The fetch, cache scope and timeout of the read.
- * @param {string} rpcUrl - The JSON-RPC endpoint the view call is posted to, also the cache key within the scope.
+ * @param {SaltSource} source - The fetch, cache scope, time budget and retry delay of the read.
+ * @param {readonly string[]} rpcUrls - The JSON-RPC endpoints the view call is posted to, in order; the list is also the cache key within the scope.
  * @returns {Promise<string>} The salt, 8 lowercase hex characters.
  * @throws {ProviderError} If the salt is not cached and cannot be read (reason NONCE_SALT_READ_FAILED).
  */
-export async function getCurrentSalt ({ fetch, cacheScope, timeoutMs }, rpcUrl) {
-  const scope = saltCacheOf(cacheScope)
-  const cached = scope.get(rpcUrl)
+export async function getCurrentSalt (source, rpcUrls) {
+  const scope = saltCacheOf(source.cacheScope)
+  const key = saltCacheKey(rpcUrls)
+  const cached = scope.get(key)
   if (cached !== undefined && Date.now() < cached.expiresAtMs) return cached.salt
 
-  const salt = await fetchCurrentSalt(fetch, rpcUrl, timeoutMs)
-  scope.set(rpcUrl, { salt, expiresAtMs: Date.now() + SALT_TTL_MS })
+  const salt = await fetchCurrentSalt(source, rpcUrls)
+  scope.set(key, { salt, expiresAtMs: Date.now() + SALT_TTL_MS })
   return salt
 }
 
 /**
- * Drops the cached salt of a cache scope and NEAR RPC url, so that the next sign-in reads it
- * again. Called when 1Click refuses a sign-in, in case intents.near rotated its salt.
+ * Drops the cached salt of a cache scope and NEAR RPC url list, so that the next sign-in reads
+ * it again. Called when 1Click refuses a sign-in, in case intents.near rotated its salt.
  *
  * @internal
  * @param {SaltSource} source - The cache scope of the salt.
- * @param {string} rpcUrl - The JSON-RPC endpoint whose cached salt is dropped.
+ * @param {readonly string[]} rpcUrls - The NEAR RPC url list whose cached salt is dropped.
  * @returns {void} Nothing; the salt is no longer cached.
  */
-export function forgetCurrentSalt ({ cacheScope }, rpcUrl) {
-  saltCacheOf(cacheScope).delete(rpcUrl)
+export function forgetCurrentSalt ({ cacheScope }, rpcUrls) {
+  saltCacheOf(cacheScope).delete(saltCacheKey(rpcUrls))
 }
 
 /**

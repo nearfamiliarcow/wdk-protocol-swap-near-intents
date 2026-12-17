@@ -347,6 +347,12 @@ What the module does now (branch fix/nonce-salt, see "Intent deadline fix" in `P
 
 Accepted risk (Tyler's decision): 1Click can execute a signed spend intent until its deadline, about 72 hours, bounded to the quoted swap: the quoted input to the one-time deposit address, the output to the quote's recipient, a refund to `refundTo`, and the quote's `minAmountOut` as price floor. The short retry window the 10-minute cap gave after an ambiguous submit (red-team F4) is now up to 72 hours; the errors name the deadline and tell the caller to check the balance before a new quote (1Click has no status for a spend, see "Mainnet finding: shield status"). Open: the live retest of T4, T8 (cannot run against a 72 hour deadline), the question to 1Click, and the optional "unresolved intent" guard.
 
+## Mainnet finding: NEAR RPC rate limit on the salt read (2026-12-17, harness test T12), fixed
+
+For reviewers. At 21:05 UTC a sign-in failed with `ProviderError` `NONCE_SALT_READ_FAILED`: the salt read of `intents.near` got HTTP 429 from the module's default NEAR RPC, `https://rpc.mainnet.near.org`, which NEAR deprecated for production and rate limits heavily. Nothing was signed. Every integrator on the default would hit it; `https://rpc.fastnear.com` answered the same view call with 200.
+
+Fixed on branch fix/salt-rpc (see "NEAR RPC fallback for the salt read" in `PLAN-AUDIT.md`): the default is the ordered list `https://rpc.fastnear.com`, `https://rpc.mainnet.near.org`; `nearRpcUrl` also takes a list of 1 to 5. The read is a read-only view call, so on HTTP 429, 5xx, a timeout or a network error a url is retried once after `retryDelayMs` (at most 1 s) and then the next url is tried, each url within an equal share of `timeoutMs`. A malformed answer or another status still fails closed at once, and there is still no fallback salt. The error lists the origin of each url tried and each outcome. The 5 minute cache (now per fetch and url list) and its drop on a refused sign-in are unchanged. We could not check NEAR's current list of recommended public RPCs; the docs tell production integrators to set their own. Open: the live retest of T12 with the repacked module.
+
 ## Cannot comply
 
 These rules cannot be met without breaking a hard safety rule. The safety rule is kept; each item goes to Tether as a question.
