@@ -50,6 +50,15 @@ import { asRecord, isRecord } from './utils.js'
  * @property {readonly ConfidentialVerifyingContract[]} verifyingContracts - The contracts the payload's 'verifying_contract' must be one of; any other is refused.
  */
 
+/**
+ * A generated intent that passed the verifier.
+ *
+ * @internal
+ * @typedef {Object} VerifiedIntent
+ * @property {string} payload - The payload string, unchanged: the exact string to sign.
+ * @property {string} deadline - The payload deadline, as the payload writes it (strict RFC 3339 UTC).
+ */
+
 // 1Click writes the quote deadline into the intent it generates. For a CONFIDENTIAL_INTENTS
 // deposit that is the requested deadline plus 72 hours (mainnet T4, 2026-12-17), and the docs
 // allow up to 96 hours. The quote deadline rule is what binds the intent; this cap only refuses a
@@ -330,7 +339,7 @@ function checkTransfer (transfer, expected, correlationId) {
  * @internal
  * @param {OneClickGeneratedIntent} intent - The intent 1Click generated: standard, payload string and correlation id.
  * @param {ExpectedIntent} expected - What the intent must be, from the quote and the owner.
- * @returns {string} The payload string, unchanged: the exact string to sign.
+ * @returns {VerifiedIntent} The payload string, unchanged, and its deadline.
  * @throws {ConfidentialSwapError} If the intent deviates in any way from the expected transfer (reason CONFIDENTIAL_INTENT_REJECTED).
  */
 export function verifyConfidentialIntent (intent, expected) {
@@ -384,5 +393,5 @@ export function verifyConfidentialIntent (intent, expected) {
 
   checkTransfer(intents[0], expected, correlationId)
 
-  return intent.payload
+  return { payload: intent.payload, deadline: /** @type {string} */ (payload.deadline) }
 }

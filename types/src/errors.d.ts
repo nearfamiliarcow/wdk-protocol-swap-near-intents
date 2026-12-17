@@ -96,6 +96,8 @@ export type IntentErrorDetails = {
   id: string
   /** The 1Click deposit address the signed intent transfers to. */
   depositAddress: string
+  /** The deadline of the signed intent, as its payload writes it (RFC 3339 UTC): until then 1Click can still execute it. */
+  intentDeadline: string
   /** The 1Click correlation id of the failed submission, else of the generated intent, if known. */
   correlationId?: string
 }

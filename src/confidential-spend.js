@@ -121,6 +121,7 @@ import { errorMessage, findOptional, impliedSwapType } from './utils.js'
  * @internal
  * @typedef {Object} VerifiedSpendIntent
  * @property {string} payload - The exact payload string 1Click generated, to sign as is.
+ * @property {string} deadline - The payload deadline, as the payload writes it: until then 1Click can execute the signed intent.
  * @property {string} [correlationId] - The 1Click correlation id of the generation, if any.
  */
 
@@ -529,7 +530,7 @@ export function requirePrivateBalance (entries, originToken) {
  * @param {OneClickQuoteResponse} response - The verified live quote.
  * @param {string} depositAddress - The quote's deposit address.
  * @param {IntentLimits} limits - The intent deadline cap and the allowed verifying contracts.
- * @returns {Promise<VerifiedSpendIntent>} The payload string to sign and the correlation id.
+ * @returns {Promise<VerifiedSpendIntent>} The payload string to sign, its deadline and the correlation id.
  * @throws {ConfidentialSwapError} If the intent is not exactly the expected transfer (reason CONFIDENTIAL_INTENT_REJECTED).
  * @throws {OneClickRequestError} If 1Click rejects the request (HTTP 400 or 422).
  * @throws {OneClickApiError} If the 1Click API fails, or returns no intent.
@@ -537,7 +538,7 @@ export function requirePrivateBalance (entries, originToken) {
 export async function generateSpendIntent (client, owner, response, depositAddress, { maxLifetimeMs, verifyingContracts }) {
   const intent = await client.generateIntent({ type: 'swap_transfer', standard: owner.standard, signerId: owner.accountId, depositAddress })
 
-  const payload = verifyConfidentialIntent(intent, {
+  const { payload, deadline } = verifyConfidentialIntent(intent, {
     standard: owner.standard,
     signerId: owner.accountId,
     depositAddress,
@@ -549,7 +550,7 @@ export async function generateSpendIntent (client, owner, response, depositAddre
     verifyingContracts
   })
 
-  return { payload, correlationId: intent.correlationId }
+  return { payload, deadline, correlationId: intent.correlationId }
 }
 
 /**
@@ -557,31 +558,33 @@ export async function generateSpendIntent (client, owner, response, depositAddre
  * 401 with one of the documented 1Click messages, exactly, means 1Click reports the intent as not
  * executed: ConfidentialSwapError 'CONFIDENTIAL_SIGNATURE_REJECTED'. Any other failure (a timeout,
  * a network error, any other HTTP status or message, a malformed answer) may follow an execution:
- * ProviderError 'INTENT_OUTCOME_UNKNOWN'. Both carry the spend's 'id' and 'depositAddress', and
- * the original as 'cause', and both tell the caller to check getSwidgeStatus before a new quote.
+ * ProviderError 'INTENT_OUTCOME_UNKNOWN'. Both carry the spend's 'id', 'depositAddress' and
+ * 'intentDeadline', and the original as 'cause', and both tell the caller to check
+ * getSwidgeStatus before a new quote: 1Click can execute the signed intent until its deadline.
  *
  * @internal
  * @param {OneClickApiError | OneClickRequestError} error - The error of POST /v0/submit-intent.
- * @param {IntentErrorDetails} details - The spend's id, deposit address and correlation id.
+ * @param {IntentErrorDetails} details - The spend's id, deposit address, intent deadline and correlation id.
  * @returns {Error & IntentErrorDetails} The error to throw.
  */
 export function mapSubmitError (error, details) {
   const status = error.status ?? 0
   const apiMessage = error.apiMessage ?? ''
+  const { id, depositAddress, intentDeadline } = details
 
   if (SIGNATURE_REJECTION_STATUSES.has(status) && SIGNATURE_REJECTIONS.has(apiMessage)) {
     const correlation = error.correlationId !== undefined ? ` (correlationId: ${error.correlationId})` : ''
-    const mapped = new ConfidentialSwapError(`1Click refused the signed intent (${apiMessage})${correlation} and reports that it was not executed. Check getSwidgeStatus('${details.id}') for its deposit address first: the signed intent stays valid until its deadline. Never sign a second intent for this quote; it is marked used. Request a new quote only once the status shows the spend did not happen.`, {
+    const mapped = new ConfidentialSwapError(`1Click refused the signed intent (${apiMessage})${correlation} and reports that it was not executed. Check getSwidgeStatus('${id}') for its deposit address first: the signed intent stays valid until its deadline ${intentDeadline}, and only 1Click can submit it. Never sign a second intent for this quote; it is marked used. Request a new quote only once the status shows the spend did not happen, or after ${intentDeadline}.`, {
       reason: ConfidentialSwapErrorReason.SIGNATURE_REJECTED, cause: error
     })
-    return Object.assign(copyApiDetails(mapped, error), { id: details.id, depositAddress: details.depositAddress })
+    return Object.assign(copyApiDetails(mapped, error), { id, depositAddress, intentDeadline })
   }
 
   const correlationId = error.correlationId ?? details.correlationId
-  const unknown = new ProviderError(`The submission of the signed intent failed (${errorMessage(error)}): 1Click may have executed it. Check getSwidgeStatus('${details.id}') before a new quote. The quote is marked used.`, {
+  const unknown = new ProviderError(`The submission of the signed intent failed (${errorMessage(error)}): 1Click may have executed it, or may still execute it until its deadline ${intentDeadline}. Check getSwidgeStatus('${id}') before a new quote; a second spend can execute twice. The quote is marked used.`, {
     reason: NearIntentsErrorReason.INTENT_OUTCOME_UNKNOWN, cause: error
   })
-  return Object.assign(unknown, { id: details.id, depositAddress: details.depositAddress, correlationId })
+  return Object.assign(unknown, { id, depositAddress, intentDeadline, correlationId })
 }
 
 /**
@@ -614,7 +617,7 @@ export async function submitSpendIntent (client, account, owner, intent, deposit
   } catch (error) {
     // The client throws only its own errors (transport failures included); anything else is a bug.
     if (!(error instanceof OneClickApiError || error instanceof OneClickRequestError)) throw error
-    throw mapSubmitError(error, { id: depositAddress, depositAddress, correlationId: intent.correlationId })
+    throw mapSubmitError(error, { id: depositAddress, depositAddress, intentDeadline: intent.deadline, correlationId: intent.correlationId })
   }
 
   return { intentHash: submitted.intentHash, correlationId: submitted.correlationId ?? intent.correlationId }

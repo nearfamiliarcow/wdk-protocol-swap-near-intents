@@ -135,6 +135,8 @@ export async function spend (): Promise<void> {
     if (error instanceof ConfidentialSwapError && error.reason === ConfidentialSwapErrorReason.INTENT_REJECTED) return
     if (error instanceof ProviderError && error.reason === NearIntentsErrorReason.INTENT_OUTCOME_UNKNOWN) {
       const details = error as ProviderError & IntentErrorDetails
+      const intentDeadline: string = details.intentDeadline
+      void intentDeadline
       void (await protocol.getSwidgeStatus(details.id)).status
     }
   }

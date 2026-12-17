@@ -1463,13 +1463,14 @@ describe('NearIntentsSwidgeProtocol', () => {
     })
 
     describe('the submission', () => {
-      /** The details every error after the signature carries: the spend's id and deposit address. */
-      const details = () => ({ id: liveQuote.quote.depositAddress, depositAddress: liveQuote.quote.depositAddress })
+      /** The details every error after the signature carries: the spend's id, deposit address and intent deadline. */
+      const details = () => ({ id: liveQuote.quote.depositAddress, depositAddress: liveQuote.quote.depositAddress, intentDeadline: SPEND_QUOTE_DEADLINE })
 
-      const unknownMessage = (cause) => `The submission of the signed intent failed (${cause}): 1Click may have executed it. Check getSwidgeStatus('${liveQuote.quote.depositAddress}') before a new quote. The quote is marked used.`
+      /** The message of INTENT_OUTCOME_UNKNOWN; `cause` is the message of the original. */
+      const unknownMessage = (cause, intentDeadline = SPEND_QUOTE_DEADLINE) => `The submission of the signed intent failed (${cause}): 1Click may have executed it, or may still execute it until its deadline ${intentDeadline}. Check getSwidgeStatus('${liveQuote.quote.depositAddress}') before a new quote; a second spend can execute twice. The quote is marked used.`
 
       /** The message of CONFIDENTIAL_SIGNATURE_REJECTED; `refusal` is the 1Click message and the correlation id. */
-      const rejectedMessage = (refusal) => `1Click refused the signed intent (${refusal}) and reports that it was not executed. Check getSwidgeStatus('${liveQuote.quote.depositAddress}') for its deposit address first: the signed intent stays valid until its deadline. Never sign a second intent for this quote; it is marked used. Request a new quote only once the status shows the spend did not happen.`
+      const rejectedMessage = (refusal, intentDeadline = SPEND_QUOTE_DEADLINE) => `1Click refused the signed intent (${refusal}) and reports that it was not executed. Check getSwidgeStatus('${liveQuote.quote.depositAddress}') for its deposit address first: the signed intent stays valid until its deadline ${intentDeadline}, and only 1Click can submit it. Never sign a second intent for this quote; it is marked used. Request a new quote only once the status shows the spend did not happen, or after ${intentDeadline}.`
 
       // Red-team F6: only HTTP 400 or 401 with a documented message, exactly. Before s5 any 4xx
       // counted, so 'timestamp validation failed' with HTTP 422 moved to the unknown cases below.
@@ -1584,6 +1585,23 @@ describe('NearIntentsSwidgeProtocol', () => {
           reason: 'INTENT_OUTCOME_UNKNOWN',
           correlationId: 'dummy-failed-correlation-id',
           message: unknownMessage('1Click API POST /v0/submit-intent failed with HTTP 503: dummy-internal-error (correlationId: dummy-failed-correlation-id).')
+        }))
+      })
+
+      // Mainnet T4: the signed intent can run until its deadline, about 72 hours: say when.
+      test.each([
+        ['CONFIDENTIAL_SIGNATURE_REJECTED', () => jsonResponse({ message: 'invalid nonce' }, 400), ConfidentialSwapError, (deadline) => rejectedMessage('invalid nonce', deadline)],
+        ['INTENT_OUTCOME_UNKNOWN', () => jsonResponse({ message: 'dummy-internal-error' }, 500), ProviderError, (deadline) => unknownMessage('1Click API POST /v0/submit-intent failed with HTTP 500: dummy-internal-error.', deadline)]
+      ])("should carry the payload deadline as 'intentDeadline' on a '%s' error, as the payload writes it", async (reason, handler, ErrorClass, messageOf) => {
+        const DEADLINE = '2026-12-16T12:05:00.123456789Z'
+        routeSpend({
+          generateIntent: () => generateIntentResponse(spendPayload(liveQuote, EVM.accountId, { deadline: DEADLINE })),
+          submitIntent: handler
+        })
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectSettledRejection(protocol.swidge(WITHDRAW), ErrorClass, () => ({
+          reason, ...details(), intentDeadline: DEADLINE, message: messageOf(DEADLINE)
         }))
       })
 

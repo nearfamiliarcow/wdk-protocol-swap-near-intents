@@ -111,6 +111,7 @@ export const NearIntentsErrorReason = {
  * @typedef {Object} IntentErrorDetails
  * @property {string} id - The swidge id of the spend (its deposit address), to pass to getSwidgeStatus.
  * @property {string} depositAddress - The 1Click deposit address the signed intent transfers to.
+ * @property {string} intentDeadline - The deadline of the signed intent, as its payload writes it (RFC 3339 UTC): until then 1Click can still execute it.
  * @property {string} [correlationId] - The 1Click correlation id of the failed submission, else of the generated intent, if known.
  */
 
