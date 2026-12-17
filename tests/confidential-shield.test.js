@@ -1120,8 +1120,8 @@ describe('NearIntentsSwidgeProtocol', () => {
       })
     })
 
-    // 1Click GET /v0/status answers 404 for every confidential deposit address (mainnet,
-    // 2026-12-17): the balance is the only confirmation of a shield.
+    // The balance confirms a shield independently of the 1Click status; the status needs the
+    // owner's session next to the API key (observed live on mainnet, 2026-12-17).
     describe('confirming the shield', () => {
       const MIN_OUT = BigInt(LIVE_QUOTE.quote.minAmountOut)
       const BEFORE = [{ token: TRON_USDT_ASSET, amount: 1_000_000n }]

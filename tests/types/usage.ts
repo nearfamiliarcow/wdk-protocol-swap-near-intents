@@ -81,7 +81,7 @@ export async function confidentialBalance (): Promise<void> {
   void new UnsupportedOperationError('getConfidentialAccountId')
 }
 
-// 1Click has no status for shields and spends: confirm them by the balance.
+// Shields and spends: confirm them by the balance; the status needs the owner's session.
 export async function confidentialSettlement (shield: NearIntentsSwidgeResult, deposit: ShieldDeposit): Promise<void> {
   const protocol = new NearIntentsSwidgeProtocol(account, { apiKey: 'x' })
   const before: ConfidentialBalanceEntry[] = await protocol.getConfidentialBalances()

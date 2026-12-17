@@ -2300,8 +2300,8 @@ describe('NearIntentsSwidgeProtocol', () => {
     })
   })
 
-  // 1Click GET /v0/status answers 404 for the deposit address of a spend even after
-  // submit-intent took it (mainnet, 2026-12-17): the balance is the only confirmation.
+  // The balance confirms a spend independently of the 1Click status (which needs the owner's
+  // session, observed live on mainnet 2026-12-17; here the status router answers 404).
   describe('waitForConfidentialSettlement of a spend', () => {
     /** The balance fixture, as the spend reads it before its live quote. */
     const FIXTURE = { [NEAR_USDT_ASSET]: '5000000', [ARB_USDC_ASSET]: '1250000' }

@@ -937,7 +937,7 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
             { token: ETH_USDT_ASSET, amount: 5_000_000n }
           ]
         })
-        // 1Click has no status for a shield: the example never asks for one.
+        // The example confirms the shield by the balance: it never asks for the status.
         expect(fetchMock.mock.calls.some(([url]) => url.includes('/v0/status'))).toBe(false)
         const request = quoteBody({
           dry: false,

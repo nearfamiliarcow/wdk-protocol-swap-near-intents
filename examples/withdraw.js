@@ -31,7 +31,7 @@ export async function withdrawUsdt (nearIntents, recipient, amount) {
 
   try {
     const result = await nearIntents.swidge(options)
-    // 1Click has no status for a spend: the debit of the balance confirms it.
+    // The debit of the balance confirms the spend (getSwidgeStatus is a second check).
     return await nearIntents.waitForConfidentialSettlement(result)
   } catch (error) {
     // The signed intent may still execute until error.intentDeadline: do not spend again before

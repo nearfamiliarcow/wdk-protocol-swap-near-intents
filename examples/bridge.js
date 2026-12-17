@@ -36,7 +36,7 @@ export async function shieldOnEthereum (nearIntents, amount) {
   const before = await nearIntents.getConfidentialBalances()
 
   const result = await nearIntents.swidge({ fromToken: ETH_USDT, toToken: ETH_USDT, fromTokenAmount: amount, toConfidentialBalance: true })
-  return nearIntents.waitForConfidentialSettlement(result, { before }) // no 1Click status for a shield
+  return nearIntents.waitForConfidentialSettlement(result, { before }) // the balance confirms the shield
 }
 
 // Option B, step 2, later and in any amount (experimental): withdraw from the balance to
