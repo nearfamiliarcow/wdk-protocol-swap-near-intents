@@ -581,7 +581,7 @@ export function mapSubmitError (error, details) {
   }
 
   const correlationId = error.correlationId ?? details.correlationId
-  const unknown = new ProviderError(`The submission of the signed intent failed (${errorMessage(error)}): 1Click may have executed it, or may still execute it until its deadline ${intentDeadline}. Check getSwidgeStatus('${id}') before a new quote; a second spend can execute twice. The quote is marked used.`, {
+  const unknown = new ProviderError(`The submission of the signed intent failed (${errorMessage(error)}): 1Click may have executed it, or may still execute it until its deadline ${intentDeadline}. Check getSwidgeStatus('${id}') before a new quote; a second spend can execute next to the first. The quote is marked used.`, {
     reason: NearIntentsErrorReason.INTENT_OUTCOME_UNKNOWN, cause: error
   })
   return Object.assign(unknown, { id, depositAddress, intentDeadline, correlationId })

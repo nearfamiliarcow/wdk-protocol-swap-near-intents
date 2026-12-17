@@ -201,7 +201,7 @@ export type NearIntentsSwidgeProtocolConfig = {
   maxProtocolFeeBps?: number | bigint
   /** The 1Click quote signing public key, 'ed25519:<base58>' (default: the key of the 1Click SDK). */
   quoteSigningPublicKey?: string
-  /** The max. age of a live quote when its deposit is sent or, for a spend from the NEAR Confidential Balance, when its intent is signed, in ms, a positive integer (default: 120000). For a spend this, not the intent deadline (about 72 hours), keeps the quoted price fresh. */
+  /** The max. age of a live quote when its deposit is sent or, for a spend from the NEAR Confidential Balance, when its intent is signed, in ms, a positive integer (default: 120000). */
   maxQuoteAgeMs?: number
   /** The multiple of the network fee estimate a max. send keeps for gas, from 1 to 100 (default: 1.5). */
   maxAmountFeeMultiplier?: number
@@ -219,7 +219,7 @@ export type NearIntentsConfidentialBalanceConfig = {
   nearRpcUrl?: string
   /** True to keep the access token in memory per account until it expires; false to sign a new session for every balance read and keep no token (default: true). */
   cacheSession?: boolean
-  /** The longest time from now to the deadline of a spend intent the account signs, in ms, an integer from 1 to 345600000; a later deadline is refused, and so is one after the quote deadline (default: 345600000, 96 hours: 1Click writes the quote deadline, about 72 hours ahead, into the intent). */
+  /** The longest time from now to the deadline of a spend intent the account signs, in ms, an integer from 1 to 345600000; a later deadline is refused, and so is one after the quote deadline (default: 345600000, 96 hours). */
   maxIntentLifetimeMs?: number
   /** The verifying contracts a spend intent may name, a non-empty list; any other is refused (default: ['intents.near', 'intents.far']). */
   verifyingContracts?: ConfidentialVerifyingContract[]

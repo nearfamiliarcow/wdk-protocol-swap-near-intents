@@ -245,7 +245,7 @@ import {
  * @property {number | bigint} [maxNetworkFeeBps] - The max. network fee of a swidge, in bps of the input amount (default: no cap).
  * @property {number | bigint} [maxProtocolFeeBps] - The max. protocol fee of a swidge, in bps of the input amount (default: no cap).
  * @property {string} [quoteSigningPublicKey] - The 1Click quote signing public key, 'ed25519:<base58>' (default: the key of the 1Click SDK).
- * @property {number} [maxQuoteAgeMs] - The max. age of a live quote when its deposit is sent or, for a spend from the NEAR Confidential Balance, when its intent is signed, in ms, a positive integer (default: 120000). For a spend this, not the intent deadline (about 72 hours), keeps the quoted price fresh.
+ * @property {number} [maxQuoteAgeMs] - The max. age of a live quote when its deposit is sent or, for a spend from the NEAR Confidential Balance, when its intent is signed, in ms, a positive integer (default: 120000).
  * @property {number} [maxAmountFeeMultiplier] - The multiple of the network fee estimate a max. send keeps for gas, from 1 to 100 (default: 1.5).
  * @property {NearIntentsConfidentialBalanceConfig} [confidentialBalance] - The settings of the account's NEAR Confidential Balance session (default: the default of each setting).
  * @see https://docs.near-intents.org/integration/distribution-channels/1click-api/authentication
@@ -259,7 +259,7 @@ import {
  * @property {string} [nonceSalt] - The intents.near salt written into the payload nonce, as 8 hex characters; set, it skips the NEAR RPC read (default: the current salt of intents.near, read from 'nearRpcUrl' at sign-in and cached for 5 minutes).
  * @property {string} [nearRpcUrl] - The NEAR RPC the current salt of intents.near is read from (view 'current_salt'), an https url without credentials (default: 'https://rpc.mainnet.near.org').
  * @property {boolean} [cacheSession] - True to keep the access token in memory per account until it expires; false to sign a new session for every balance read and keep no token (default: true).
- * @property {number} [maxIntentLifetimeMs] - The longest time from now to the deadline of a spend intent the account signs, in ms, an integer from 1 to 345600000; a later deadline is refused, and so is one after the quote deadline (default: 345600000, 96 hours: 1Click writes the quote deadline, about 72 hours ahead, into the intent).
+ * @property {number} [maxIntentLifetimeMs] - The longest time from now to the deadline of a spend intent the account signs, in ms, an integer from 1 to 345600000; a later deadline is refused, and so is one after the quote deadline (default: 345600000, 96 hours).
  * @property {ConfidentialVerifyingContract[]} [verifyingContracts] - The verifying contracts a spend intent may name, a non-empty list; any other is refused (default: ['intents.near', 'intents.far']).
  */
 

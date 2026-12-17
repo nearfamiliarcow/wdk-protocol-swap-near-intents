@@ -964,17 +964,22 @@ describe('NearIntentsSwidgeProtocol', () => {
         })
       }
 
+      /** LONG_QUOTE_DEADLINE in unix seconds. */
+      const LONG_QUOTE_EXPIRY = 1_797_782_400
+
       test.each([
-        ['exactly 96 hours from now (the default cap)', '2026-12-20T12:00:00.000Z'],
-        ['exactly 96 hours from now, with a fraction of 9 digits', '2026-12-20T12:00:00.000000000Z']
-      ])('should sign an intent with a deadline %s, before a later quote deadline', async (_, deadline) => {
+        ['exactly 96 hours from now (the default cap)', '2026-12-20T12:00:00.000Z', {}],
+        ['exactly 96 hours from now, with a fraction of 9 digits', '2026-12-20T12:00:00.000000000Z', {}],
+        ["exactly 96 hours from now, with the largest 'maxIntentLifetimeMs' (345600000)", '2026-12-20T12:00:00.000Z', { maxIntentLifetimeMs: 345_600_000 }]
+      ])('should sign an intent with a deadline %s, before a later quote deadline', async (_, deadline, confidentialBalance) => {
         routeLongQuote(deadline)
-        const protocol = createProtocol(await signedInOwner())
+        const protocol = createProtocol(await signedInOwner(), { confidentialBalance })
 
         const result = await protocol.swidge(WITHDRAW)
 
+        expect(signMock).toHaveBeenCalledTimes(1)
         expect(signMock).toHaveBeenCalledWith(JSON.stringify(spendPayload(liveQuote, EVM.accountId, { deadline })))
-        expect(result.intentHash).toBe(DUMMY_SUBMITTED_INTENT.intentHash)
+        expect(result).toEqual(spendResult(liveQuote, { expiry: LONG_QUOTE_EXPIRY }))
       })
 
       test.each([
@@ -1294,37 +1299,23 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote])
       })
 
-      test("should throw a QuoteExpiredError 'QUOTE_STALE' if the quote grew stale while the intent was generated, and sign nothing", async () => {
-        routeSpend({
-          generateIntent: () => {
-            jest.setSystemTime(NOW + 121_000)
-            return generateIntentResponse(spendPayload(liveQuote, EVM.accountId))
-          }
-        })
-        const protocol = createProtocol(await signedInOwner())
-
-        await expectRejection(protocol.swidge(WITHDRAW), QuoteExpiredError, {
-          reason: 'QUOTE_STALE',
-          message: `The 1Click quote is 121 s old, more than 'maxQuoteAgeMs' (120000 ms). (correlationId: ${LIVE_QUOTE.correlationId}) Nothing was sent; request a new quote.`
-        })
-        expect(signMock).not.toHaveBeenCalled()
-        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate])
-      })
-
       // Mainnet T4: the intent deadline is about 72 hours out, so 'maxQuoteAgeMs', not the intent
       // deadline, keeps the quoted price fresh. A caller may set it shorter than the default.
-      test("should throw a QuoteExpiredError 'QUOTE_STALE' for a T4-shaped spend once the quote is older than a shorter 'maxQuoteAgeMs', and sign nothing", async () => {
+      test.each([
+        ['the default', {}, 121_000, "121 s old, more than 'maxQuoteAgeMs' (120000 ms)"],
+        ['a shorter', { maxQuoteAgeMs: 30_000 }, 31_000, "31 s old, more than 'maxQuoteAgeMs' (30000 ms)"]
+      ])("should throw a QuoteExpiredError 'QUOTE_STALE' if the quote of a T4-shaped spend grew older than %s 'maxQuoteAgeMs' while the intent was generated, and sign nothing", async (_, config, ageMs, age) => {
         routeSpend({
           generateIntent: () => {
-            jest.setSystemTime(NOW + 31_000)
+            jest.setSystemTime(NOW + ageMs)
             return generateIntentResponse(spendPayload(liveQuote, EVM.accountId))
           }
         })
-        const protocol = createProtocol(await signedInOwner(), { maxQuoteAgeMs: 30_000 })
+        const protocol = createProtocol(await signedInOwner(), config)
 
         await expectRejection(protocol.swidge(WITHDRAW), QuoteExpiredError, {
           reason: 'QUOTE_STALE',
-          message: `The 1Click quote is 31 s old, more than 'maxQuoteAgeMs' (30000 ms). (correlationId: ${LIVE_QUOTE.correlationId}) Nothing was sent; request a new quote.`
+          message: `The 1Click quote is ${age}. (correlationId: ${LIVE_QUOTE.correlationId}) Nothing was sent; request a new quote.`
         })
         expect(signMock).not.toHaveBeenCalled()
         expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate])
@@ -1498,7 +1489,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       const details = () => ({ id: liveQuote.quote.depositAddress, depositAddress: liveQuote.quote.depositAddress, intentDeadline: SPEND_QUOTE_DEADLINE })
 
       /** The message of INTENT_OUTCOME_UNKNOWN; `cause` is the message of the original. */
-      const unknownMessage = (cause, intentDeadline = SPEND_QUOTE_DEADLINE) => `The submission of the signed intent failed (${cause}): 1Click may have executed it, or may still execute it until its deadline ${intentDeadline}. Check getSwidgeStatus('${liveQuote.quote.depositAddress}') before a new quote; a second spend can execute twice. The quote is marked used.`
+      const unknownMessage = (cause, intentDeadline = SPEND_QUOTE_DEADLINE) => `The submission of the signed intent failed (${cause}): 1Click may have executed it, or may still execute it until its deadline ${intentDeadline}. Check getSwidgeStatus('${liveQuote.quote.depositAddress}') before a new quote; a second spend can execute next to the first. The quote is marked used.`
 
       /** The message of CONFIDENTIAL_SIGNATURE_REJECTED; `refusal` is the 1Click message and the correlation id. */
       const rejectedMessage = (refusal, intentDeadline = SPEND_QUOTE_DEADLINE) => `1Click refused the signed intent (${refusal}) and reports that it was not executed. Check getSwidgeStatus('${liveQuote.quote.depositAddress}') for its deposit address first: the signed intent stays valid until its deadline ${intentDeadline}, and only 1Click can submit it. Never sign a second intent for this quote; it is marked used. Request a new quote only once the status shows the spend did not happen, or after ${intentDeadline}.`

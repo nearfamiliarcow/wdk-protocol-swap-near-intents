@@ -1273,12 +1273,6 @@ describe('NearIntentsSwidgeProtocol', () => {
       expect(signMock).toHaveBeenCalledWith(PAYLOAD)
     })
 
-    test("should accept a 'maxIntentLifetimeMs' of 96 hours (345600000 ms), 1Click's documented maximum", () => {
-      const protocol = createProtocol(new WalletAccountEvm(), { confidentialBalance: { maxIntentLifetimeMs: 345_600_000 } })
-
-      expect(protocol).toBeInstanceOf(NearIntentsSwidgeProtocol)
-    })
-
     test.each([
       ['nearRpcUrl is not a url', { nearRpcUrl: 'dummy-not-a-url' }, "The 'confidentialBalance.nearRpcUrl' option must be a valid https url."],
       ['nearRpcUrl is http', { nearRpcUrl: 'http://rpc.mainnet.near.org' }, "The 'confidentialBalance.nearRpcUrl' option must be a valid https url."],
