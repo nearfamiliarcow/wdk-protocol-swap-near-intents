@@ -559,8 +559,9 @@ export async function generateSpendIntent (client, owner, response, depositAddre
  * executed: ConfidentialSwapError 'CONFIDENTIAL_SIGNATURE_REJECTED'. Any other failure (a timeout,
  * a network error, any other HTTP status or message, a malformed answer) may follow an execution:
  * ProviderError 'INTENT_OUTCOME_UNKNOWN'. Both carry the spend's 'id', 'depositAddress' and
- * 'intentDeadline', and the original as 'cause', and both tell the caller to check
- * getSwidgeStatus before a new quote: 1Click can execute the signed intent until its deadline.
+ * 'intentDeadline', and the original as 'cause', and both tell the caller to check the balance
+ * before a new quote (1Click has no status for a spend): 1Click can execute the signed intent
+ * until its deadline.
  *
  * @internal
  * @param {OneClickApiError | OneClickRequestError} error - The error of POST /v0/submit-intent.
@@ -574,14 +575,14 @@ export function mapSubmitError (error, details) {
 
   if (SIGNATURE_REJECTION_STATUSES.has(status) && SIGNATURE_REJECTIONS.has(apiMessage)) {
     const correlation = error.correlationId !== undefined ? ` (correlationId: ${error.correlationId})` : ''
-    const mapped = new ConfidentialSwapError(`1Click refused the signed intent (${apiMessage})${correlation} and reports that it was not executed. Check getSwidgeStatus('${id}') for its deposit address first: the signed intent stays valid until its deadline ${intentDeadline}, and only 1Click can submit it. Never sign a second intent for this quote; it is marked used. Request a new quote only once the status shows the spend did not happen, or after ${intentDeadline}.`, {
+    const mapped = new ConfidentialSwapError(`1Click refused the signed intent (${apiMessage})${correlation} and reports that it was not executed. Check the NEAR Confidential Balance first (getConfidentialBalances(); 1Click has no status for the spend '${id}'): the signed intent stays valid until its deadline ${intentDeadline}, and only 1Click can submit it. Never sign a second intent for this quote; it is marked used. Request a new quote only once the balance shows the spend did not happen, or after ${intentDeadline}.`, {
       reason: ConfidentialSwapErrorReason.SIGNATURE_REJECTED, cause: error
     })
     return Object.assign(copyApiDetails(mapped, error), { id, depositAddress, intentDeadline })
   }
 
   const correlationId = error.correlationId ?? details.correlationId
-  const unknown = new ProviderError(`The submission of the signed intent failed (${errorMessage(error)}): 1Click may have executed it, or may still execute it until its deadline ${intentDeadline}. Check getSwidgeStatus('${id}') before a new quote; a second spend can execute next to the first. The quote is marked used.`, {
+  const unknown = new ProviderError(`The submission of the signed intent failed (${errorMessage(error)}): 1Click may have executed it, or may still execute it until its deadline ${intentDeadline}. Check the NEAR Confidential Balance (getConfidentialBalances(); 1Click has no status for the spend '${id}') before a new quote; a second spend can execute next to the first. The quote is marked used.`, {
     reason: NearIntentsErrorReason.INTENT_OUTCOME_UNKNOWN, cause: error
   })
   return Object.assign(unknown, { id, depositAddress, intentDeadline, correlationId })

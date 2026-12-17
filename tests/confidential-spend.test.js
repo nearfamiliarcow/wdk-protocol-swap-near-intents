@@ -28,10 +28,12 @@ import { base58, base58check, hex } from '@scure/base'
 
 import NearIntentsSwidgeProtocol, {
   AccountRequiredError,
+  ConfidentialStatusUnavailableError,
   ConfidentialSwapError,
   DisposalError,
   InvalidTokenError,
   MaximumFeeExceededError,
+  NoSuchElementError,
   OneClickApiError,
   OneClickRequestError,
   ProviderError,
@@ -55,6 +57,7 @@ import {
   PolicyViolationError,
   REQUEST_DEADLINE,
   TEST_SIGNING_PUBLIC_KEY,
+  balanceReads,
   fetchInit,
   DUMMY_SPEND_QUOTE_DEADLINE,
   generateIntentResponse,
@@ -604,8 +607,18 @@ describe('NearIntentsSwidgeProtocol', () => {
         requoted: false,
         initialFromTokenAmount: undefined,
         intentHash: DUMMY_SUBMITTED_INTENT.intentHash,
+        confidentialBalanceBefore: snapshotOf(quote, loadFixture('confidential/balances.json').balances),
         ...overrides
       }
+    }
+
+    /** The result's snapshot of the read before the quote: the origin and destination tokens. */
+    function snapshotOf (quote, balances) {
+      const { originAsset, destinationAsset } = quote.quoteRequest
+      return [...new Set([originAsset, destinationAsset])].map(token => ({
+        token,
+        amount: BigInt(balances.find(entry => entry.tokenId === token)?.available ?? 0)
+      }))
     }
 
     /** The generate-intent request for the live quote and the owner. */
@@ -1468,10 +1481,10 @@ describe('NearIntentsSwidgeProtocol', () => {
       const details = () => ({ id: liveQuote.quote.depositAddress, depositAddress: liveQuote.quote.depositAddress, intentDeadline: DUMMY_SPEND_QUOTE_DEADLINE })
 
       /** The message of INTENT_OUTCOME_UNKNOWN; `cause` is the message of the original. */
-      const unknownMessage = (cause, intentDeadline = DUMMY_SPEND_QUOTE_DEADLINE) => `The submission of the signed intent failed (${cause}): 1Click may have executed it, or may still execute it until its deadline ${intentDeadline}. Check getSwidgeStatus('${liveQuote.quote.depositAddress}') before a new quote; a second spend can execute next to the first. The quote is marked used.`
+      const unknownMessage = (cause, intentDeadline = DUMMY_SPEND_QUOTE_DEADLINE) => `The submission of the signed intent failed (${cause}): 1Click may have executed it, or may still execute it until its deadline ${intentDeadline}. Check the NEAR Confidential Balance (getConfidentialBalances(); 1Click has no status for the spend '${liveQuote.quote.depositAddress}') before a new quote; a second spend can execute next to the first. The quote is marked used.`
 
       /** The message of CONFIDENTIAL_SIGNATURE_REJECTED; `refusal` is the 1Click message and the correlation id. */
-      const rejectedMessage = (refusal, intentDeadline = DUMMY_SPEND_QUOTE_DEADLINE) => `1Click refused the signed intent (${refusal}) and reports that it was not executed. Check getSwidgeStatus('${liveQuote.quote.depositAddress}') for its deposit address first: the signed intent stays valid until its deadline ${intentDeadline}, and only 1Click can submit it. Never sign a second intent for this quote; it is marked used. Request a new quote only once the status shows the spend did not happen, or after ${intentDeadline}.`
+      const rejectedMessage = (refusal, intentDeadline = DUMMY_SPEND_QUOTE_DEADLINE) => `1Click refused the signed intent (${refusal}) and reports that it was not executed. Check the NEAR Confidential Balance first (getConfidentialBalances(); 1Click has no status for the spend '${liveQuote.quote.depositAddress}'): the signed intent stays valid until its deadline ${intentDeadline}, and only 1Click can submit it. Never sign a second intent for this quote; it is marked used. Request a new quote only once the balance shows the spend did not happen, or after ${intentDeadline}.`
 
       // Red-team F6: only HTTP 400 or 401 with a documented message, exactly. Before s5 any 4xx
       // counted, so 'timestamp validation failed' with HTTP 422 moved to the unknown cases below.
@@ -1951,7 +1964,11 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate, URL_OF.submit])
         expect(postedBodies(fetchMock, '/v0/quote')).toEqual([withdrawRequest({ dry: false, amount: '3250000' })])
         expect(JSON.parse(generatedPayload()).intents[0].tokens).toEqual({ [`imt:${CONFIDENTIAL_TREASURY}:${NEAR_USDT_ASSET}`]: '3250000' })
-        expect(result).toEqual(spendResult(liveQuote, { fromTokenAmount: 3_250_000n, minAmountIn: 3_250_000n }))
+        expect(result).toEqual(spendResult(liveQuote, {
+          fromTokenAmount: 3_250_000n,
+          minAmountIn: 3_250_000n,
+          confidentialBalanceBefore: snapshotOf(liveQuote, usdtBalance('3250000')().balances)
+        }))
       })
 
       test("should throw a SwidgeError 'COULD_NOT_MET_THRESHOLD' for a private swap whose quoted min. output is below 'minAmountOut'", async () => {
@@ -2266,6 +2283,133 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(postedBodies(fetchMock, '/v0/quote')).toEqual([privateSendRequest(SOLANA.accountId, EVM, { dry: false, swapType: 'EXACT_OUTPUT', amount: '1900000' })])
         expect(result).toEqual(spendResult(liveQuote, { fees: [NEAR_USDT_FEE], swapType: 'EXACT_OUTPUT', fromTokenAmount: 5_000_000n, minAmountIn: 5_000_000n }))
       })
+    })
+  })
+
+  // 1Click GET /v0/status answers 404 for the deposit address of a spend even after
+  // submit-intent took it (mainnet, 2026-12-17): the balance is the only confirmation.
+  describe('waitForConfidentialSettlement of a spend', () => {
+    /** The balance fixture, as the spend reads it before its live quote. */
+    const FIXTURE = { [NEAR_USDT_ASSET]: '5000000', [ARB_USDC_ASSET]: '1250000' }
+
+    /** Runs a spend with a signed-in EVM owner; the balance answers the spend's read with FIXTURE, then `reads`. */
+    async function spend (options, ...reads) {
+      routeSpend({ balances: balanceReads(FIXTURE, ...reads), status: () => jsonResponse({ message: 'dummy-deposit-address-not-found' }, 404) })
+      const protocol = createProtocol(await signedInOwner())
+      const result = await protocol.swidge(options)
+      fetchMock.mockClear()
+      signMock.mockClear()
+      return { protocol, result }
+    }
+
+    /** Asserts that the wait only read the balance: no quote, intent or sign-in, nothing signed. */
+    function expectOnlyBalanceReads (count) {
+      expect(fetchMock.mock.calls.map(([url, init]) => `${init?.method ?? 'GET'} ${url}`)).toEqual(Array(count).fill(`GET ${URL_OF.balances}`))
+      expect(signMock).not.toHaveBeenCalled()
+      expectNoChainActivity()
+    }
+
+    test('should settle a private swap once the source is debited by the input and the destination credited by the min. output', async () => {
+      const minOut = BigInt(loadFixture('quote-live-base-usdc-arb-usdc.json').quote.minAmountOut)
+      const debitedOnly = { ...FIXTURE, [NEAR_USDT_ASSET]: '3000000' }
+      const settled = { ...debitedOnly, [NEAR_USDC_ASSET]: String(minOut) }
+      const { protocol, result } = await spend(PRIVATE_SWAP, FIXTURE, debitedOnly, settled)
+
+      const outcome = await protocol.waitForConfidentialSettlement(result, { intervalMs: 0 })
+
+      expect(result.confidentialBalanceBefore).toEqual([{ token: NEAR_USDT_ASSET, amount: 5_000_000n }, { token: NEAR_USDC_ASSET, amount: 0n }])
+      expect(outcome).toEqual({
+        status: 'SETTLED',
+        operation: 'private-swap',
+        id: result.id,
+        debit: { token: NEAR_USDT_ASSET, expected: 2_000_000n, observed: 2_000_000n },
+        credit: { token: NEAR_USDC_ASSET, expected: minOut, observed: minOut },
+        balances: [
+          { token: NEAR_USDT_ASSET, amount: 3_000_000n },
+          { token: ARB_USDC_ASSET, amount: 1_250_000n },
+          { token: NEAR_USDC_ASSET, amount: minOut }
+        ],
+        reads: 3
+      })
+      expectOnlyBalanceReads(3)
+    })
+
+    test('should return TIMEOUT with the last read for a private swap debited but not credited, without resending anything', async () => {
+      const debitedOnly = { ...FIXTURE, [NEAR_USDT_ASSET]: '3000000' }
+      const { protocol, result } = await spend(PRIVATE_SWAP, debitedOnly)
+
+      const outcome = await protocol.waitForConfidentialSettlement(result, { timeoutMs: 0 })
+
+      expect(outcome).toMatchObject({
+        status: 'TIMEOUT',
+        operation: 'private-swap',
+        debit: { token: NEAR_USDT_ASSET, expected: 2_000_000n, observed: 2_000_000n },
+        credit: { token: NEAR_USDC_ASSET, observed: 0n },
+        reads: 1
+      })
+      expectOnlyBalanceReads(1)
+    })
+
+    test('should settle a withdraw on the debit of the source alone', async () => {
+      const { protocol, result } = await spend(WITHDRAW, { ...FIXTURE, [NEAR_USDT_ASSET]: '3000000' })
+
+      const outcome = await protocol.waitForConfidentialSettlement(result, { intervalMs: 0 })
+
+      expect(outcome).toMatchObject({
+        status: 'SETTLED',
+        operation: 'withdraw',
+        debit: { token: NEAR_USDT_ASSET, expected: 2_000_000n, observed: 2_000_000n },
+        credit: undefined
+      })
+    })
+
+    test('should settle an exact-out withdraw on any debit: the unused part of the quoted input may come back', async () => {
+      const { protocol, result } = await spend({ ...WITHDRAW, fromTokenAmount: undefined, toTokenAmount: 1_900_000n }, { ...FIXTURE, [NEAR_USDT_ASSET]: '4000000' })
+
+      const outcome = await protocol.waitForConfidentialSettlement(result, { intervalMs: 0 })
+
+      expect(outcome).toMatchObject({
+        status: 'SETTLED',
+        operation: 'withdraw',
+        debit: { token: NEAR_USDT_ASSET, expected: result.fromTokenAmount, observed: 1_000_000n }
+      })
+    })
+
+    test('should settle a private send to another owner on the debit alone', async () => {
+      const send = { fromConfidentialBalance: true, toConfidentialBalance: true, fromToken: NEAR_USDT_ASSET, toToken: NEAR_USDT_ASSET, fromTokenAmount: 2_000_000n, recipient: SOLANA.accountId }
+      const { protocol, result } = await spend(send, { ...FIXTURE, [NEAR_USDT_ASSET]: '3000000' })
+
+      const outcome = await protocol.waitForConfidentialSettlement(result, { intervalMs: 0 })
+
+      expect(outcome).toMatchObject({ status: 'SETTLED', operation: 'private-send', credit: undefined })
+    })
+
+    test("should compare with 'before' when it is set, instead of the result's snapshot", async () => {
+      const { protocol, result } = await spend(WITHDRAW, { ...FIXTURE, [NEAR_USDT_ASSET]: '3000000' })
+
+      const outcome = await protocol.waitForConfidentialSettlement(result, { before: [{ token: NEAR_USDT_ASSET, amount: 4_000_000n }], timeoutMs: 0 })
+
+      expect(outcome).toMatchObject({ status: 'TIMEOUT', debit: { observed: 1_000_000n } })
+    })
+
+    test("should throw a ValueError for a spend from another owner's balance, before any request", async () => {
+      const { protocol, result } = await spend(WITHDRAW)
+      const other = { ...result, quoteResponse: { ...result.quoteResponse, quoteRequest: { ...result.quoteResponse.quoteRequest, refundTo: SOLANA.accountId } } }
+
+      await expectRefused(protocol.waitForConfidentialSettlement(other), ValueError, {
+        message: `The spend comes from the NEAR Confidential Balance of '${SOLANA.accountId}', not of the bound account '${EVM.accountId}': only its owner can read it.`
+      })
+    })
+
+    test('should map the 1Click 404 on the status of the spend to a ConfidentialStatusUnavailableError, a NoSuchElementError', async () => {
+      const { protocol, result } = await spend(WITHDRAW)
+
+      const promise = protocol.getSwidgeStatus(result.id)
+
+      await expect(promise).rejects.toBeInstanceOf(ConfidentialStatusUnavailableError)
+      await expect(promise).rejects.toBeInstanceOf(NoSuchElementError)
+      await expect(promise).rejects.toMatchObject({ id: result.id, status: 404 })
+      expect(fetchedUrls()).toEqual([`${DUMMY_PROXY_URL}/v0/status?depositAddress=${result.id}`])
     })
   })
 })

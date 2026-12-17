@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import { ProviderError, ValueError, WdkError } from '@tetherto/wdk-wallet/protocols'
+import { NoSuchElementError, ProviderError, ValueError, WdkError } from '@tetherto/wdk-wallet/protocols'
 
 import type { ProviderErrorReason } from '@tetherto/wdk-wallet'
 
@@ -92,7 +92,7 @@ export type DepositErrorDetails = {
  * throws once the signed intent was submitted.
  */
 export type IntentErrorDetails = {
-  /** The swidge id of the spend (its deposit address), to pass to getSwidgeStatus. */
+  /** The swidge id of the spend (its deposit address); 1Click has no status for it, so check the balance. */
   id: string
   /** The 1Click deposit address the signed intent transfers to. */
   depositAddress: string
@@ -191,6 +191,14 @@ export type ConfidentialSwapErrorOptions = {
 /** The options of a {@link WaitAbortedError}. */
 export type WaitAbortedErrorOptions = {
   /** The reason of the abort signal. */
+  cause?: unknown
+}
+
+/** The options of a {@link ConfidentialStatusUnavailableError}. */
+export type ConfidentialStatusUnavailableErrorOptions = {
+  /** The swidge id of the shield or spend. */
+  id: string
+  /** The 1Click 404, if any. */
   cause?: unknown
 }
 
@@ -377,4 +385,23 @@ export class WaitAbortedError extends WdkError {
    * @param options - The error's cause: the reason of the abort signal (default: none).
    */
   constructor (message: string, options?: WaitAbortedErrorOptions)
+}
+
+/**
+ * An error that tells the caller that 1Click has no status for a NEAR Confidential Balance
+ * operation (a shield or a spend): GET /v0/status answers HTTP 404 for their deposit addresses
+ * (live, mainnet, 2026-12-17). Confirm the operation with waitForConfidentialSettlement instead.
+ * A {@link NoSuchElementError}, as the base status contract declares.
+ */
+export class ConfidentialStatusUnavailableError extends NoSuchElementError {
+  /**
+   * Creates a new confidential status unavailable error.
+   *
+   * @param message - The human-readable description of the failure.
+   * @param options - The swidge id and the 1Click 404 as 'cause'.
+   */
+  constructor (message: string, options: ConfidentialStatusUnavailableErrorOptions)
+
+  /** The swidge id of the shield or spend 1Click has no status for. */
+  id: string
 }

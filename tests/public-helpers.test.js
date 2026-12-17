@@ -245,6 +245,7 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
       'AccountRequiredError',
       'BridgeError',
       'BridgeErrorReason',
+      'ConfidentialStatusUnavailableError',
       'ConfidentialSwapError',
       'ConfidentialSwapErrorReason',
       'DEFAULT_QUOTE_SIGNING_PUBLIC_KEY',
@@ -326,7 +327,8 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
     ['QuoteExpiredError', wdkProtocols.ProviderError],
     ['QuoteAlreadyUsedError', wdkProtocols.ProviderError],
     ['ConfidentialSwapError', wdkProtocols.ProviderError],
-    ['WaitAbortedError', wdkWallet.WdkError]
+    ['WaitAbortedError', wdkWallet.WdkError],
+    ['ConfidentialStatusUnavailableError', wdkProtocols.NoSuchElementError]
   ])('should export the error class %s', (name, parent) => {
     expect(entry[name].name).toBe(name)
     expect(Object.getPrototypeOf(entry[name])).toBe(parent)

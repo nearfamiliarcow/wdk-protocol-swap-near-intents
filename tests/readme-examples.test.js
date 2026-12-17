@@ -38,6 +38,7 @@ import {
   DUMMY_EVM_OWNER_ADDRESS,
   EVM_ADDRESS,
   NEAR_RPC_URL,
+  balanceReads,
   evmSignedData,
   fetchInit,
   generateIntentResponse,
@@ -904,6 +905,7 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
 
     describe('shield', () => {
       const DUMMY_ACCESS_TOKEN = loadFixture('confidential/auth-response.json').accessToken
+      const FIXTURE_READ = { 'nep141:usdt.tether-token.near': '5000000', 'nep141:arb-0xaf88d065e77c8cc2239327c5edb3a432268e5831.omft.near': '1250000' }
       const TRON_USDT = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t'
       const TRON_USDT_ASSET = 'nep141:tron-d28a265909efecdcee7c5028585214ea0b96f015.omft.near'
       const TRON_PAYER = 'TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf'
@@ -914,8 +916,8 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
         transfer (options) { return tronTransferMock(options) }
       }
 
-      test("should sign in, shield USDT from the account's chain and read the balance", async () => {
-        mockNetwork({ status: () => swapStatus('SUCCESS') })
+      test("should sign in, shield USDT from the account's chain and confirm it by the balance", async () => {
+        mockNetwork({ status: () => swapStatus('SUCCESS'), balances: balanceReads(FIXTURE_READ, { ...FIXTURE_READ, [ETH_USDT_ASSET]: '5000000' }) })
         getNetworkMock.mockResolvedValue({ chainId: 1n })
         mockOwner()
         getTokenBalanceMock.mockResolvedValue(DUMMY_TOKEN_BALANCE)
@@ -928,12 +930,15 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
         const shielded = await shieldUsdt(nearIntents, 5_000_000n)
 
         expect(shielded).toEqual({
-          status: 'completed',
+          status: 'SETTLED',
           balances: [
             { token: 'nep141:usdt.tether-token.near', amount: 5_000_000n },
-            { token: 'nep141:arb-0xaf88d065e77c8cc2239327c5edb3a432268e5831.omft.near', amount: 1_250_000n }
+            { token: 'nep141:arb-0xaf88d065e77c8cc2239327c5edb3a432268e5831.omft.near', amount: 1_250_000n },
+            { token: ETH_USDT_ASSET, amount: 5_000_000n }
           ]
         })
+        // 1Click has no status for a shield: the example never asks for one.
+        expect(fetchMock.mock.calls.some(([url]) => url.includes('/v0/status'))).toBe(false)
         const request = quoteBody({
           dry: false,
           destinationAsset: ETH_USDT_ASSET,
@@ -948,28 +953,32 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
 
       test('should let a Tron account of the app pay the shield deposit', async () => {
         const DUMMY_TRON_DEPOSIT_ADDRESS = 'TKHuVq1oKVruCGLvqVexFs6dawKv6fQgFs'
-        mockNetwork({ quote: (request) => quoteResponse(request, { depositAddress: DUMMY_TRON_DEPOSIT_ADDRESS }) })
-        getAddressMock.mockResolvedValue(EVM_ADDRESS)
+        mockNetwork({
+          quote: (request) => quoteResponse(request, { depositAddress: DUMMY_TRON_DEPOSIT_ADDRESS }),
+          balances: balanceReads(FIXTURE_READ, { ...FIXTURE_READ, [TRON_USDT_ASSET]: '5000000' })
+        })
+        mockOwner()
         tronTransferMock.mockResolvedValue({ hash: 'dummy-tron-tx-hash', fee: 1_000_000n })
         process.env.NEAR_INTENTS_API_KEY = DUMMY_API_KEY
         const nearIntents = await createNearIntents(SEED)
 
-        const id = await shieldFromTron(nearIntents, new DummyTronAccount(), 5_000_000n)
+        const settlement = await shieldFromTron(nearIntents, new DummyTronAccount(), 5_000_000n)
 
-        expect(id).toBe(DUMMY_TRON_DEPOSIT_ADDRESS)
+        expect(settlement).toMatchObject({ status: 'SETTLED', operation: 'shield', id: DUMMY_TRON_DEPOSIT_ADDRESS, credit: { token: TRON_USDT_ASSET, observed: 5_000_000n } })
         expect(postedBodies(fetchMock, '/v0/quote')).toEqual([quoteBody({
           dry: false,
           originAsset: TRON_USDT_ASSET,
           destinationAsset: TRON_USDT_ASSET,
           refundTo: TRON_PAYER,
-          recipient: EVM_ADDRESS.toLowerCase(),
+          recipient: OWNER.toLowerCase(),
           recipientType: 'CONFIDENTIAL_INTENTS'
         })])
         expect(tronTransferMock).toHaveBeenCalledTimes(1)
         expect(tronTransferMock).toHaveBeenCalledWith({ token: TRON_USDT, recipient: DUMMY_TRON_DEPOSIT_ADDRESS, amount: 5_000_000n })
-        // The owner account only gives its address: it signs and sends nothing.
-        expectAccountCalls({ getAddress: [[], []] })
-        expect(signMock).not.toHaveBeenCalled()
+        // The owner account signs in to read its balance; it sends nothing.
+        expect(signMock).toHaveBeenCalledTimes(1)
+        expect(transferMock).not.toHaveBeenCalled()
+        expect(sendTransactionMock).not.toHaveBeenCalled()
       })
     })
 
@@ -979,10 +988,11 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
       const RECIPIENT = '0x1111111111111111111111111111111111111111'
       const NEAR_USDT_ASSET = 'nep141:usdt.tether-token.near'
       const NEAR_USDC_ASSET = 'nep141:17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6ad2011e36133a1'
-      const BALANCES = [
-        { token: NEAR_USDT_ASSET, amount: 5_000_000n },
-        { token: 'nep141:arb-0xaf88d065e77c8cc2239327c5edb3a432268e5831.omft.near', amount: 1_250_000n }
-      ]
+      const ARB_USDC_ASSET = 'nep141:arb-0xaf88d065e77c8cc2239327c5edb3a432268e5831.omft.near'
+      /** The balance fixture, read by the spend before its live quote. */
+      const FIXTURE_READ = { [NEAR_USDT_ASSET]: '5000000', [ARB_USDC_ASSET]: '1250000' }
+      /** The read after 2 USDT left the balance. */
+      const DEBITED_READ = { ...FIXTURE_READ, [NEAR_USDT_ASSET]: '3000000' }
 
       /** The live quote the fake 1Click answered last: the generated intent is built from it. */
       let liveQuote
@@ -1009,6 +1019,7 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
           },
           generateIntent: () => generateIntentResponse(spendPayload(liveQuote, OWNER_ID)),
           status: () => swapStatus('SUCCESS'),
+          balances: balanceReads(FIXTURE_READ, DEBITED_READ),
           ...handlers
         })
         mockOwner()
@@ -1019,9 +1030,10 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
         mockSpend()
         const nearIntents = await createNearIntents(SEED)
 
-        const status = await withdrawUsdt(nearIntents, RECIPIENT, 2_000_000n)
+        const settlement = await withdrawUsdt(nearIntents, RECIPIENT, 2_000_000n)
 
-        expect(status.status).toBe('completed')
+        expect(settlement).toMatchObject({ status: 'SETTLED', operation: 'withdraw', debit: { token: NEAR_USDT_ASSET, expected: 2_000_000n, observed: 2_000_000n } })
+        expect(fetchMock.mock.calls.some(([url]) => url.includes('/v0/status'))).toBe(false)
         expect(logMock).toHaveBeenCalledWith('The recipient gets at least', 4_944_241n)
         const withdraw = { destinationAsset: ARB_USDT0_ASSET, recipient: RECIPIENT }
         expect(postedBodies(fetchMock, '/v0/quote')).toEqual([spendBody(withdraw), spendBody({ ...withdraw, dry: false })])
@@ -1031,23 +1043,25 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
         expect(postedBodies(fetchMock, '/v0/submit-intent')).toEqual([{ type: 'swap_transfer', signedData: { standard: 'erc191', payload, signature: ownerSignature(payload) } }])
         expect(signMock).toHaveBeenCalledTimes(2) // the sign-in, then the intent
         expect(signMock).toHaveBeenLastCalledWith(payload)
-        // No transaction from the account: only its address was read (sign-in, preview, spend).
-        expectAccountCalls({ getAddress: [[], [], []] })
+        // No transaction from the account: only its address was read (sign-in, preview, spend, confirmation).
+        expectAccountCalls({ getAddress: [[], [], [], []] })
       })
 
-      test("should check the status when the submission's outcome is unknown", async () => {
+      test("should read the balance when the submission's outcome is unknown, and sign nothing more", async () => {
         mockSpend({ submitIntent: () => jsonResponse({ message: 'dummy-internal-error' }, 500) })
         const nearIntents = await createNearIntents(SEED)
 
-        const status = await withdrawUsdt(nearIntents, RECIPIENT, 2_000_000n)
+        const outcome = await withdrawUsdt(nearIntents, RECIPIENT, 2_000_000n)
 
-        expect(status.status).toBe('completed')
-        // After the failed submission: the status of the spend (its chains labelled from the token list).
-        expect(fetchMock.mock.calls.slice(-3).map(([url]) => url)).toEqual([
-          `${DEFAULT_BASE_URL}/v0/submit-intent`,
-          `${DEFAULT_BASE_URL}/v0/status?depositAddress=${liveQuote.quote.depositAddress}`,
-          TOKENS_URL
-        ])
+        expect(outcome).toEqual({
+          status: 'UNKNOWN',
+          intentDeadline: JSON.parse(JSON.stringify(spendPayload(liveQuote, OWNER_ID))).deadline,
+          balances: [{ token: NEAR_USDT_ASSET, amount: 3_000_000n }, { token: ARB_USDC_ASSET, amount: 1_250_000n }]
+        })
+        // After the failed submission: one balance read, no status request and no second intent.
+        expect(fetchMock.mock.calls.slice(-2).map(([url]) => url)).toEqual([`${DEFAULT_BASE_URL}/v0/submit-intent`, `${DEFAULT_BASE_URL}/v0/account/balances`])
+        expect(postedBodies(fetchMock, '/v0/submit-intent')).toHaveLength(1)
+        expect(signMock).toHaveBeenCalledTimes(2) // the sign-in, then the intent
       })
 
       test('should rethrow any other error of the withdraw', async () => {
@@ -1063,20 +1077,25 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
         })
       })
 
-      test('should swap USDT to USDC inside the balance and read the balance', async () => {
-        mockSpend()
+      test('should swap USDT to USDC inside the balance and confirm it by the balance', async () => {
+        mockSpend({ balances: balanceReads(FIXTURE_READ, { ...DEBITED_READ, [NEAR_USDC_ASSET]: '5000000' }) })
         const nearIntents = await createNearIntents(SEED)
 
-        const balances = await swapPrivately(nearIntents, 2_000_000n)
+        const settlement = await swapPrivately(nearIntents, 2_000_000n)
 
-        expect(balances).toEqual(BALANCES)
+        expect(settlement).toMatchObject({
+          status: 'SETTLED',
+          operation: 'private-swap',
+          debit: { token: NEAR_USDT_ASSET, observed: 2_000_000n },
+          credit: { token: NEAR_USDC_ASSET, observed: 5_000_000n }
+        })
         expect(postedBodies(fetchMock, '/v0/quote')).toEqual([spendBody({ dry: false, destinationAsset: NEAR_USDC_ASSET, recipient: OWNER_ID, recipientType: 'CONFIDENTIAL_INTENTS' })])
         const payload = JSON.stringify(spendPayload(liveQuote, OWNER_ID))
         expect(postedBodies(fetchMock, '/v0/submit-intent')).toEqual([{
           type: 'swap_transfer',
           signedData: { standard: 'erc191', payload, signature: ownerSignature(payload) }
         }])
-        expectAccountCalls({ getAddress: [[], []] }) // sign-in, spend; no transaction
+        expectAccountCalls({ getAddress: [[], [], []] }) // sign-in, spend, confirmation; no transaction
       })
 
       test("should send USDT privately into another owner's balance", async () => {
@@ -1084,16 +1103,16 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
         mockSpend()
         const nearIntents = await createNearIntents(SEED)
 
-        const status = await sendPrivately(nearIntents, SOLANA_OWNER_ID, 2_000_000n)
+        const settlement = await sendPrivately(nearIntents, SOLANA_OWNER_ID, 2_000_000n)
 
-        expect(status.status).toBe('completed')
+        expect(settlement).toMatchObject({ status: 'SETTLED', operation: 'private-send', debit: { observed: 2_000_000n } })
         expect(postedBodies(fetchMock, '/v0/quote')).toEqual([spendBody({ dry: false, destinationAsset: NEAR_USDT_ASSET, recipient: SOLANA_OWNER_ID, recipientType: 'CONFIDENTIAL_INTENTS' })])
         const payload = JSON.stringify(spendPayload(liveQuote, OWNER_ID))
         expect(postedBodies(fetchMock, '/v0/submit-intent')).toEqual([{
           type: 'swap_transfer',
           signedData: { standard: 'erc191', payload, signature: ownerSignature(payload) }
         }])
-        expectAccountCalls({ getAddress: [[], []] }) // sign-in, spend; no transaction
+        expectAccountCalls({ getAddress: [[], [], []] }) // sign-in, spend, confirmation; no transaction
       })
 
       describe('bridge style', () => {
@@ -1135,17 +1154,17 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
         })
 
         test('should shield USDT on Ethereum into the balance (option B, step 1)', async () => {
-          mockBridge()
+          mockBridge({ balances: balanceReads(FIXTURE_READ, { ...FIXTURE_READ, [ETH_USDT_ASSET]: '5000000' }) })
           const nearIntents = await createNearIntents(SEED)
 
-          const status = await shieldOnEthereum(nearIntents, 5_000_000n)
+          const settlement = await shieldOnEthereum(nearIntents, 5_000_000n)
 
-          expect(status.status).toBe('completed')
+          expect(settlement).toMatchObject({ status: 'SETTLED', operation: 'shield', credit: { token: ETH_USDT_ASSET, observed: 5_000_000n } })
           expect(postedBodies(fetchMock, '/v0/quote')).toEqual([quoteBody({ dry: false, destinationAsset: ETH_USDT_ASSET, refundTo: OWNER, recipient: OWNER_ID, recipientType: 'CONFIDENTIAL_INTENTS' })])
-          // One chain transaction, the deposit. Addresses: sign-in, shield owner, quote.
+          // One chain transaction, the deposit. Addresses: sign-in, shield owner, quote, confirmation.
           expectAccountCalls({
             getNetwork: [[]],
-            getAddress: [[], [], []],
+            getAddress: [[], [], [], []],
             getBalance: [[]],
             getTokenBalance: [[ETH_USDT], [ETH_USDT]],
             quoteTransfer: [[{ token: ETH_USDT, recipient: DUMMY_DEPOSIT_ADDRESS, amount: 5_000_000n }]],
@@ -1155,19 +1174,18 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
         })
 
         test('should withdraw the shielded USDT later to Arbitrum (option B, step 2)', async () => {
-          const DUMMY_BALANCE_ETH_USDT = { balances: [{ tokenId: ETH_USDT_ASSET, available: '5000000', source: 'private' }] }
-          mockBridge({ balances: () => DUMMY_BALANCE_ETH_USDT })
+          mockBridge({ balances: balanceReads({ [ETH_USDT_ASSET]: '5000000' }, { [ETH_USDT_ASSET]: '2000000' }) })
           const nearIntents = await createNearIntents(SEED)
 
-          const status = await withdrawOnArbitrum(nearIntents, RECIPIENT, 3_000_000n)
+          const settlement = await withdrawOnArbitrum(nearIntents, RECIPIENT, 3_000_000n)
 
-          expect(status.status).toBe('completed')
+          expect(settlement).toMatchObject({ status: 'SETTLED', operation: 'withdraw', debit: { token: ETH_USDT_ASSET, observed: 3_000_000n } })
           expect(postedBodies(fetchMock, '/v0/quote')).toEqual([spendBody({ dry: false, originAsset: ETH_USDT_ASSET, destinationAsset: ARB_USDT0_ASSET, amount: '3000000', recipient: RECIPIENT })])
           const payload = JSON.stringify(spendPayload(liveQuote, OWNER_ID))
           expect(postedBodies(fetchMock, '/v0/submit-intent')).toEqual([{ type: 'swap_transfer', signedData: { standard: 'erc191', payload, signature: ownerSignature(payload) } }])
           expect(signMock).toHaveBeenCalledTimes(2) // the sign-in, then the intent
           expect(signMock).toHaveBeenLastCalledWith(payload)
-          expectAccountCalls({ getAddress: [[], []] }) // sign-in, spend owner; no transaction
+          expectAccountCalls({ getAddress: [[], [], []] }) // sign-in, spend owner, confirmation; no transaction
         })
       })
     })

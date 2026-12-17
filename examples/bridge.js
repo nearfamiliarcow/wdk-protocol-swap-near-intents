@@ -33,9 +33,10 @@ export async function bridgeNow (nearIntents, recipient, amount) {
 // Option B, step 1 (experimental): shield USDT on Ethereum into the NEAR Confidential Balance.
 export async function shieldOnEthereum (nearIntents, amount) {
   await nearIntents.authenticateConfidentialBalance()
+  const before = await nearIntents.getConfidentialBalances()
 
   const result = await nearIntents.swidge({ fromToken: ETH_USDT, toToken: ETH_USDT, fromTokenAmount: amount, toConfidentialBalance: true })
-  return nearIntents.waitForCompletion(result.id)
+  return nearIntents.waitForConfidentialSettlement(result, { before }) // no 1Click status for a shield
 }
 
 // Option B, step 2, later and in any amount (experimental): withdraw from the balance to
@@ -51,5 +52,5 @@ export async function withdrawOnArbitrum (nearIntents, recipient, amount) {
     fromTokenAmount: amount,
     recipient
   })
-  return nearIntents.waitForCompletion(result.id)
+  return nearIntents.waitForConfidentialSettlement(result) // debited; arrival on Arbitrum is on-chain
 }

@@ -341,6 +341,21 @@ export function routeFetch (fetchMock, handlers = {}, { currentSalt = DUMMY_CURR
 }
 
 /**
+ * A 'balances' handler for routeFetch that answers each GET /v0/account/balances with the next
+ * read, then repeats the last one. A read is a Response, or an object of private amounts by
+ * token id, e.g. { 'nep141:usdt.tether-token.near': '5000000' }.
+ */
+export function balanceReads (...reads) {
+  let index = 0
+  return () => {
+    const read = reads[Math.min(index, reads.length - 1)]
+    index += 1
+    if (read instanceof Response) return read.clone()
+    return { balances: Object.entries(read).map(([tokenId, available]) => ({ tokenId, available, source: 'private' })) }
+  }
+}
+
+/**
  * The fetch init the module sends: exact headers and body, any abort signal (its identity cannot
  * be known).
  */

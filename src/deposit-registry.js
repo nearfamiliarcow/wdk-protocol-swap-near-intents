@@ -21,6 +21,8 @@
  *
  * Entries are kept until the quote deadline plus one hour, and the registry holds at most
  * {@link MAX_USED_DEPOSITS} entries; past that, the entries closest to expiry are dropped first.
+ * A second registry remembers which swidge ids are NEAR Confidential Balance operations, so a
+ * 1Click 404 on their status can point the caller to the balance check.
  *
  * @file
  */
@@ -47,20 +49,21 @@ export const MAX_USED_DEPOSITS = 10_000
 const used = new Map()
 
 /**
- * Drops expired entries, then the entries closest to expiry while the registry is too large.
+ * Drops expired entries, then the entries closest to expiry while a registry is too large.
  *
+ * @param {Map<string, number>} registry - The registry to prune: ids and their expiry.
  * @param {number} now - The current time (ms since epoch).
  * @returns {void} Returns once the registry is pruned.
  */
-function prune (now) {
-  for (const [id, expiresAt] of used) {
-    if (expiresAt <= now) used.delete(id)
+function prune (registry, now) {
+  for (const [id, expiresAt] of registry) {
+    if (expiresAt <= now) registry.delete(id)
   }
 
-  if (used.size <= MAX_USED_DEPOSITS) return
+  if (registry.size <= MAX_USED_DEPOSITS) return
 
-  const byExpiry = [...used].sort((a, b) => a[1] - b[1])
-  for (const [id] of byExpiry.slice(0, used.size - MAX_USED_DEPOSITS)) used.delete(id)
+  const byExpiry = [...registry].sort((a, b) => a[1] - b[1])
+  for (const [id] of byExpiry.slice(0, registry.size - MAX_USED_DEPOSITS)) registry.delete(id)
 }
 
 /**
@@ -95,6 +98,52 @@ export function markDepositUsed (id, deadlineMs) {
   const now = Date.now()
   const base = Number.isFinite(deadlineMs) && deadlineMs > now ? deadlineMs : now
   used.set(id, base + USED_DEPOSIT_GRACE_MS)
-  prune(now)
+  prune(used, now)
   return true
+}
+
+/**
+ * How long a confidential swidge id is remembered after its quote deadline, in milliseconds
+ * (7 days): a spend intent stays valid up to 96 hours, and its status is asked later.
+ *
+ * @internal
+ */
+export const CONFIDENTIAL_ID_RETENTION_MS = 7 * 24 * 60 * 60 * 1000
+
+/**
+ * The expiry (ms since epoch) of each swidge id of a NEAR Confidential Balance operation (a
+ * shield or a spend) quoted in this process.
+ *
+ * @type {Map<string, number>}
+ */
+const confidentialIds = new Map()
+
+/**
+ * Remembers that a swidge id belongs to a NEAR Confidential Balance operation, until the quote
+ * deadline plus {@link CONFIDENTIAL_ID_RETENTION_MS}. Holds at most {@link MAX_USED_DEPOSITS}
+ * ids; past that, the ids closest to expiry are dropped first.
+ *
+ * @internal
+ * @param {string} id - The swidge id (deposit address + memo) of a shield or spend.
+ * @param {number} deadlineMs - The quote deadline (ms since epoch); the current time is used if it is not finite or already past.
+ * @returns {void} Nothing; the id is remembered.
+ */
+export function markConfidentialId (id, deadlineMs) {
+  const now = Date.now()
+  const base = Number.isFinite(deadlineMs) && deadlineMs > now ? deadlineMs : now
+  confidentialIds.set(id, base + CONFIDENTIAL_ID_RETENTION_MS)
+  prune(confidentialIds, now)
+}
+
+/**
+ * Tells whether a swidge id belongs to a NEAR Confidential Balance operation quoted in this
+ * process, and not expired.
+ *
+ * @internal
+ * @param {string} id - The swidge id (deposit address + memo).
+ * @returns {boolean} True if the id is a remembered shield or spend.
+ */
+export function isConfidentialId (id) {
+  const expiresAt = confidentialIds.get(id)
+  return expiresAt !== undefined && expiresAt > Date.now()
 }

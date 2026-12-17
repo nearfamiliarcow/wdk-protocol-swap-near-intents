@@ -31,11 +31,13 @@ export async function withdrawUsdt (nearIntents, recipient, amount) {
 
   try {
     const result = await nearIntents.swidge(options)
-    return await nearIntents.waitForCompletion(result.id)
+    // 1Click has no status for a spend: the debit of the balance confirms it.
+    return await nearIntents.waitForConfidentialSettlement(result)
   } catch (error) {
-    // The signed intent may have reached 1Click: check its status before you try again.
+    // The signed intent may still execute until error.intentDeadline: do not spend again before
+    // the balance shows whether it did.
     if (error instanceof ProviderError && error.reason === NearIntentsErrorReason.INTENT_OUTCOME_UNKNOWN) {
-      return nearIntents.getSwidgeStatus(error.id)
+      return { status: 'UNKNOWN', intentDeadline: error.intentDeadline, balances: await nearIntents.getConfidentialBalances() }
     }
     throw error
   }

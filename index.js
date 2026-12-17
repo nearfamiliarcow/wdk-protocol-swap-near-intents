@@ -81,6 +81,13 @@
 /** @typedef {import('./src/near-intents-swidge-protocol.js').ConfidentialBalanceEntry} ConfidentialBalanceEntry */
 /** @typedef {import('./src/near-intents-swidge-protocol.js').ShieldDepositOptions} ShieldDepositOptions */
 /** @typedef {import('./src/near-intents-swidge-protocol.js').ShieldDeposit} ShieldDeposit */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').NearIntentsSwidgeStatusOptions} NearIntentsSwidgeStatusOptions */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').NearIntentsSwidgeStatusExtraOptions} NearIntentsSwidgeStatusExtraOptions */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').ConfidentialOperation} ConfidentialOperation */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').ConfidentialBalanceChange} ConfidentialBalanceChange */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').ConfidentialSettlement} ConfidentialSettlement */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').ConfidentialSettlementOptions} ConfidentialSettlementOptions */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').ConfidentialSettlementTarget} ConfidentialSettlementTarget */
 
 /** @typedef {import('./src/errors.js').DepositErrorDetails} DepositErrorDetails */
 /** @typedef {import('./src/errors.js').IntentErrorDetails} IntentErrorDetails */
@@ -93,6 +100,7 @@
 /** @typedef {import('./src/errors.js').QuoteAlreadyUsedErrorOptions} QuoteAlreadyUsedErrorOptions */
 /** @typedef {import('./src/errors.js').ConfidentialSwapErrorOptions} ConfidentialSwapErrorOptions */
 /** @typedef {import('./src/errors.js').WaitAbortedErrorOptions} WaitAbortedErrorOptions */
+/** @typedef {import('./src/errors.js').ConfidentialStatusUnavailableErrorOptions} ConfidentialStatusUnavailableErrorOptions */
 
 export { default } from './src/near-intents-swidge-protocol.js'
 
@@ -120,6 +128,7 @@ export {
 export { ProviderErrorReason, TimeoutError } from '@tetherto/wdk-wallet'
 
 export {
+  ConfidentialStatusUnavailableError,
   ConfidentialSwapError,
   ConfidentialSwapErrorReason,
   NearIntentsErrorReason,

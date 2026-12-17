@@ -15,6 +15,7 @@
 // Compile-only consumer of the hand-written declarations (npm run check:types). Never run.
 
 import NearIntentsSwidgeProtocol, {
+  ConfidentialStatusUnavailableError,
   ConfidentialSwapError,
   ConfidentialSwapErrorReason,
   NearIntentsErrorReason,
@@ -37,9 +38,15 @@ import NearIntentsSwidgeProtocol, {
   type QuoteProvider,
   type ShieldDeposit,
   type ShieldDepositOptions,
+  type ConfidentialBalanceChange,
   type ConfidentialBalanceEntry,
+  type ConfidentialOperation,
   type ConfidentialSession,
-  type ConfidentialSigningStandard
+  type ConfidentialSettlement,
+  type ConfidentialSettlementOptions,
+  type ConfidentialSettlementTarget,
+  type ConfidentialSigningStandard,
+  type NearIntentsSwidgeStatusOptions
 } from '../../types/index.js'
 
 import type { IWalletAccountWithProtocols } from '@tetherto/wdk'
@@ -69,6 +76,31 @@ export async function confidentialBalance (): Promise<void> {
   })
   void ConfidentialSwapErrorReason.SESSION_REQUIRED
   void new UnsupportedOperationError('getConfidentialAccountId')
+}
+
+// 1Click has no status for shields and spends: confirm them by the balance.
+export async function confidentialSettlement (shield: NearIntentsSwidgeResult, deposit: ShieldDeposit): Promise<void> {
+  const protocol = new NearIntentsSwidgeProtocol(account, { apiKey: 'x' })
+  const before: ConfidentialBalanceEntry[] = await protocol.getConfidentialBalances()
+  const options: ConfidentialSettlementOptions = { before, intervalMs: 5_000, timeoutMs: 600_000, signal: new AbortController().signal }
+  const outcome: ConfidentialSettlement = await protocol.waitForConfidentialSettlement(shield, options)
+  const target: ConfidentialSettlementTarget = deposit
+  const settled: ConfidentialSettlement = await protocol.waitForConfidentialSettlement(target)
+  const operation: ConfidentialOperation = outcome.operation
+  const credit: ConfidentialBalanceChange | undefined = outcome.credit
+  const snapshot: ConfidentialBalanceEntry[] | undefined = shield.confidentialBalanceBefore
+  const statusOptions: NearIntentsSwidgeStatusOptions = { confidential: true }
+  try {
+    await protocol.getSwidgeStatus(shield.id, statusOptions)
+  } catch (error) {
+    if (error instanceof ConfidentialStatusUnavailableError) void error.id
+  }
+  void new ConfidentialStatusUnavailableError('x', { id: 'x' })
+  void (outcome.status === 'SETTLED' || outcome.status === 'TIMEOUT')
+  void settled
+  void operation
+  void credit
+  void snapshot
 }
 
 // Shield: own chain through swidge, or a deposit another account pays.

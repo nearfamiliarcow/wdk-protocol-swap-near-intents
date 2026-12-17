@@ -47,8 +47,13 @@ export type {
 export type {
   AppFee,
   AppFeeOption,
+  ConfidentialBalanceChange,
   ConfidentialBalanceEntry,
+  ConfidentialOperation,
   ConfidentialSession,
+  ConfidentialSettlement,
+  ConfidentialSettlementOptions,
+  ConfidentialSettlementTarget,
   ConfidentialSigningStandard,
   ConfidentialVerifyingContract,
   DepositHashType,
@@ -69,7 +74,9 @@ export type {
   NearIntentsSwidgeQuoteExtras,
   NearIntentsSwidgeResult,
   NearIntentsSwidgeResultExtras,
+  NearIntentsSwidgeStatusExtraOptions,
   NearIntentsSwidgeStatusExtras,
+  NearIntentsSwidgeStatusOptions,
   NearIntentsSwidgeStatusResult,
   NetworkFeeEstimate,
   NetworkFeeEstimateAvailable,
@@ -86,6 +93,7 @@ export type {
 } from './src/near-intents-swidge-protocol.js'
 
 export type {
+  ConfidentialStatusUnavailableErrorOptions,
   ConfidentialSwapErrorOptions,
   DepositErrorDetails,
   IntentErrorDetails,
@@ -123,6 +131,7 @@ export {
 export { ProviderErrorReason, TimeoutError } from '@tetherto/wdk-wallet'
 
 export {
+  ConfidentialStatusUnavailableError,
   ConfidentialSwapError,
   ConfidentialSwapErrorReason,
   NearIntentsErrorReason,
