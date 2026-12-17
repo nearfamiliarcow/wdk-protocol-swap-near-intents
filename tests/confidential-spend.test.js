@@ -1483,7 +1483,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       const details = () => ({ id: liveQuote.quote.depositAddress, depositAddress: liveQuote.quote.depositAddress, intentDeadline: DUMMY_SPEND_QUOTE_DEADLINE })
 
       /** How every error after the signature tells the caller to confirm the spend. */
-      const confirm = () => `Confirm from the NEAR Confidential Balance with waitForConfidentialSettlement(error) (1Click has no status for the spend '${liveQuote.quote.depositAddress}')`
+      const confirm = () => `Confirm from the NEAR Confidential Balance with waitForConfidentialSettlement(error) (getSwidgeStatus('${liveQuote.quote.depositAddress}') with the owner signed in is a second check)`
 
       /** The message of INTENT_OUTCOME_UNKNOWN; `cause` is the message of the original. */
       const unknownMessage = (cause, intentDeadline = DUMMY_SPEND_QUOTE_DEADLINE) => `The submission of the signed intent failed (${cause}): 1Click may have executed it, or may still execute it until its deadline ${intentDeadline}. ${confirm()} before a new quote; a second spend can execute next to the first. The quote is marked used.`
@@ -2300,8 +2300,8 @@ describe('NearIntentsSwidgeProtocol', () => {
     })
   })
 
-  // 1Click GET /v0/status answers 404 for the deposit address of a spend even after
-  // submit-intent took it (mainnet, 2026-12-17): the balance is the only confirmation.
+  // The balance confirms a spend independently of the 1Click status (which needs the owner's
+  // session, observed live on mainnet 2026-12-17; here the status router answers 404).
   describe('waitForConfidentialSettlement of a spend', () => {
     /** The balance fixture, as the spend reads it before its live quote. */
     const FIXTURE = { [NEAR_USDT_ASSET]: '5000000', [ARB_USDC_ASSET]: '1250000' }
@@ -2471,8 +2471,33 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       await expect(promise).rejects.toBeInstanceOf(ConfidentialStatusUnavailableError)
       await expect(promise).rejects.toBeInstanceOf(NoSuchElementError)
-      await expect(promise).rejects.toMatchObject({ id: result.id, status: 404 })
+      await expect(promise).rejects.toMatchObject({ id: result.id, status: 404, sessionSent: true })
       expect(fetchedUrls()).toEqual([`${DUMMY_PROXY_URL}/v0/status?depositAddress=${result.id}`])
+    })
+
+    // Observed live (mainnet, 2026-12-17; not in the 1Click OpenAPI): with the owner's session,
+    // settled spends answer SUCCESS, and T7 (refused by submit-intent with HTTP 400) PENDING_DEPOSIT.
+    test("should send the owner's session on the status of a spend and map SUCCESS to completed", async () => {
+      const { protocol, result } = await spend(WITHDRAW)
+      routeSpend({ status: () => statusResponse('SUCCESS') })
+
+      const status = await protocol.getSwidgeStatus(result.id)
+
+      expect(status).toMatchObject({ status: 'completed', rawStatus: 'SUCCESS' })
+      expect(fetchMock).toHaveBeenCalledWith(`${DUMMY_PROXY_URL}/v0/status?depositAddress=${result.id}`, fetchInit('GET', { bearer: DUMMY_ACCESS_TOKEN }))
+    })
+
+    test('should report PENDING_DEPOSIT as pending for a spend whose signed intent 1Click refused (T7)', async () => {
+      routeSpend({ submitIntent: () => jsonResponse({ message: 'signature verification failed' }, 400) })
+      const protocol = createProtocol(await signedInOwner())
+      const error = await protocol.swidge(WITHDRAW).catch((e) => e)
+      routeSpend({ status: () => statusResponse('PENDING_DEPOSIT') })
+
+      const status = await protocol.getSwidgeStatus(error.id)
+
+      expect(error.reason).toBe('CONFIDENTIAL_SIGNATURE_REJECTED')
+      expect(status).toMatchObject({ status: 'pending', rawStatus: 'PENDING_DEPOSIT' })
+      expect(fetchMock).toHaveBeenCalledWith(`${DUMMY_PROXY_URL}/v0/status?depositAddress=${error.id}`, fetchInit('GET', { bearer: DUMMY_ACCESS_TOKEN }))
     })
   })
 })

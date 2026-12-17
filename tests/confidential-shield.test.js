@@ -65,6 +65,7 @@ import {
   quoteResponse,
   routeFetch,
   signAsEvmWallet,
+  statusResponse,
   useFixedClock
 } from './support.js'
 
@@ -1119,8 +1120,8 @@ describe('NearIntentsSwidgeProtocol', () => {
       })
     })
 
-    // 1Click GET /v0/status answers 404 for every confidential deposit address (mainnet,
-    // 2026-12-17): the balance is the only confirmation of a shield.
+    // The balance confirms a shield independently of the 1Click status; the status needs the
+    // owner's session next to the API key (observed live on mainnet, 2026-12-17).
     describe('confirming the shield', () => {
       const MIN_OUT = BigInt(LIVE_QUOTE.quote.minAmountOut)
       const BEFORE = [{ token: TRON_USDT_ASSET, amount: 1_000_000n }]
@@ -1308,7 +1309,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expectRefused(promise, ReadOnlyAccountRequiredError, { message: 'waitForConfidentialSettlement() requires a wallet account.' })
       })
 
-      test('should map the 1Click 404 on the status of the shield to a ConfidentialStatusUnavailableError', async () => {
+      test("should map a 1Click 404 with the owner's session to a ConfidentialStatusUnavailableError that points to the balance", async () => {
         const { protocol, deposit } = await shieldDeposit(CREDITED)
 
         const promise = protocol.getSwidgeStatus(deposit.id)
@@ -1317,8 +1318,148 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expect(promise).rejects.toBeInstanceOf(NoSuchElementError)
         await expect(promise).rejects.toMatchObject({
           id: deposit.id,
+          sessionSent: true,
           status: 404,
-          message: `1Click has no status for the NEAR Confidential Balance operation '${deposit.id}': GET /v0/status answers 404 for shields and spends. Confirm it with waitForConfidentialSettlement(), which reads the balance.`
+          message: `1Click has no status for the NEAR Confidential Balance operation '${deposit.id}' with this owner's session: confirm it with waitForConfidentialSettlement(), which reads the balance.`
+        })
+      })
+
+      // Observed live (mainnet, 2026-12-17; not in the 1Click OpenAPI): GET /v0/status answers a
+      // confidential deposit address only with X-API-Key plus the owner's session as Bearer.
+      describe('the 1Click status with the owner session', () => {
+        const STATUS_URL = (id) => `${DUMMY_PROXY_URL}/v0/status?depositAddress=${id}`
+
+        /** A shield deposit of an owner signed in with the API key, and a status handler. */
+        async function statusShield (status, config = { apiKey: DUMMY_API_KEY }) {
+          const account = evmOwner()
+          await signIn(account, config)
+          const depositAddress = nextTronDepositAddress()
+          routeFetch(fetchMock, { quote: (request) => quoteResponse(request, { depositAddress }), status })
+          const protocol = createProtocol(account, config)
+          const deposit = await protocol.createShieldDeposit(OPTIONS)
+          fetchMock.mockClear()
+          signMock.mockClear()
+          return { protocol, deposit }
+        }
+
+        /** Asserts the requests of a status read: the status, with these headers, then the token list (for the chain labels). */
+        function expectStatusCall (id, init) {
+          expectFetchCalls([STATUS_URL(id), init], [TOKENS_URL, fetchInit('GET', { apiKey: DUMMY_API_KEY })])
+        }
+
+        test('should send the session as Bearer next to the API key and map SUCCESS to completed', async () => {
+          const { protocol, deposit } = await statusShield(() => statusResponse('SUCCESS'))
+
+          const status = await protocol.getSwidgeStatus(deposit.id)
+
+          expect(status).toMatchObject({ status: 'completed', rawStatus: 'SUCCESS' })
+          expectStatusCall(deposit.id, fetchInit('GET', { apiKey: DUMMY_API_KEY, bearer: DUMMY_ACCESS_TOKEN }))
+        })
+
+        test.each([
+          ['PENDING_DEPOSIT', 'pending'],
+          ['PROCESSING', 'pending'],
+          ['REFUNDED', 'refunded'],
+          ['FAILED', 'failed']
+        ])('should map %s like a public swap (%s)', async (raw, expected) => {
+          const { protocol, deposit } = await statusShield(() => statusResponse(raw))
+
+          await expect(protocol.getSwidgeStatus(deposit.id)).resolves.toMatchObject({ status: expected, rawStatus: raw })
+          expectStatusCall(deposit.id, fetchInit('GET', { apiKey: DUMMY_API_KEY, bearer: DUMMY_ACCESS_TOKEN }))
+        })
+
+        test('should let waitForCompletion poll a shield to completion', async () => {
+          const answers = ['PROCESSING', 'SUCCESS']
+          const { protocol, deposit } = await statusShield(() => statusResponse(answers.shift() ?? 'SUCCESS'))
+          const seen = []
+
+          const status = await protocol.waitForCompletion(deposit.id, { intervalMs: 0, onStatus: (s) => seen.push(s.rawStatus) })
+
+          expect(status.status).toBe('completed')
+          expect(seen).toEqual(['PROCESSING', 'SUCCESS'])
+          expect(fetchMock).toHaveBeenCalledWith(STATUS_URL(deposit.id), fetchInit('GET', { apiKey: DUMMY_API_KEY, bearer: DUMMY_ACCESS_TOKEN }))
+        })
+
+        test('should send the session on the status of an id this process did not quote, with confidential: true', async () => {
+          const { protocol } = await statusShield(() => statusResponse('SUCCESS'))
+          const id = nextTronDepositAddress()
+
+          await expect(protocol.getSwidgeStatus(id, { confidential: true })).resolves.toMatchObject({ status: 'completed' })
+          expectStatusCall(id, fetchInit('GET', { apiKey: DUMMY_API_KEY, bearer: DUMMY_ACCESS_TOKEN }))
+        })
+
+        test('should never send the session on the status of a public swap', async () => {
+          const { protocol } = await statusShield(() => statusResponse('SUCCESS'))
+          const id = nextTronDepositAddress()
+
+          await expect(protocol.getSwidgeStatus(id)).resolves.toMatchObject({ status: 'completed' })
+          expectStatusCall(id, fetchInit('GET', { apiKey: DUMMY_API_KEY }))
+        })
+
+        test('should send no session and say to sign the owner in when the account has none (signed out)', async () => {
+          const { protocol, deposit } = await statusShield(STATUS_404)
+          protocol.clearConfidentialSession()
+
+          const promise = protocol.getSwidgeStatus(deposit.id)
+
+          await expect(promise).rejects.toBeInstanceOf(ConfidentialStatusUnavailableError)
+          await expect(promise).rejects.toMatchObject({
+            id: deposit.id,
+            sessionSent: false,
+            status: 404,
+            message: `1Click shows the status of the NEAR Confidential Balance operation '${deposit.id}' only with its owner's session, and this account has none for this 'baseUrl' and 'apiKey': sign the owner in with authenticateConfidentialBalance() and ask again, or confirm it with waitForConfidentialSettlement(), which reads the balance.`
+          })
+          expect(fetchMock).toHaveBeenCalledWith(STATUS_URL(deposit.id), fetchInit('GET', { apiKey: DUMMY_API_KEY }))
+          expect(signMock).not.toHaveBeenCalled()
+        })
+
+        test('should send no session from an instance with another API key', async () => {
+          const { deposit } = await statusShield(STATUS_404)
+          const other = createProtocol(evmOwner(), { apiKey: OTHER_API_KEY })
+
+          await expect(other.getSwidgeStatus(deposit.id)).rejects.toMatchObject({ sessionSent: false })
+          expect(fetchMock).toHaveBeenCalledWith(STATUS_URL(deposit.id), fetchInit('GET', { apiKey: OTHER_API_KEY }))
+        })
+
+        test('should drop the session on a 401 and never put the token in the error', async () => {
+          const { protocol, deposit } = await statusShield(() => jsonResponse({ message: `Invalid token ${DUMMY_ACCESS_TOKEN}` }, 401))
+
+          const promise = protocol.getSwidgeStatus(deposit.id)
+
+          await expect(promise).rejects.toBeInstanceOf(ConfidentialStatusUnavailableError)
+          await expect(promise).rejects.toMatchObject({
+            sessionSent: true,
+            status: 401,
+            message: `1Click no longer accepts the NEAR Confidential Balance session of this account: call authenticateConfidentialBalance() again and ask for the status of '${deposit.id}' again, or confirm it with waitForConfidentialSettlement(), which reads the balance.`
+          })
+          const error = await promise.catch((e) => e)
+          expect(JSON.stringify({ ...error, cause: { ...error.cause } })).not.toContain(DUMMY_ACCESS_TOKEN)
+          await expectNoSession(protocol)
+        })
+
+        test('should map a 403 with the session to a ConfidentialStatusUnavailableError', async () => {
+          const { protocol, deposit } = await statusShield(() => jsonResponse({ message: 'dummy-forbidden' }, 403))
+
+          await expect(protocol.getSwidgeStatus(deposit.id)).rejects.toMatchObject({ name: 'ConfidentialStatusUnavailableError', sessionSent: true, status: 403 })
+        })
+
+        test('should pass a 1Click 5xx with the session through as a OneClickApiError', async () => {
+          const { protocol, deposit } = await statusShield(() => jsonResponse({ message: 'dummy-server-error' }, 500))
+
+          const promise = protocol.getSwidgeStatus(deposit.id)
+
+          await expect(promise).rejects.toBeInstanceOf(OneClickApiError)
+          await expect(promise).rejects.not.toBeInstanceOf(ConfidentialStatusUnavailableError)
+        })
+
+        test('should pass a 401 without a session through as a OneClickApiError (a refused API key)', async () => {
+          const { protocol, deposit } = await statusShield(() => jsonResponse({ message: 'dummy-unauthorized' }, 401))
+          protocol.clearConfidentialSession()
+
+          const promise = protocol.getSwidgeStatus(deposit.id)
+
+          await expect(promise).rejects.toBeInstanceOf(OneClickApiError)
+          await expect(promise).rejects.not.toBeInstanceOf(ConfidentialStatusUnavailableError)
         })
       })
 
