@@ -30,7 +30,7 @@ import WDK from '@tetherto/wdk'
 // needs the real package, so it imports it by path.
 import WalletManagerEvm from '../node_modules/@tetherto/wdk-wallet-evm/index.js'
 
-import { DEFAULT_BASE_URL, fetchInit, loadFixture, routeFetch, useFixedClock } from './support.js'
+import { DEFAULT_BASE_URL, NEAR_RPC_URL, fetchInit, loadFixture, routeFetch, saltRpcInit, useFixedClock } from './support.js'
 
 const randomBytesMock = jest.fn()
 
@@ -49,11 +49,11 @@ const requestMock = jest.fn()
 /** The owner id of the seed's first account (m/44'/60'/0'/0/0, 0x405005C7c4422390F4B334F64Cf20E0b767131d0). */
 const ACCOUNT_ID = '0x405005c7c4422390f4b334f64cf20e0b767131d0'
 
-/** The authentication payload of the account at the fixed clock, with random bytes 11 to 17. */
-const PAYLOAD = '{"signer_id":"0x405005c7c4422390f4b334f64cf20e0b767131d0","verifying_contract":"intents.near","deadline":"2026-12-16T12:05:00.000Z","nonce":"Vij2xgDhEPMXADi5KGy68RgAgFRPJrrxGBESExQVFhc=","intents":[]}'
+/** The authentication payload of the account at the fixed clock, with the current salt 252812b3 and random bytes 11 to 17. */
+const PAYLOAD = '{"signer_id":"0x405005c7c4422390f4b334f64cf20e0b767131d0","verifying_contract":"intents.near","deadline":"2026-12-16T12:05:00.000Z","nonce":"Vij2xgAlKBKzADi5KGy68RgAgFRPJrrxGBESExQVFhc=","intents":[]}'
 
-/** The wallet's signature of PAYLOAD (recovery byte 28), as 1Click wants it (recovery byte 1, base58). */
-const SIGNATURE = 'secp256k1:FvQW9v8tifWB9ct2ytc2dh4jTYpLeQswHqDbeMrCbnFkTfCTuY7xBEMR5n1T41jdaeif4fz4PWmm5ASnG1LEYtdYc'
+/** The wallet's signature of PAYLOAD, as 1Click wants it (recovery byte 0 or 1, base58). */
+const SIGNATURE = 'secp256k1:HwkzQBCUV4tbFBLeDgjKtjWYQoGuxF8uFXCR9stGoqNNVpHsGAc1SAXh3wUVHj1aydh9AzxFwfnS28Sft3FV3m3ju'
 
 const DUMMY_ACCESS_TOKEN = loadFixture('confidential/auth-response.json').accessToken
 
@@ -72,7 +72,8 @@ beforeEach(() => {
 
   wdk = new WDK(SEED)
     .registerWallet('base', WalletManagerEvm, { provider: { request: requestMock } })
-    .registerProtocol('base', 'near-intents', NearIntentsSwidgeProtocol, { fetch: fetchMock })
+    // A new fetch function per test: the module caches the intents.near salt per fetch function.
+    .registerProtocol('base', 'near-intents', NearIntentsSwidgeProtocol, { fetch: (url, init) => fetchMock(url, init) })
 })
 
 afterEach(() => {
@@ -104,11 +105,12 @@ describe('NearIntentsSwidgeProtocol', () => {
         { token: 'nep141:usdt.tether-token.near', amount: 5_000_000n },
         { token: 'nep141:arb-0xaf88d065e77c8cc2239327c5edb3a432268e5831.omft.near', amount: 1_250_000n }
       ])
-      expect(fetchMock).toHaveBeenCalledTimes(2)
-      expect(fetchMock).toHaveBeenNthCalledWith(1, AUTH_URL, fetchInit('POST', {
+      expect(fetchMock).toHaveBeenCalledTimes(3)
+      expect(fetchMock).toHaveBeenNthCalledWith(1, NEAR_RPC_URL, saltRpcInit())
+      expect(fetchMock).toHaveBeenNthCalledWith(2, AUTH_URL, fetchInit('POST', {
         body: { signedData: { standard: 'erc191', payload: PAYLOAD, signature: SIGNATURE } }
       }))
-      expect(fetchMock).toHaveBeenNthCalledWith(2, BALANCES_URL, fetchInit('GET', { bearer: DUMMY_ACCESS_TOKEN }))
+      expect(fetchMock).toHaveBeenNthCalledWith(3, BALANCES_URL, fetchInit('GET', { bearer: DUMMY_ACCESS_TOKEN }))
       expect(requestMock).not.toHaveBeenCalled()
 
       // The real wallet's signature, as submitted, recovers to the account.

@@ -167,7 +167,7 @@ export type NearIntentsSwidgeProtocolConfig = {
   apiKey?: string
   /** The 1Click API base url, e.g. the integrator's proxy that adds the key (default: 'https://1click.chaindefuser.com'). */
   baseUrl?: string
-  /** The fetch function used for every 1Click request (default: the global fetch). */
+  /** The fetch function used for every 1Click request and for the NEAR RPC read of the intents.near salt (default: the global fetch). */
   fetch?: typeof fetch
   /** Fetches quotes on the integrator's backend instead of the 1Click API; status, token and deposit-submit requests still go to the 1Click API. */
   quoteProvider?: QuoteProvider
@@ -213,8 +213,10 @@ export type NearIntentsSwidgeProtocolConfig = {
 export type NearIntentsConfidentialBalanceConfig = {
   /** How long the signed authentication payload is valid, in ms, an integer from 1 to 3600000 (default: 300000). */
   sessionDeadlineMs?: number
-  /** The intents.near salt written into the payload nonce, as 8 hex characters (default: 'e110f317', the production salt). */
+  /** The intents.near salt written into the payload nonce, as 8 hex characters; set, it skips the NEAR RPC read (default: the current salt of intents.near, read from 'nearRpcUrl' at sign-in and cached for 5 minutes). */
   nonceSalt?: string
+  /** The NEAR RPC the current salt of intents.near is read from (view 'current_salt'), an https url without credentials (default: 'https://rpc.mainnet.near.org'). */
+  nearRpcUrl?: string
   /** True to keep the access token in memory per account until it expires; false to sign a new session for every balance read and keep no token (default: true). */
   cacheSession?: boolean
   /** The longest time from now to the deadline of a spend intent the account signs, in ms, an integer from 1 to 3600000; a later deadline is refused (default: 600000). */
@@ -562,6 +564,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'confidentialBalance.nonceSalt' is not 8 hex characters.
    * @throws {ValueError} If 'confidentialBalance.maxIntentLifetimeMs' is not an integer from 1 to 3600000.
    * @throws {ValueError} If 'confidentialBalance.verifyingContracts' is empty.
+   * @throws {ValueError} If 'confidentialBalance.nearRpcUrl' is not a valid https url.
+   * @throws {ValueError} If 'confidentialBalance.nearRpcUrl' contains credentials.
    */
   constructor (account?: undefined, config?: NearIntentsSwidgeProtocolConfig)
 
@@ -590,6 +594,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'confidentialBalance.nonceSalt' is not 8 hex characters.
    * @throws {ValueError} If 'confidentialBalance.maxIntentLifetimeMs' is not an integer from 1 to 3600000.
    * @throws {ValueError} If 'confidentialBalance.verifyingContracts' is empty.
+   * @throws {ValueError} If 'confidentialBalance.nearRpcUrl' is not a valid https url.
+   * @throws {ValueError} If 'confidentialBalance.nearRpcUrl' contains credentials.
    */
   constructor (account: IWalletAccountReadOnly, config?: NearIntentsSwidgeProtocolConfig)
 
@@ -618,6 +624,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'confidentialBalance.nonceSalt' is not 8 hex characters.
    * @throws {ValueError} If 'confidentialBalance.maxIntentLifetimeMs' is not an integer from 1 to 3600000.
    * @throws {ValueError} If 'confidentialBalance.verifyingContracts' is empty.
+   * @throws {ValueError} If 'confidentialBalance.nearRpcUrl' is not a valid https url.
+   * @throws {ValueError} If 'confidentialBalance.nearRpcUrl' contains credentials.
    */
   constructor (account: IWalletAccount, config?: NearIntentsSwidgeProtocolConfig)
 
@@ -778,6 +786,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {QuoteAlreadyUsedError} If a deposit was already sent to the quote's deposit address in this process.
    * @throws {ProviderError} If 'fromConfidentialBalance' is set and the submission of the signed intent fails in a way that does not tell whether 1Click executed it: a timeout, a network error, any other HTTP status or message, or a malformed answer (reason INTENT_OUTCOME_UNKNOWN); the error has the IntentErrorDetails ('id', 'depositAddress' and 'correlationId'), check getSwidgeStatus before a new quote.
    * @throws {ProviderError} If 'fromConfidentialBalance' is set and the wallet fails to sign the intent, or returns a signature in an unexpected format (reason INTENT_SIGN_FAILED); nothing was submitted.
+   * @throws {ProviderError} If 'fromConfidentialBalance' is set with 'cacheSession' false and without 'nonceSalt', and the current salt of intents.near cannot be read from the NEAR RPC for the sign-in (reason NONCE_SALT_READ_FAILED); nothing is signed or quoted.
    * @throws {ProviderError} If the 1Click API (or the quote provider) fails.
    * @throws {ProviderError} If an EVM account's provider fails to return its chain id (reason CHAIN_ID_READ_FAILED).
    * @throws {ProviderError} If the deposit send fails with an error that does not tell whether it was broadcast, or with a wallet error that cannot carry 'id' and 'depositAddress' (reason DEPOSIT_OUTCOME_UNKNOWN); the error has the DepositErrorDetails ('id' and 'depositAddress'), check getSwidgeStatus before a new quote.
@@ -938,7 +947,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {UnsupportedOperationError} If the account has no NEAR Confidential Balance signing standard: ERC-4337 smart accounts and Bitcoin, TON, Aptos or unknown accounts.
    * @throws {SwidgeError} If a wallet policy denies the signature (reason POLICY_VIOLATION); the wallet's error is the 'cause'.
    * @throws {ProviderError} If the wallet fails to sign, or returns a signature in an unexpected format (reason INTENT_SIGN_FAILED).
-   * @throws {ConfidentialSwapError} If 1Click refuses the signed payload (reason CONFIDENTIAL_AUTH_REJECTED): a failed signature verification, an invalid nonce or a start time more than 5 minutes off; the 1Click error is the 'cause'.
+   * @throws {ProviderError} If 'confidentialBalance.nonceSalt' is not set and the current salt of intents.near cannot be read from the NEAR RPC (reason NONCE_SALT_READ_FAILED); nothing is signed.
+   * @throws {ConfidentialSwapError} If 1Click refuses the signed payload (reason CONFIDENTIAL_AUTH_REJECTED): a failed signature verification (a stale nonce salt, or a signer intents.near does not know or has locked), an invalid nonce or a start time more than 5 minutes off; the 1Click error is the 'cause'.
    * @throws {OneClickApiError} If the 1Click API fails.
    * @throws {OneClickApiError} If the response has no access token (reason INVALID_RESPONSE).
    * @throws {OneClickApiError} If the token lifetime is missing, not a number, or outside 1 minute to 24 hours (reason INVALID_RESPONSE); no session is kept.
@@ -961,6 +971,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {AccountRequiredError} Only with 'cacheSession' false: if no account able to sign is bound.
    * @throws {SwidgeError} Only with 'cacheSession' false: if a wallet policy denies the signature (reason POLICY_VIOLATION).
    * @throws {ProviderError} Only with 'cacheSession' false: if the wallet fails to sign, or returns a signature in an unexpected format (reason INTENT_SIGN_FAILED).
+   * @throws {ProviderError} Only with 'cacheSession' false: if 'nonceSalt' is not set and the current salt of intents.near cannot be read from the NEAR RPC (reason NONCE_SALT_READ_FAILED); nothing is signed.
    */
   getConfidentialBalances (): Promise<ConfidentialBalanceEntry[]>
 

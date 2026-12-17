@@ -20,6 +20,12 @@ import { readFileSync } from 'fs'
 
 import { expect, jest } from '@jest/globals'
 
+import { ed25519 } from '@noble/curves/ed25519.js'
+import { secp256k1 } from '@noble/curves/secp256k1.js'
+import { sha256 } from '@noble/hashes/sha2.js'
+import { keccak_256 as keccak256 } from '@noble/hashes/sha3.js'
+import { base58, base64, hex } from '@scure/base'
+
 /** The fixed clock of the unit tests: 2026-12-16 12:00:00 UTC. */
 export const NOW = Date.parse('2026-12-16T12:00:00.000Z')
 
@@ -145,22 +151,144 @@ export function jsonResponse (body, status = 200, headers = {}) {
   })
 }
 
+// --- NEAR RPC and the intents.near sign-in check -------------------------------------------
+
+/** The default NEAR RPC of the module. */
+export const NEAR_RPC_URL = 'https://rpc.mainnet.near.org'
+
+/**
+ * The current salt of the fake intents.near: the salt mainnet answered on 2026-12-17, which
+ * replaced e110f317 (the salt the module once hardcoded, now refused).
+ */
+export const DUMMY_CURRENT_SALT = '252812b3'
+
+/** The salt intents.near used before 2026-12-17: a sign-in with it fails. */
+export const STALE_SALT = 'e110f317'
+
+/** The body of the NEAR RPC view call of 'current_salt' on intents.near, as the module sends it. */
+export const SALT_RPC_REQUEST = {
+  jsonrpc: '2.0',
+  id: 'wdk-near-intents-salt',
+  method: 'query',
+  params: { request_type: 'call_function', finality: 'final', account_id: 'intents.near', method_name: 'current_salt', args_base64: 'e30=' }
+}
+
+/**
+ * A NEAR RPC answer of a view call (query call_function) that returned a JSON value: the bytes
+ * of its JSON text, in the shape of the NEAR RPC docs.
+ */
+export function viewCallResponse (value) {
+  return {
+    jsonrpc: '2.0',
+    id: 'wdk-near-intents-salt',
+    result: { result: Array.from(new TextEncoder().encode(JSON.stringify(value))), logs: [], block_height: 170000000, block_hash: 'dummy-block-hash' }
+  }
+}
+
+/** The fetch init of the NEAR RPC salt read: exact headers and body, any abort signal. */
+export function saltRpcInit () {
+  return {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify(SALT_RPC_REQUEST),
+    signal: expect.any(AbortSignal)
+  }
+}
+
+const utf8 = (text) => new TextEncoder().encode(text)
+
+/** The magic and version 0 of a versioned intents nonce. */
+const NONCE_MAGIC_VERSION = '5628f6c600'
+
+/** The keccak256 hash of an EIP-191 style message with the 'Ethereum' or 'TRON' prefix. */
+function prefixedHash (prefix, text) {
+  const message = utf8(text)
+  return keccak256(new Uint8Array([...utf8(`\x19${prefix} Signed Message:\n${message.length}`), ...message]))
+}
+
+/** The throwaway key of the EVM owner 0x724ade1293e8d4ea213920c2983b59b78bab8fad: sha256 of 'dummy-evm-key'. */
+const DUMMY_EVM_KEY = sha256(utf8('dummy-evm-key'))
+
+/** The address of the EVM owner of DUMMY_EVM_KEY, as an EVM wallet returns it. */
+export const DUMMY_EVM_OWNER_ADDRESS = '0x724ADE1293E8D4EA213920C2983B59B78BAB8FAD'
+
+/** Signs a message like wdk-wallet-evm `sign`, with the throwaway EVM key: EIP-191, 0x r s v, v 27 or 28. */
+export function signAsEvmWallet (text) {
+  const recovered = secp256k1.sign(prefixedHash('Ethereum', text), DUMMY_EVM_KEY, { prehash: false, format: 'recovered' })
+  return `0x${hex.encode(recovered.subarray(1))}${(recovered[0] + 27).toString(16)}`
+}
+
+/**
+ * Recovers the 0x address that made a 'secp256k1:' MultiPayload signature over an EIP-191 style
+ * message ('Ethereum' or 'TRON' prefix), with @noble/curves.
+ */
+export function recoverSigner (prefix, payload, signature) {
+  const bytes = base58.decode(signature.slice('secp256k1:'.length))
+  const recovered = new Uint8Array([bytes[64], ...bytes.subarray(0, 64)])
+  const publicKey = secp256k1.Point.fromBytes(secp256k1.recoverPublicKey(recovered, prefixedHash(prefix, payload), { prehash: false })).toBytes(false)
+  return `0x${hex.encode(keccak256(publicKey.subarray(1)).subarray(12))}`
+}
+
+/**
+ * Returns the owner id that signed a MultiPayload, checked as intents.near checks it: erc191 and
+ * tip191 recover the signer from the prefixed keccak256 hash; raw_ed25519 verifies ed25519 over
+ * the UTF-8 payload with 'public_key'. Undefined if the signature does not verify.
+ */
+function verifiedSigner ({ standard, payload, signature, public_key: publicKey }) {
+  try {
+    if (standard === 'erc191') return recoverSigner('Ethereum', payload, signature)
+    if (standard === 'tip191') return recoverSigner('TRON', payload, signature)
+    if (standard === 'raw_ed25519') {
+      const key = base58.decode(publicKey.slice('ed25519:'.length))
+      return ed25519.verify(base58.decode(signature.slice('ed25519:'.length)), utf8(payload), key) ? hex.encode(key) : undefined
+    }
+  } catch { }
+  return undefined
+}
+
+/**
+ * The fake 1Click sign-in (POST /v0/auth/authenticate), checking like intents.near
+ * simulate_intents: the signature verifies for its standard, the signer is the payload's
+ * 'signer_id', the verifying contract is intents.near, and the nonce is a versioned nonce whose
+ * salt (bytes 5 to 8) is the contract's current salt. Anything else gets HTTP 401 'signature
+ * verification failed', the message 1Click gives for every simulate_intents rejection.
+ */
+export function contractAuth ({ signedData }, currentSalt = DUMMY_CURRENT_SALT) {
+  const refused = jsonResponse({ message: 'signature verification failed' }, 401)
+  let payload
+  try {
+    payload = JSON.parse(signedData.payload)
+  } catch {
+    return refused
+  }
+
+  const nonce = hex.encode(base64.decode(payload.nonce))
+  if (verifiedSigner(signedData) !== payload.signer_id || payload.verifying_contract !== 'intents.near' ||
+    nonce.length !== 64 || nonce.slice(0, 10) !== NONCE_MAGIC_VERSION || nonce.slice(10, 18) !== currentSalt) return refused
+
+  return loadFixture('confidential/auth-response.json')
+}
+
 /**
  * Stubs a fetch mock with a 1Click router: GET /v0/tokens, POST /v0/quote, GET /v0/status,
  * POST /v0/deposit/submit, POST /v0/auth/authenticate, GET /v0/account/balances, POST
  * /v0/generate-intent and POST /v0/submit-intent call the matching handler with the parsed body
  * (POST) or query (GET) and answer with what it returns: a Response, or a JSON body (status 200).
+ * A JSON-RPC POST to any url is the NEAR RPC ('nearRpc').
  * Default handlers: the recorded token list, quoteResponse(request), the recorded status and
- * deposit submit, the NEAR Confidential Balance fixtures, a 404 for generate-intent (tests of a
- * spend build the intent from their quote) and the submit-intent fixture.
+ * deposit submit, contractAuth (the sign-in checked like intents.near, with 'currentSalt'), the
+ * balance fixture, a 404 for generate-intent (tests of a spend build the intent from their
+ * quote), the submit-intent fixture, and a NEAR RPC whose intents.near 'current_salt' is
+ * 'currentSalt' (default: DUMMY_CURRENT_SALT).
  */
-export function routeFetch (fetchMock, handlers = {}) {
+export function routeFetch (fetchMock, handlers = {}, { currentSalt = DUMMY_CURRENT_SALT } = {}) {
   const routes = {
     tokens: () => TOKENS,
     quote: (request) => quoteResponse(request, { depositAddress: request.dry ? undefined : nextDepositAddress() }),
     status: () => loadFixture('status-pending-deposit.json'),
     submit: () => loadFixture('deposit-submit.json'),
-    auth: () => loadFixture('confidential/auth-response.json'),
+    auth: (body) => contractAuth(body, currentSalt),
+    nearRpc: () => viewCallResponse(currentSalt),
     balances: () => loadFixture('confidential/balances.json'),
     generateIntent: () => jsonResponse({ message: 'dummy-not-found' }, 404),
     submitIntent: () => loadFixture('confidential/submit-intent.json'),
@@ -179,6 +307,7 @@ export function routeFetch (fetchMock, handlers = {}) {
     else if (method === 'GET' && pathname.endsWith('/v0/account/balances')) route = 'balances'
     else if (method === 'POST' && pathname.endsWith('/v0/generate-intent')) route = 'generateIntent'
     else if (method === 'POST' && pathname.endsWith('/v0/submit-intent')) route = 'submitIntent'
+    else if (method === 'POST' && typeof init.body === 'string' && init.body.startsWith('{"jsonrpc":')) route = 'nearRpc'
     if (!route) return jsonResponse({ message: 'dummy-not-found' }, 404)
 
     const result = await routes[route](init.body ? JSON.parse(init.body) : Object.fromEntries(searchParams))
@@ -244,8 +373,8 @@ export const CONFIDENTIAL_TREASURY = '51e8f94d77b5e90dc9852ca6113771e11e8382ce69
 /** The length of an intents nonce, in bytes. */
 const NONCE_LENGTH = 32
 
-/** The first bytes of a versioned intents nonce: magic 5628f6c6, version 0, production salt e110f317. */
-const VERSIONED_NONCE_HEADER = Buffer.from('5628f6c600e110f317', 'hex')
+/** The first bytes of a versioned intents nonce: magic 5628f6c6, version 0, the current salt (spends do not check it: 1Click builds their nonce). */
+const VERSIONED_NONCE_HEADER = Buffer.from(NONCE_MAGIC_VERSION + DUMMY_CURRENT_SALT, 'hex')
 
 // Before s5 this was the bytes 0 to 31, which the nonce check now refuses (red-team F8).
 /** The nonce of the generated intents: the versioned nonce header, then the dummy bytes 0, 1, 2 and so on. */

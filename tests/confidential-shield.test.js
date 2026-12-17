@@ -60,6 +60,7 @@ import {
   quoteRequestBody,
   quoteResponse,
   routeFetch,
+  signAsEvmWallet,
   useFixedClock
 } from './support.js'
 
@@ -113,9 +114,6 @@ const EVM = { address: '0x724ADE1293E8D4EA213920C2983B59B78BAB8FAD', accountId: 
 const TRON = { address: 'TYMwLWunNTpkJVrqmezAqo8y532H1ntbtT', accountId: '0xf59f421e6bc5edc82a4d5e12efaba3ab92c3b326' }
 const SOLANA = { address: 'DRbjaXa5TakWeswRReorQsYRGqVCqYY4bdsG3jvwarnm', accountId: 'b89974dde84f7be5b7866e9194918464fea5465ed0cb47f76bf4d9dc5c58f76a' }
 
-/** The signature the EVM owner's wallet returns for any sign-in payload (the fake 1Click does not verify it). */
-const DUMMY_WALLET_SIGNATURE = '0xeb5f90960f8eaeff79a3245fdedf6802d4d4c5164e88321856656bc6a43d30657824f86eb245f77f0de7b23563c8fe852fc3dd0ac023a76f2db4dad10fdfa69c1b'
-
 const DUMMY_ACCESS_TOKEN = loadFixture('confidential/auth-response.json').accessToken
 
 const TRON_USDT = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t'
@@ -156,11 +154,11 @@ function createProtocol (account, config = {}) {
   })
 }
 
-/** Stubs the EVM owner on Base (chain id 8453), with its sign-in signature. */
+/** Stubs the EVM owner on Base (chain id 8453), whose wallet signs with the throwaway key (the fake 1Click verifies the sign-in). */
 function evmOwner (Account = WalletAccountEvm) {
   getNetworkMock.mockResolvedValue({ chainId: 8453n })
   getAddressMock.mockResolvedValue(EVM.address)
-  signMock.mockResolvedValue(DUMMY_WALLET_SIGNATURE)
+  signMock.mockImplementation(async (text) => signAsEvmWallet(text))
   return new Account()
 }
 

@@ -63,6 +63,8 @@ export const NearIntentsErrorReason: {
   readonly INTENT_OUTCOME_UNKNOWN: 'INTENT_OUTCOME_UNKNOWN'
   /** Another spend from the same NEAR Confidential Balance is in progress in this process; nothing was requested (SwidgeError). */
   readonly SPEND_IN_PROGRESS: 'SPEND_IN_PROGRESS'
+  /** The current salt of intents.near could not be read from the NEAR RPC for a sign-in; nothing was signed (ProviderError). */
+  readonly NONCE_SALT_READ_FAILED: 'NONCE_SALT_READ_FAILED'
 }
 
 /**

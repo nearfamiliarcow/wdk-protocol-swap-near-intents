@@ -65,8 +65,14 @@ const TREASURY = '51e8f94d77b5e90dc9852ca6113771e11e8382ce69473a75e313e41665de7c
 
 const DUMMY_INTENT_HASH = 'dummy-intent-hash'
 
-/** The first bytes of a versioned intents nonce, as hex: magic 5628f6c6, version 0, production salt e110f317. */
-const VERSIONED_NONCE_HEADER = '5628f6c600e110f317'
+/** The NEAR RPC the module reads the intents.near salt from by default. */
+const NEAR_RPC_URL = 'https://rpc.mainnet.near.org'
+
+/** The current salt of the fake intents.near (mainnet's on 2026-12-17). */
+const CURRENT_SALT = '252812b3'
+
+/** The first bytes of a versioned intents nonce, as hex: magic 5628f6c6, version 0, the current salt. */
+const VERSIONED_NONCE_HEADER = `5628f6c600${CURRENT_SALT}`
 
 /** The bytes of VERSIONED_NONCE_HEADER. */
 const NONCE_HEADER_BYTES = hex.decode(VERSIONED_NONCE_HEADER)
@@ -195,7 +201,11 @@ async function fakeFetch (url, init = {}) {
 
   let result = { message: 'dummy-not-found' }
   let status = 200
-  if (pathname.endsWith('/v0/tokens')) result = DUMMY_TOKENS
+  if (body?.jsonrpc === '2.0') result = { jsonrpc: '2.0', id: body.id, result: { result: Array.from(new TextEncoder().encode(JSON.stringify(CURRENT_SALT))), logs: [] } }
+  else if (pathname.endsWith('/v0/auth/authenticate') && !signedByOwnerWithCurrentSalt(body.signedData)) {
+    result = { message: 'signature verification failed' }
+    status = 401
+  } else if (pathname.endsWith('/v0/tokens')) result = DUMMY_TOKENS
   else if (pathname.endsWith('/v0/quote')) result = quote(body)
   else if (pathname.endsWith('/v0/deposit/submit')) result = { status: 'KNOWN_DEPOSIT_TX' }
   else if (pathname.endsWith('/v0/status')) result = DUMMY_STATUS
@@ -238,6 +248,17 @@ function personalMessageHash (text) {
   return keccak256(new Uint8Array([...new TextEncoder().encode(`\x19Ethereum Signed Message:\n${message.length}`), ...message]))
 }
 
+/**
+ * Checks a sign-in like intents.near: the erc191 signature recovers to the owner and the nonce
+ * carries the current salt.
+ */
+function signedByOwnerWithCurrentSalt ({ payload, signature }) {
+  const bytes = base58.decode(signature.slice('secp256k1:'.length))
+  const publicKey = secp256k1.recoverPublicKey(new Uint8Array([bytes[64], ...bytes.subarray(0, 64)]), personalMessageHash(payload), { prehash: false })
+  const nonce = base64.decode(JSON.parse(payload).nonce)
+  return hex.encode(publicKey) === hex.encode(secp256k1.getPublicKey(OWNER_KEY)) && hex.encode(nonce.subarray(0, 9)) === VERSIONED_NONCE_HEADER
+}
+
 /** A dummy EVM account that signs messages like wdk-wallet-evm (0x r s v, v 27 or 28). */
 class WalletAccountEvmOwner extends WalletAccountEvm {
   async getAddress () { return OWNER_ID.toUpperCase().replace('0X', '0x') }
@@ -259,7 +280,8 @@ async function confidentialBalance () {
   const balances = await protocol.getConfidentialBalances()
   checkEqual(balances, [{ token: 'nep141:usdt.tether-token.near', amount: 5_000_000n }], 'balances')
 
-  const [auth, read] = calls.slice(first)
+  const [saltRead, auth, read] = calls.slice(first)
+  check(saltRead.url === NEAR_RPC_URL && saltRead.body.params.method_name === 'current_salt' && saltRead.body.params.account_id === 'intents.near', 'salt read of intents.near')
   checkEqual(read, { method: 'GET', url: `${BASE_URL}/v0/account/balances`, headers: { ...GET_HEADERS, Authorization: `Bearer ${DUMMY_ACCESS_TOKEN}` }, body: undefined }, 'balances request')
   check(auth.url === `${BASE_URL}/v0/auth/authenticate` && auth.body.signedData.standard === 'erc191', 'authentication request')
 

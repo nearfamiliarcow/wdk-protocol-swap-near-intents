@@ -53,6 +53,7 @@ import {
   DUMMY_PROXY_URL,
   DUMMY_QUOTE_DEADLINE,
   EVM_ADDRESS,
+  NEAR_RPC_URL,
   NOW,
   PolicyViolationError,
   REQUEST_DEADLINE,
@@ -265,12 +266,18 @@ function routeSpend (handlers = {}) {
 }
 
 /**
- * The token list cache is keyed by the fetch function, which every test shares: a zero ttl makes
- * each protocol fetch the token list, so that every test sees the same requests.
+ * The fetch function of the current test: it forwards to fetchMock. The module caches the
+ * intents.near salt per fetch function, so a new one per test keeps each test's salt reads its own.
+ */
+let testFetch
+
+/**
+ * The token list cache is keyed by the fetch function, which every protocol of a test shares: a
+ * zero ttl makes each protocol fetch the token list, so that every test sees the same requests.
  */
 function createProtocol (account, config = {}) {
   return new NearIntentsSwidgeProtocol(account, {
-    fetch: fetchMock,
+    fetch: testFetch,
     baseUrl: DUMMY_PROXY_URL,
     quoteSigningPublicKey: TEST_SIGNING_PUBLIC_KEY,
     retryDelayMs: 0,
@@ -350,6 +357,7 @@ async function expectRefused (promise, ErrorClass, fields) {
 beforeEach(() => {
   useFixedClock()
   fetchMock.mockReset()
+  testFetch = (url, init) => fetchMock(url, init)
   for (const mock of WALLET_MOCKS) mock.mockReset()
   liveQuote = undefined
   owner = EVM
@@ -1131,9 +1139,20 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         await expectRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, {
           reason: 'CONFIDENTIAL_AUTH_REJECTED',
-          message: '1Click refused the signed NEAR Confidential Balance authentication (signature verification failed). No session was opened.'
+          message: '1Click refused the signed NEAR Confidential Balance authentication (signature verification failed). No session was opened.' +
+            " The nonce salt may be stale (a wrong 'confidentialBalance.nonceSalt', or intents.near rotated its salt: sign in again to read it anew), or intents.near does not know the signer's public key or has locked the account."
         })
-        expect(fetchedUrls()).toEqual([URL_OF.tokens, `${DUMMY_PROXY_URL}/v0/auth/authenticate`])
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, NEAR_RPC_URL, `${DUMMY_PROXY_URL}/v0/auth/authenticate`])
+      })
+
+      test("should throw a ProviderError 'NONCE_SALT_READ_FAILED' if the salt of intents.near cannot be read for the sign-in, with 'cacheSession' false, and sign and quote nothing", async () => {
+        routeSpend({ nearRpc: () => jsonResponse({ message: 'dummy-unavailable' }, 503) })
+        const protocol = createProtocol(ownerAccount(), { confidentialBalance: { cacheSession: false } })
+
+        await expectRejection(protocol.swidge(WITHDRAW), ProviderError, { reason: 'NONCE_SALT_READ_FAILED' })
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, NEAR_RPC_URL])
+        expect(signMock).not.toHaveBeenCalled()
+        expectNoChainActivity()
       })
 
       test("should sign in for the balance read and quote with that token, with 'cacheSession' false", async () => {
@@ -1142,8 +1161,8 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         const result = await protocol.swidge(WITHDRAW)
 
-        expect(fetchedUrls()).toEqual([URL_OF.tokens, `${DUMMY_PROXY_URL}/v0/auth/authenticate`, URL_OF.balances, URL_OF.quote, URL_OF.generate, URL_OF.submit])
-        expect(fetchMock).toHaveBeenNthCalledWith(4, URL_OF.quote, fetchInit('POST', { body: withdrawRequest({ dry: false }), bearer: DUMMY_ACCESS_TOKEN }))
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, NEAR_RPC_URL, `${DUMMY_PROXY_URL}/v0/auth/authenticate`, URL_OF.balances, URL_OF.quote, URL_OF.generate, URL_OF.submit])
+        expect(fetchMock).toHaveBeenNthCalledWith(5, URL_OF.quote, fetchInit('POST', { body: withdrawRequest({ dry: false }), bearer: DUMMY_ACCESS_TOKEN }))
         expect(signMock).toHaveBeenCalledTimes(2)
         expect(signMock).toHaveBeenNthCalledWith(2, generatedPayload())
         expect(result.intentHash).toBe(DUMMY_SUBMITTED_INTENT.intentHash)
