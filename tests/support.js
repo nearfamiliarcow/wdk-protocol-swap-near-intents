@@ -219,6 +219,16 @@ export function signAsEvmWallet (text) {
 }
 
 /**
+ * The erc191 signed data the module sends for a payload the throwaway EVM key signed: the wallet
+ * signature as base58 of r, s and v - 27.
+ */
+export function evmSignedData (payload) {
+  const bytes = hex.decode(signAsEvmWallet(payload).slice(2))
+  bytes[64] -= 27
+  return { standard: 'erc191', payload, signature: `secp256k1:${base58.encode(bytes)}` }
+}
+
+/**
  * Recovers the 0x address that made a 'secp256k1:' MultiPayload signature over an EIP-191 style
  * message ('Ethereum' or 'TRON' prefix), with @noble/curves.
  */

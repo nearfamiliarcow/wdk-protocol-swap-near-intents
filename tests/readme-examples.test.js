@@ -20,8 +20,6 @@
 
 import { readFileSync, readdirSync } from 'fs'
 
-import { base58, hex } from '@scure/base'
-
 import { beforeEach, afterEach, describe, expect, jest, test } from '@jest/globals'
 
 import { MaximumFeeExceededError, ProviderError, SwidgeError, SwidgeErrorReason, ValueError } from '@tetherto/wdk-wallet/protocols'
@@ -40,6 +38,7 @@ import {
   DUMMY_EVM_OWNER_ADDRESS,
   EVM_ADDRESS,
   NEAR_RPC_URL,
+  evmSignedData,
   fetchInit,
   generateIntentResponse,
   jsonResponse,
@@ -136,9 +135,7 @@ function mockOwner () {
 
 /** The owner's signature of a payload, as 1Click wants it: base58 of r, s and v - 27. */
 function ownerSignature (payload) {
-  const bytes = hex.decode(signAsEvmWallet(payload).slice(2))
-  bytes[64] -= 27
-  return `secp256k1:${base58.encode(bytes)}`
+  return evmSignedData(payload).signature
 }
 
 // A fresh deposit address per test: the module refuses a second deposit to an address for the

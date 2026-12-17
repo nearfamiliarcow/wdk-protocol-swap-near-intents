@@ -31,6 +31,7 @@ import {
   DUMMY_CURRENT_SALT,
   NEAR_RPC_URL,
   STALE_SALT,
+  evmSignedData,
   saltRpcInit,
   viewCallResponse,
   OTHER_API_KEY,
@@ -348,8 +349,10 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         await protocol.authenticateConfidentialBalance()
 
+        expect(fetchMock).toHaveBeenCalledTimes(2)
         expect(fetchMock).toHaveBeenNthCalledWith(1, RPC_URL, saltRpcInit())
-        expect(signedSalt()).toBe(DUMMY_CURRENT_SALT)
+        expect(fetchMock).toHaveBeenNthCalledWith(2, AUTH_URL, fetchInit('POST', { body: { signedData: EVM_SIGNED_DATA } }))
+        expect(signMock).toHaveBeenCalledWith(EVM.payload)
       })
 
       /** The message of a sign-in the fake intents.near refuses. */
@@ -366,7 +369,10 @@ describe('NearIntentsSwidgeProtocol', () => {
         await createProtocol(account).authenticateConfidentialBalance()
 
         expectSaltReads(1)
-        expect(postedBodies(fetchMock, '/v0/auth/authenticate')).toHaveLength(2)
+        const payloads = signMock.mock.calls.map(([payload]) => payload)
+        expect(fetchMock).toHaveBeenCalledTimes(3)
+        expect(fetchMock).toHaveBeenNthCalledWith(2, AUTH_URL, fetchInit('POST', { body: { signedData: evmSignedData(payloads[0]) } }))
+        expect(fetchMock).toHaveBeenNthCalledWith(3, AUTH_URL, fetchInit('POST', { body: { signedData: evmSignedData(payloads[1]) } }))
         expect(signedSalt(1)).toBe(DUMMY_CURRENT_SALT)
       })
 
@@ -430,8 +436,9 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         expect(fetchMock).toHaveBeenCalledTimes(4)
         expect(fetchMock).toHaveBeenNthCalledWith(1, NEAR_RPC_URL, saltRpcInit())
+        expect(fetchMock).toHaveBeenNthCalledWith(2, AUTH_URL, fetchInit('POST', { body: { signedData: EVM_SIGNED_DATA } }))
         expect(fetchMock).toHaveBeenNthCalledWith(3, 'https://dummy-near-rpc.example', saltRpcInit())
-        expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([NEAR_RPC_URL, AUTH_URL, 'https://dummy-near-rpc.example', AUTH_URL])
+        expect(fetchMock).toHaveBeenNthCalledWith(4, AUTH_URL, fetchInit('POST', { body: { signedData: EVM_SIGNED_DATA } }))
       })
 
       test('should fail a sign-in with the stale salt e110f317, as intents.near does, with a valid signature', async () => {

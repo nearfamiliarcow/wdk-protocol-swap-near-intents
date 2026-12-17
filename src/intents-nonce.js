@@ -23,6 +23,7 @@ import { createTimeoutSignal, fetchUntilAborted } from './one-click-client.js'
 import { asRecord } from './utils.js'
 
 /** @typedef {import('./token-registry.js').CacheScope} CacheScope */
+/** @typedef {import('./one-click-client.js').FetchFunction} FetchFunction */
 
 /**
  * A source of random bytes, with the signature of `randomBytes` of `@noble/hashes`.
@@ -122,7 +123,7 @@ const SALT_PATTERN = /^[0-9a-f]{8}$/
  *
  * @internal
  * @typedef {Object} SaltSource
- * @property {typeof fetch} fetch - The fetch function the NEAR RPC is called with.
+ * @property {FetchFunction} fetch - The fetch function the NEAR RPC is called with.
  * @property {CacheScope} cacheScope - The cache scope: the configured fetch function, or a shared scope for the global fetch.
  * @property {number} timeoutMs - The timeout of the NEAR RPC request, in ms.
  */
@@ -130,6 +131,7 @@ const SALT_PATTERN = /^[0-9a-f]{8}$/
 /**
  * A salt read from intents.near, and when it stops being reused.
  *
+ * @internal
  * @typedef {Object} SaltCacheEntry
  * @property {string} salt - The salt, 8 lowercase hex characters.
  * @property {number} expiresAtMs - When the entry expires (ms since epoch).
@@ -195,7 +197,7 @@ function decodeSaltResult (body) {
  * Reads the current salt of intents.near: a read-only NEAR RPC 'call_function' of the view
  * 'current_salt' at final finality. Sends one request, never retried; signs nothing.
  *
- * @param {typeof fetch} fetch - The fetch function to call the NEAR RPC with.
+ * @param {FetchFunction} fetch - The fetch function to call the NEAR RPC with.
  * @param {string} rpcUrl - The JSON-RPC endpoint the view call is posted to: 'nearRpcUrl', or the default NEAR RPC.
  * @param {number} timeoutMs - The timeout of the request, in ms.
  * @returns {Promise<string>} The salt, 8 lowercase hex characters.
@@ -240,8 +242,10 @@ async function fetchCurrentSalt (fetch, rpcUrl, timeoutMs) {
 }
 
 /**
- * Returns the current salt of intents.near, read with {@link fetchCurrentSalt} at most once
- * every 5 minutes per cache scope and NEAR RPC url. A failed read is not cached.
+ * Returns the current salt of intents.near: the cached one of the cache scope and NEAR RPC url
+ * if it was read less than 5 minutes ago, else one read with {@link fetchCurrentSalt} and cached.
+ * A failed read is not cached, {@link forgetCurrentSalt} drops the cached salt, and sign-ins that
+ * miss the cache at the same time each read it.
  *
  * @internal
  * @param {SaltSource} source - The fetch, cache scope and timeout of the read.
