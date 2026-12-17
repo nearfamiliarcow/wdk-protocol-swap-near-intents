@@ -99,7 +99,7 @@ Every option is optional.
 |---|---|---|
 | `apiKey` | none (keyless) | 1Click partner key (JWT), sent as `X-API-Key`. Expected for production. See "Get a 1Click partner key". |
 | `baseUrl` | `https://1click.chaindefuser.com` | 1Click API url, for example your proxy. Setting it means your proxy adds the key: it counts as authenticated (see "Confidentiality"). |
-| `fetch` | global `fetch` | Custom fetch for every 1Click request. On its own it does not count as authenticated (see "Confidentiality"). |
+| `fetch` | global `fetch` | Custom fetch for every 1Click request and the NEAR RPC salt read of a sign-in. On its own it does not count as authenticated (see "Confidentiality"). |
 | `quoteProvider` | none | `async (request) => response`. Your backend fetches quotes. Status, tokens and deposit reports still go to `baseUrl`. |
 | `appName` | none | Sets the referral to `<appname>-tether-wdk`. |
 | `appFees` | none | `[{ recipient, fee }]`, fee in bps of the input. See "Fees and caps" for the limits. |
@@ -116,7 +116,7 @@ Every option is optional.
 | `timeoutMs` | `15000` | Timeout of each request. Quotes add `quoteWaitingTimeMs`. |
 | `retries`, `retryDelayMs` | `2`, `300` | Retries with backoff for GET requests. Quotes and deposit reports are never retried. |
 | `tokenCacheTtlMs` | 10 min | How long the 1Click token list is cached. |
-| `confidentialBalance` | see "NEAR Confidential Balance" | NEAR Confidential Balance settings: `sessionDeadlineMs` (1 to 3600000 ms, default 300000), `nonceSalt` (8 hex characters, default `e110f317`), `cacheSession` (default `true`), `maxIntentLifetimeMs` (1 to 3600000 ms, default 600000), `verifyingContracts` (default `['intents.near', 'intents.far']`, not empty). A value out of range throws `ValueError`. |
+| `confidentialBalance` | see "NEAR Confidential Balance" | NEAR Confidential Balance settings: `sessionDeadlineMs` (1 to 3600000 ms, default 300000), `nonceSalt` (8 hex characters, default: the current salt read from `intents.near`), `nearRpcUrl` (https, default `https://rpc.mainnet.near.org`), `cacheSession` (default `true`), `maxIntentLifetimeMs` (1 to 3600000 ms, default 600000), `verifyingContracts` (default `['intents.near', 'intents.far']`, not empty). A value out of range throws `ValueError`. |
 
 Options of `quoteSwidge` and `swidge`: `fromToken`, `toToken`, `toChain` (default: the source chain), `fromTokenAmount` (exact-in) or `toTokenAmount` (exact-out), `recipient`, `refundAddress`, `slippage`, `minAmountOut`. NEAR Intents adds `fromChain`, `swapType`, `confidential` and `useMaxAmount`, plus `toConfidentialBalance`, `fromConfidentialBalance`, `allowUnchecksummedRecipient` (NEAR Confidential Balance) and `toIntentsBalance` (not supported, throws). A token is `'native'`, a contract address, or a 1Click asset id. The second argument of `swidge` takes only the fee caps.
 
@@ -198,7 +198,7 @@ The key is kept in a private field. It is not in the protocol's config, in error
 
 ### Network requests and telemetry
 
-The module talks only to the 1Click API: `https://1click.chaindefuser.com`, or your `baseUrl`. With a `quoteProvider`, quotes go to your function instead. Every request goes through the configured `fetch` (default: the global `fetch`). These are all the requests it makes:
+The module talks to the 1Click API: `https://1click.chaindefuser.com`, or your `baseUrl`. With a `quoteProvider`, quotes go to your function instead. A NEAR Confidential Balance sign-in also reads the current salt of `intents.near` from a NEAR RPC (`confidentialBalance.nearRpcUrl`, default `https://rpc.mainnet.near.org`), unless `nonceSalt` is set. Every request goes through the configured `fetch` (default: the global `fetch`). These are all the requests it makes:
 
 | Request | Sent by |
 |---|---|
@@ -206,12 +206,13 @@ The module talks only to the 1Click API: `https://1click.chaindefuser.com`, or y
 | `POST /v0/quote` | `quoteSwidge` (dry quote), `swidge` and `createShieldDeposit` (live quote). Not sent when a `quoteProvider` is set (shields are then refused). A shield quote carries the session token as `Authorization: Bearer` when the account has a valid session. |
 | `POST /v0/deposit/submit` | `swidge` after the deposit, and `reportDepositTransaction`. |
 | `GET /v0/status` | `getSwidgeStatus` and `waitForCompletion`. |
+| NEAR RPC `query` `call_function` `intents.near` `current_salt` (POST to `nearRpcUrl`) | Before each sign-in that has no salt cached for the last 5 minutes, unless `nonceSalt` is set. Read-only; carries no account data. Never retried. |
 | `POST /v0/auth/authenticate` | `authenticateConfidentialBalance`, and `getConfidentialBalances` with `cacheSession: false`. Never retried. |
 | `GET /v0/account/balances` | `getConfidentialBalances`, with the session token as `Authorization: Bearer`. |
 
 What 1Click receives: the assets, amounts, recipient, refund address, deposit address, deposit transaction hash, the referral (`tether-wdk` or `<appname>-tether-wdk`), your app fees, and the partner key as `X-API-Key` when `apiKey` is set. For a NEAR Confidential Balance: the owner id (the account's own address, also the recipient of a shield) and its signed sign-in message.
 
-There is no telemetry: no analytics, no other host, no console output. The wallet account makes its own RPC calls (balances, fee estimates, the deposit) through the provider you configured in the wallet.
+The NEAR RPC receives only the fixed `current_salt` view call (and, like any host, your IP address). There is no telemetry: no analytics, no other host, no console output. The wallet account makes its own RPC calls (balances, fee estimates, the deposit) through the provider you configured in the wallet.
 
 ### Keyless mode (prototyping only)
 
@@ -503,13 +504,14 @@ A NEAR Confidential Balance is a balance held inside NEAR Intents for one owner.
 - Supported owners: EVM accounts (`erc191`), Solana accounts (`raw_ed25519`) and Tron accounts (`tip191`). ERC-4337 smart accounts, Bitcoin, TON and Aptos accounts are refused before any request: `UnsupportedOperationError` (or `ConfidentialSwapError` `CONFIDENTIAL_OWNER_UNSUPPORTED` from `getConfidentialBalances`).
 - Owner id (`getConfidentialAccountId()`): EVM, the lowercase address; Solana, the 64 hex characters of the public key; Tron, `0x` and the 20 address bytes (the `41` prefix dropped). It is a public identifier.
 - Sign-in (`authenticateConfidentialBalance()`): the wallet signs a JSON sign-in message with no actions, valid for `sessionDeadlineMs` (5 min). 1Click answers with an access token (1 hour). The token stays in memory, keyed by the account and by the `baseUrl` and `apiKey` it was opened with, never on the protocol instance, never in results, errors, logs or `JSON.stringify` output. Every protocol instance of the same account with the same `baseUrl` and `apiKey` shares it, so a new `getSwidgeProtocol(...)` call does not sign again. An instance with another `baseUrl` or key never gets the token and signs in itself. A token lifetime outside 1 minute to 24 hours is a failed sign-in. No refresh token is kept: after expiry, sign in again.
+- Nonce salt: the sign-in message carries the current salt of `intents.near`, which the contract rotates. Before it signs, the module reads it with one read-only NEAR RPC call (the view `current_salt` on `intents.near`, at `nearRpcUrl`, through the configured `fetch`) and reuses it for 5 minutes. If 1Click refuses a sign-in, the cached salt is dropped and the next sign-in reads it again. If the salt cannot be read (network error, timeout, an HTTP error or an answer that is not 8 hex characters), the sign-in throws `ProviderError` `NONCE_SALT_READ_FAILED` and nothing is signed; there is no built-in fallback salt. Set `nearRpcUrl` to another NEAR RPC, or set `nonceSalt` to a salt you read yourself, which skips the RPC call.
 - Balance (`getConfidentialBalances()`): read fresh on every call, as `{ token, amount }` with the 1Click asset id and a `bigint` in base units. Only the entries 1Click marks `source: 'private'` are returned; any other entry of the answer is dropped.
 - The session ends when it expires (30 s early), when 1Click answers 401, on `clearConfidentialSession()`, and when the account is disposed (`account.dispose()` or `wdk.dispose()`). With `confidentialBalance: { cacheSession: false }` no token is kept: every balance read signs a new session.
 - Funding comes in through a deposit address, from the account's own chain or from another account of your app (see Shield). The owner is still this one account.
 - Spending signs one intent with `account.sign(message)`, after the module checked it (see Spend). No transaction is sent from the account.
 - Privacy: confidential, not anonymous. The owner id is your public address, and the legs into and out of the balance are public transactions on their chains.
 
-Configuration (`confidentialBalance` in the protocol config): `sessionDeadlineMs` (1 to 3600000 ms, default 300000), `nonceSalt` (8 hex characters, default `e110f317`, the production salt of `intents.near`), `cacheSession` (default `true`), `maxIntentLifetimeMs` (the longest a signed spend intent may stay valid, 1 to 3600000 ms, default 600000), `verifyingContracts` (the contracts a spend intent may name, default `['intents.near', 'intents.far']`; set one to pin it).
+Configuration (`confidentialBalance` in the protocol config): `sessionDeadlineMs` (1 to 3600000 ms, default 300000), `nonceSalt` (8 hex characters; default: the current salt of `intents.near`, read at sign-in; set it to skip the read), `nearRpcUrl` (the NEAR RPC the salt is read from, an https url without credentials, default `https://rpc.mainnet.near.org`), `cacheSession` (default `true`), `maxIntentLifetimeMs` (the longest a signed spend intent may stay valid, 1 to 3600000 ms, default 600000), `verifyingContracts` (the contracts a spend intent may name, default `['intents.near', 'intents.far']`; set one to pin it).
 
 WDK core types `getSwidgeProtocol` as the base `ISwidgeProtocol`. In TypeScript, cast to this class to reach the new methods:
 
@@ -803,7 +805,8 @@ Fee caps: `maxNetworkFeeBps` and `maxProtocolFeeBps` (config or per `swidge` cal
 | `ConfidentialSwapError` | 1Click refused a confidential quote | Add a 1Click partner key, or ask the user and use `confidential: false` |
 | `ConfidentialSwapError` `CONFIDENTIAL_SESSION_REQUIRED`, `CONFIDENTIAL_SESSION_EXPIRED` | `getConfidentialBalances` or a spend without a valid NEAR Confidential Balance session (or 1Click answered 401); a shield or spend quote for which 1Click requires user authentication. Nothing was sent. | Call `authenticateConfidentialBalance()`, then retry |
 | `ConfidentialSwapError` `CONFIDENTIAL_AUTHENTICATION_REQUIRED`, `CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED` | A shield (`toConfidentialBalance`, `createShieldDeposit`) or a spend (`fromConfidentialBalance`) without `apiKey` or `baseUrl`, or with a `quoteProvider`. No request was sent. | Configure `apiKey` or a `baseUrl` proxy |
-| `ConfidentialSwapError` `CONFIDENTIAL_AUTH_REJECTED` | 1Click refused the signed sign-in (`signature verification failed`, `invalid nonce`, `timestamp validation failed`); the 1Click error is the `cause` | Check the device clock and `nonceSalt`; report the `correlationId` |
+| `ConfidentialSwapError` `CONFIDENTIAL_AUTH_REJECTED` | 1Click refused the signed sign-in (`signature verification failed`, `invalid salt`, `invalid nonce`, `timestamp validation failed`); the 1Click error is the `cause`. 1Click reports any rejection by `intents.near` as `signature verification failed`: a stale nonce salt, or a signer the contract does not know or has locked. | Sign in again (the salt is read anew), check `nonceSalt` if you set it and the device clock; report the `correlationId` |
+| `ProviderError` `NONCE_SALT_READ_FAILED` | A sign-in could not read the current salt of `intents.near` from the NEAR RPC (`cause`). Nothing was signed. | Retry, set `nearRpcUrl` to another NEAR RPC, or set `nonceSalt` |
 | `ConfidentialSwapError` `CONFIDENTIAL_OWNER_UNSUPPORTED`, `UnsupportedOperationError` | The account cannot own a NEAR Confidential Balance (not EVM, Solana or Tron, or an ERC-4337 account) | Use an EVM, Solana or Tron account |
 | `ConfidentialSwapError` `CONFIDENTIAL_INTENT_REJECTED` | A spend (`fromConfidentialBalance`): the intent 1Click generated is not exactly the expected transfer. Nothing was signed; the quote is marked used. | Do not retry blindly. Report the `correlationId`. |
 | `ConfidentialSwapError` `CONFIDENTIAL_SIGNATURE_REJECTED` | A spend: 1Click refused the signed intent with HTTP 400 or 401 and exactly `signature verification failed`, `Signature verification failed`, `invalid nonce` or `timestamp validation failed`, and reports it as not executed. Has `id` and `depositAddress`. | Check `getSwidgeStatus(error.id)` first and the device clock; never sign a second intent for the same quote; get a new quote once the status shows the spend did not happen |
@@ -828,7 +831,7 @@ Error `reason` values (every reason the module sets itself is also in the export
 | `QuoteExpiredError` | `QUOTE_EXPIRED`, `QUOTE_STALE` |
 | `QuoteAlreadyUsedError` | `QUOTE_ALREADY_USED` |
 | `OneClickApiError` | `NETWORK_ERROR`, `REQUEST_TIMEOUT`, `UNAUTHORIZED`, `FORBIDDEN`, `NOT_FOUND`, `RATE_LIMITED`, `INTERNAL_SERVER_ERROR`, `INVALID_RESPONSE` |
-| `ProviderError` | `QUOTE_PROVIDER_ERROR` (your `quoteProvider` threw), `BALANCE_READ_FAILED`, `NETWORK_FEE_ESTIMATE_FAILED`, `CHAIN_ID_READ_FAILED`, `DEPOSIT_OUTCOME_UNKNOWN`, `UNSUPPORTED_CHAIN`, `UNSUPPORTED_TOKEN`, `INTENT_SIGN_FAILED`, `INTENT_OUTCOME_UNKNOWN` |
+| `ProviderError` | `QUOTE_PROVIDER_ERROR` (your `quoteProvider` threw), `BALANCE_READ_FAILED`, `NETWORK_FEE_ESTIMATE_FAILED`, `CHAIN_ID_READ_FAILED`, `DEPOSIT_OUTCOME_UNKNOWN`, `UNSUPPORTED_CHAIN`, `UNSUPPORTED_TOKEN`, `INTENT_SIGN_FAILED`, `INTENT_OUTCOME_UNKNOWN`, `NONCE_SALT_READ_FAILED` |
 | `depositSubmitError` on a result | `MISSING_TX_HASH`, `NOT_A_CHAIN_TX_HASH`, or the `OneClickApiError` reason |
 | `SwidgeError` | `INSUFFICIENT_BALANCE`, `INSUFFICIENT_TOKEN_BALANCE`, `COULD_NOT_MET_THRESHOLD` (the base library's spelling), `POLICY_VIOLATION`, `ACCOUNT_DISPOSED`, `NETWORK_FEE_ESTIMATE_FAILED`, `DEPOSIT_SEND_FAILED`, `SPEND_IN_PROGRESS` |
 

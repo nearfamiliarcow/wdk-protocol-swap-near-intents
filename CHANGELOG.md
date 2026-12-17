@@ -98,6 +98,14 @@ Fixes of the pre-release security review of NEAR Confidential Balance. No versio
 - A sign-in whose `expiresIn` is outside 60 to 86400 seconds throws `OneClickApiError` `INVALID_RESPONSE` and keeps no session.
 - A second concurrent spend of the same owner id in a process throws `SwidgeError` with the new reason `SPEND_IN_PROGRESS` before any request.
 
+### Fixed
+
+- NEAR Confidential Balance sign-in failed for every owner (EVM, Solana and Tron) with `CONFIDENTIAL_AUTH_REJECTED` (1Click HTTP 401 `signature verification failed`): the nonce carried a built-in salt, `e110f317`, which `intents.near` no longer accepts since it rotated its salt. The module now reads the current salt from `intents.near` (the view `current_salt`) over a NEAR RPC before it signs, and reuses it for 5 minutes per `fetch` function and RPC url. A refused sign-in drops the cached salt, so the next sign-in reads it again. Spends were not affected (1Click builds their nonce).
+- New setting `confidentialBalance.nearRpcUrl` (default `https://rpc.mainnet.near.org`; an https url without credentials, else `ValueError`). The read goes through the configured `fetch` and carries no account data.
+- `confidentialBalance.nonceSalt` no longer has a default: set, it is used as is and the NEAR RPC is not called. Migrate: if you set `nonceSalt: 'e110f317'`, remove it.
+- If the salt cannot be read, the sign-in throws `ProviderError` with the new reason `NONCE_SALT_READ_FAILED` before anything is signed. There is no fallback salt. Retry, set `nearRpcUrl` to another NEAR RPC, or set `nonceSalt`.
+- A sign-in refused as `signature verification failed` or `invalid salt` now says why it may have happened: a stale nonce salt, or a signer that `intents.near` does not know or has locked.
+
 ### Documentation
 
 - Docs only, no behaviour change: the 1Click partner key (JWT) is the expected setup. The quick start and the first example use `apiKey` from the host's config, with a backend proxy (`baseUrl` or `quoteProvider`) recommended for client apps. Keyless mode is documented as prototyping only, with its restrictions, in its own example (`examples/keyless.js`). The README links to the NEAR Intents docs for 1Click fees, auth, the Partner Portal, swap types, statuses and signatures instead of restating them.
