@@ -120,7 +120,7 @@ Throws:
 | `ReadOnlyAccountRequiredError` | | `toConfidentialBalance` or `fromConfidentialBalance` is set and no account is bound. |
 | `ValueError` | | The swidge options are not valid, including recipient and refund address formats, unknown chains, and malformed asset ids. |
 | `ValueError` | | `toConfidentialBalance` is set with `toTokenAmount`, a swap type other than `EXACT_INPUT`, `confidential: false`, or a `recipient` other than the owner id. |
-| `ValueError` | | `fromConfidentialBalance` is set with `toTokenAmount`, `useMaxAmount`, a swap type other than `EXACT_INPUT`, `confidential: false`, `fromChain` or `refundAddress`; a withdraw without `toChain` or `recipient`; a `fromToken` that is not a 1Click asset id; a private swap whose `toToken` is not an asset id without `toChain`, whose `recipient` is not the owner id, or whose tokens are the same asset (section 11.10). |
+| `ValueError` | | `fromConfidentialBalance` is set with more than one of `fromTokenAmount`, `toTokenAmount` and `useMaxAmount`, with `useMaxAmount` (`quoteSwidge` only: a preview reads no balance), with `FLEX_INPUT` or a swap type that does not match the amount option (`EXACT_OUTPUT` needs `toTokenAmount`), `confidential: false`, `fromChain` or `refundAddress`; a withdraw without `toChain` or `recipient`; a `fromToken` that is not a 1Click asset id; a private swap whose `toToken` is not an asset id without `toChain`, whose `recipient` is not the owner id, or whose tokens are the same asset (section 11.10). |
 | `OneClickRequestError` | | 1Click rejects the request (unsupported pair, amount too low, invalid recipient, app fees above its cap). |
 | `InvalidTokenError` | | The from or to token is not listed by 1Click on its chain. |
 | `QuoteVerificationError` | `INVALID_RESPONSE` | The quote is malformed. |
@@ -176,7 +176,7 @@ Further guarantees:
 - An error raised after the deposit send started carries `id` and `depositAddress` (see `DepositErrorDetails`, section 6.5), so the caller can check `getSwidgeStatus(error.id)` before requesting a new quote.
 - Keyless quotes are public only (section 4.3). The quote and deposit-report requests are never retried.
 - With `toConfidentialBalance: true`, the swidge is a shield into the bound account's NEAR Confidential Balance (section 11.8): the same steps 1 to 9, with the shield checks before step 2 and a shield quote at step 3.
-- With `fromConfidentialBalance: true`, the swidge is a spend from the bound account's NEAR Confidential Balance, executed as a signed intent instead of steps 2, 6, 8 and 9: a fresh balance read, one live quote, the deposit address marked used, then generate-intent, the payload check, `account.sign` and submit-intent, each once (section 11.10). The result has no `hash` and no `transactions`, `hashType: 'intent'` and `intentHash`.
+- With `fromConfidentialBalance: true`, the swidge is a spend from the bound account's NEAR Confidential Balance, executed as a signed intent instead of steps 2, 6, 8 and 9: a fresh balance read, one live quote, the deposit address marked used, then generate-intent, the payload check, `account.sign` and submit-intent, each once (section 11.10). The result has no `hash`, `transactions: []`, `hashType: 'intent'` and `intentHash`.
 
 Throws:
 
@@ -186,7 +186,7 @@ Throws:
 | `DisposalError` | | The account has been disposed. Checked before any request when the account exposes `disposed` (and again before a spend's signature); otherwise the wallet's error passes through unchanged. |
 | `ValueError` | | The swidge options are not valid. |
 | `ValueError` | | `toConfidentialBalance` is set with `toTokenAmount`, a swap type other than `EXACT_INPUT`, `confidential: false`, or a `recipient` other than the owner id. |
-| `ValueError` | | `fromConfidentialBalance` is set with options a spend refuses (as for `quoteSwidge`). No request, or only the token list. |
+| `ValueError` | | `fromConfidentialBalance` is set with options a spend refuses (as for `quoteSwidge`, except that `swidge` accepts `useMaxAmount`: the whole balance of `fromToken`). No request, or only the token list. |
 | `ValueError` | | The deposit needs a memo the account cannot attach. |
 | `ValueError` | | The account can only send tokens and `fromToken` is the native token (TON gasless, Tron gas-free). |
 | `OneClickRequestError` | | 1Click rejects the request. |
@@ -419,7 +419,7 @@ Every option is optional. Invalid values throw `ValueError` from the constructor
 | `quoteSigningPublicKey` | `string` | `DEFAULT_QUOTE_SIGNING_PUBLIC_KEY` | The 1Click quote signing key, `'ed25519:<base58>'`. Lets integrators follow a key rotation without a release. |
 | `maxQuoteAgeMs` | `number` | `120000` (2 min) | Max. age of a live quote when its deposit is sent. A positive integer. |
 | `maxAmountFeeMultiplier` | `number` | `1.5` | The multiple of the network fee estimate a max. send keeps for gas. From 1 to 100. |
-| `confidentialBalance` | `NearIntentsConfidentialBalanceConfig` | every field at its default | The NEAR Confidential Balance settings (section 11.3): `sessionDeadlineMs` (an integer from 1 to 3600000), `nonceSalt` (8 hex characters), `cacheSession`, `maxIntentLifetimeMs` (an integer from 1 to 3600000), `verifyingContracts` (one or both of `intents.near` and `intents.far`). |
+| `confidentialBalance` | `NearIntentsConfidentialBalanceConfig` | every field at its default | The NEAR Confidential Balance settings (section 11.3): `sessionDeadlineMs` (an integer from 1 to 3600000, default 300000), `nonceSalt` (8 hex characters, default `'e110f317'`), `cacheSession` (default `true`), `maxIntentLifetimeMs` (an integer from 1 to 3600000, default 600000), `verifyingContracts` (one or both of `intents.near` and `intents.far`, default both; an empty list throws `ValueError`). |
 
 ### 4.1 Per-call options
 
@@ -501,7 +501,7 @@ Base fields (`SwidgeCommonOptions`, `SwidgeExactInOptions`, `SwidgeExactOutOptio
 | `fromChain` | `string \| number` | The source chain (default: the `fromChain` configuration, else detected from the account). |
 | `swapType` | `NearIntentsSwapType` | `'FLEX_INPUT'` needs `fromTokenAmount`; `'EXACT_INPUT'` and `'EXACT_OUTPUT'` must match the amount option (default: the `swapType` configuration with `fromTokenAmount`, `'EXACT_OUTPUT'` with `toTokenAmount`). |
 | `confidential` | `boolean` | `true` for a confidential (`'basic'`) swap, `false` for a public one (default: the `confidential` configuration). |
-| `toConfidentialBalance` | `boolean` | `true` to deliver the output into a NEAR Confidential Balance instead of an address on `toChain`: a shield into the bound account's balance (section 11.8; exact-in, `recipient` unset or the owner id), or with `fromConfidentialBalance` a private swap inside the balance (section 11.10) or a private send to another owner id (section 11.13). Needs `apiKey` or `baseUrl` (default: `false`). |
+| `toConfidentialBalance` | `boolean` | `true` to deliver the output into a NEAR Confidential Balance instead of an address on `toChain`: a shield into the bound account's balance (section 11.8; exact-in with `fromTokenAmount` or `useMaxAmount`, `recipient` unset or the owner id), or with `fromConfidentialBalance` a private swap inside the balance (section 11.10) or a private send to another owner id (section 11.13). Needs `apiKey` or `baseUrl` (default: `false`). |
 | `fromConfidentialBalance` | `boolean` | `true` to spend from the bound account's NEAR Confidential Balance with a signed intent instead of a chain send (section 11.10). `fromToken` is the 1Click asset id the balance holds. Without `toConfidentialBalance` it is a withdraw to `recipient` on `toChain` (both required). Exact-in, exact-out, or on `swidge` the whole balance of `fromToken` with `useMaxAmount` (section 11.12); not `FLEX_INPUT`. Needs `apiKey` or `baseUrl`; `fromChain` and `refundAddress` do not apply (default: `false`). |
 | `toIntentsBalance` | `boolean` | Not supported: `true` throws `ValueError` before any request (section 11.14). |
 | `allowUnchecksummedRecipient` | `boolean` | `true` to allow a private send to another owner's `0x` id in one letter case, which carries no EIP-55 checksum, so a typo cannot be detected; a wrong id loses the funds (section 11.13, default: `false`). |
@@ -1023,7 +1023,7 @@ Returns: `Promise<ShieldDeposit>`, the deposit to pay.
 | `nonceSalt` | `string` | `'e110f317'` | The `intents.near` salt written into the nonce, 8 hex characters (else `ValueError`). The default is the production salt. |
 | `cacheSession` | `boolean` | `true` | `true` keeps the access token per account, base url and API key until it expires; `false` keeps none and signs a new session for every balance read. |
 | `maxIntentLifetimeMs` | `number` | `600000` | The longest time from now to the deadline of a spend intent the account signs, in ms; a later deadline is refused (11.11). An integer from 1 to 3600000, else `ValueError`. 1Click's real intent deadline is not confirmed yet (live test L4). |
-| `verifyingContracts` | `ConfidentialVerifyingContract[]` | `['intents.near', 'intents.far']` | The verifying contracts a spend intent may name (11.11). A non-empty list of `'intents.near'` and `'intents.far'` (the type allows only these; an empty list throws `ValueError`). Set one to pin it; the default is pinned once live test L3 shows which one 1Click uses. |
+| `verifyingContracts` | `ConfidentialVerifyingContract[]` | `['intents.near', 'intents.far']` | The verifying contracts a spend intent may name (11.11). A non-empty list of `'intents.near'` and `'intents.far'` (the type allows only these; an empty list throws `ValueError`). Set one to pin it; the default is pinned once the first signed spend (live test L4) shows which one 1Click uses. |
 
 `ConfidentialVerifyingContract`: `'intents.near' | 'intents.far'`.
 
@@ -1131,7 +1131,7 @@ A shield moves funds from a chain into the bound account's NEAR Confidential Bal
 
 The quote request:
 
-- `depositType: 'ORIGIN_CHAIN'`, `recipientType: 'CONFIDENTIAL_INTENTS'`, `recipient`: the owner id (11.4), `refundType: 'ORIGIN_CHAIN'`, `swapType: 'EXACT_INPUT'` (1Click does not support `FLEX_INPUT` into a NEAR Confidential Balance; the `swapType` configuration does not apply), `confidentiality: 'basic'`.
+- `depositType: 'ORIGIN_CHAIN'`, `recipientType: 'CONFIDENTIAL_INTENTS'`, `recipient`: the owner id (11.4), `refundType: 'ORIGIN_CHAIN'`, `swapType: 'EXACT_INPUT'` (1Click does not support `FLEX_INPUT` into a NEAR Confidential Balance; the `swapType` configuration does not apply), `confidentiality: 'basic'`. The amount is `fromTokenAmount`, or on `quoteSwidge` and `swidge` `useMaxAmount: true` (the max. send of `fromToken`, with the gas reserve of any max. send, section 3.4); `toTokenAmount` throws `ValueError`. `createShieldDeposit` takes `fromTokenAmount` only.
 - `destinationAsset` is `toToken` on `toChain` (default: the source chain). The same asset in and out is allowed for a shield.
 - The echoed `recipientType` and `recipient` are checked like every other echoed field (`QUOTE_MISMATCH`).
 - The account's session token is sent as `Authorization: Bearer` when the account has a session that does not expire within 30 seconds (an expiring session is dropped and not sent). Whether 1Click requires it is not confirmed (open question for 1Click). A 1Click refusal that asks for user authentication (HTTP 401 or 403, or an authentication message, about confidential or user authentication) is `ConfidentialSwapError` `CONFIDENTIAL_SESSION_REQUIRED`; if a token was sent, the session is dropped. With `cacheSession: false` no token exists, so none is sent.
@@ -1146,7 +1146,7 @@ What is public: the deposit on the source chain (sender, amount, time), and the 
 
 - Experimental: not yet run against live 1Click. The payload, nonce and signature formats follow the 1Click OpenAPI and the NEAR Intents SDK; live tests will confirm them.
 - Spends in this release: withdraw (`DESTINATION_CHAIN`), private swap into the own balance and private send to another owner id (`CONFIDENTIAL_INTENTS`), exact-in, exact-out, and on `swidge` a max. spend. Not supported: `FLEX_INPUT` spends, a max. spend on `quoteSwidge`, a swap into another owner's balance (a private send keeps the token), moving the balance to the public NEAR Intents balance (`INTENTS`, section 11.14), and shielding into another owner's balance.
-- Spend: no live spend has run yet. The intent shape the verifier accepts is the one the near.com app checks before it signs; the verifying contract is accepted as `intents.near` or `intents.far` (or the `verifyingContracts` setting) until live test L3 shows which one 1Click uses, then the default is pinned. The 10-minute intent deadline cap may need to change after live test L4 shows 1Click's real deadline. A spend quote with a deposit memo is refused.
+- Spend: no live spend has run yet. The intent shape the verifier accepts is the one the near.com app checks before it signs; the verifying contract is accepted as `intents.near` or `intents.far` (or the `verifyingContracts` setting) until the first signed spend (live test L4) shows which one 1Click uses, then the default is pinned. The 10-minute intent deadline cap may need to change after live test L4 shows 1Click's real deadline. A spend quote with a deposit memo is refused.
 - The spend lock is per process. Two processes or devices of the same owner can still spend at the same time; the intents contract then refuses the one the balance does not cover.
 - Shield: the need for the session token on a shield quote, and the assets 1Click shields, are not confirmed. A refused asset is `OneClickRequestError`.
 - Gasless and gas-free variants of the EVM, Solana and Tron wallets are not tested as owners. A wrapper class must keep the `WalletAccountEvm`, `WalletAccountSolana` or `WalletAccountTron` name prefix.
@@ -1169,7 +1169,7 @@ Common: `confidentiality` `'basic'`, `apiKey` or `baseUrl` required, refused wit
 `swidge`, in order, each request once:
 
 1. Option, setup and owner checks; the account must be able to sign and not be disposed. Fee caps of the call are validated.
-2. The token list; tokens and recipient are resolved.
+2. The token list (`GET /v0/tokens`, only when it is not cached yet, as on the first spend; it is cached for `tokenCacheTtlMs`); tokens and recipient are resolved. So the first request of a spend can be the token list, before the balance read.
 3. A fresh balance read (`GET /v0/account/balances`) with the account's session (with `cacheSession: false`, a new sign-in). Exact-in: if the balance holds less than `fromTokenAmount` of `fromToken`, `SwidgeError` `INSUFFICIENT_TOKEN_BALANCE`, no quote. Exact-out and max.: if it holds none of `fromToken`, the same error, no quote. A max. spend takes the amount held as `fromTokenAmount`. The quote request is built.
 4. One live quote (`POST /v0/quote`) with the read's token as Bearer, verified (signature, echo, amounts). The deposit address must be a NEAR account id; a quote with a deposit memo is refused (`QuoteVerificationError` `INVALID_RESPONSE`). Deadline and age (`QuoteExpiredError`) and `minAmountOut` are checked. Exact-out: if the balance read of step 3 holds less than the quote's `amountIn`, `SwidgeError` `INSUFFICIENT_TOKEN_BALANCE`, nothing signed. Then the fee caps. There is no network fee item: the account pays none, so a `maxNetworkFeeBps` cap passes.
 5. The deposit address is marked used for this process (`QuoteAlreadyUsedError` if it already was). From here, the quote is never used again, whatever happens next.
