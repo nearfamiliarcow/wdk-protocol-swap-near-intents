@@ -20,6 +20,12 @@ import { readFileSync } from 'fs'
 
 import { expect, jest } from '@jest/globals'
 
+import { ed25519 } from '@noble/curves/ed25519.js'
+import { secp256k1 } from '@noble/curves/secp256k1.js'
+import { sha256 } from '@noble/hashes/sha2.js'
+import { keccak_256 as keccak256 } from '@noble/hashes/sha3.js'
+import { base58, base64, hex } from '@scure/base'
+
 /** The fixed clock of the unit tests: 2026-12-16 12:00:00 UTC. */
 export const NOW = Date.parse('2026-12-16T12:00:00.000Z')
 
@@ -28,6 +34,16 @@ export const DUMMY_QUOTE_DEADLINE = '2026-12-16T13:00:00.000Z'
 
 /** The deadline the module sends with a quote request for EVM source chains: NOW + 30 minutes. */
 export const REQUEST_DEADLINE = '2026-12-16T12:30:00.000Z'
+
+/**
+ * How much later than the requested deadline 1Click sets the deadline of a live quote whose
+ * deposit comes from a NEAR Confidential Balance: 72 hours (mainnet T4, 2026-12-17; inferred from
+ * the exact timestamps, not documented).
+ */
+export const CONFIDENTIAL_DEADLINE_EXTENSION_MS = 72 * 3_600_000
+
+/** The deadline of a stubbed live spend quote for REQUEST_DEADLINE: NOW + 72 hours 30 minutes. */
+export const DUMMY_SPEND_QUOTE_DEADLINE = '2026-12-19T12:30:00.000Z'
 
 /**
  * Fakes Date (not the timers) at NOW. Timers stay real, so request timeouts and polling work.
@@ -87,7 +103,9 @@ export function nextDepositAddress () {
  * Builds a signed 1Click quote response that echoes the request, from the recorded Base USDC to
  * Arbitrum USDC quote (amountOut 4986117, minAmountOut 4936256, withdrawFee 7000). Exact-in and
  * flex-input requests are quoted with amountIn = minAmountIn = the requested amount. Live
- * requests get the given deposit address and DUMMY_QUOTE_DEADLINE.
+ * requests get the given deposit address and DUMMY_QUOTE_DEADLINE; a live spend from a NEAR
+ * Confidential Balance (depositType CONFIDENTIAL_INTENTS) gets, like 1Click, the requested
+ * deadline plus CONFIDENTIAL_DEADLINE_EXTENSION_MS.
  *
  * @param {object} request - The quote request body the module sent.
  * @param {object} [options] - depositAddress (live quotes), quote (field overrides), quoteRequest (echo overrides), sign (default true).
@@ -106,9 +124,12 @@ export function quoteResponse (request, { depositAddress, quote = {}, quoteReque
     delete base.deadline
     delete base.timeWhenInactive
   } else {
+    const deadline = request.depositType === 'CONFIDENTIAL_INTENTS'
+      ? new Date(Date.parse(request.deadline) + CONFIDENTIAL_DEADLINE_EXTENSION_MS).toISOString()
+      : DUMMY_QUOTE_DEADLINE
     base.depositAddress = depositAddress ?? base.depositAddress
-    base.deadline = DUMMY_QUOTE_DEADLINE
-    base.timeWhenInactive = DUMMY_QUOTE_DEADLINE
+    base.deadline = deadline
+    base.timeWhenInactive = deadline
   }
 
   const response = {
@@ -145,22 +166,154 @@ export function jsonResponse (body, status = 200, headers = {}) {
   })
 }
 
+// --- NEAR RPC and the intents.near sign-in check -------------------------------------------
+
+/** The default NEAR RPC of the module. */
+export const NEAR_RPC_URL = 'https://rpc.mainnet.near.org'
+
+/**
+ * The current salt of the fake intents.near: the salt mainnet answered on 2026-12-17, which
+ * replaced e110f317 (the salt the module once hardcoded, now refused).
+ */
+export const DUMMY_CURRENT_SALT = '252812b3'
+
+/** The salt intents.near used before 2026-12-17: a sign-in with it fails. */
+export const STALE_SALT = 'e110f317'
+
+/** The body of the NEAR RPC view call of 'current_salt' on intents.near, as the module sends it. */
+export const SALT_RPC_REQUEST = {
+  jsonrpc: '2.0',
+  id: 'wdk-near-intents-salt',
+  method: 'query',
+  params: { request_type: 'call_function', finality: 'final', account_id: 'intents.near', method_name: 'current_salt', args_base64: 'e30=' }
+}
+
+/**
+ * A NEAR RPC answer of a view call (query call_function) that returned a JSON value: the bytes
+ * of its JSON text, in the shape of the NEAR RPC docs.
+ */
+export function viewCallResponse (value) {
+  return {
+    jsonrpc: '2.0',
+    id: 'wdk-near-intents-salt',
+    result: { result: Array.from(new TextEncoder().encode(JSON.stringify(value))), logs: [], block_height: 170000000, block_hash: 'dummy-block-hash' }
+  }
+}
+
+/** The fetch init of the NEAR RPC salt read: exact headers and body, any abort signal. */
+export function saltRpcInit () {
+  return {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify(SALT_RPC_REQUEST),
+    signal: expect.any(AbortSignal)
+  }
+}
+
+const utf8 = (text) => new TextEncoder().encode(text)
+
+/** The magic and version 0 of a versioned intents nonce. */
+const NONCE_MAGIC_VERSION = '5628f6c600'
+
+/** The keccak256 hash of an EIP-191 style message with the 'Ethereum' or 'TRON' prefix. */
+function prefixedHash (prefix, text) {
+  const message = utf8(text)
+  return keccak256(new Uint8Array([...utf8(`\x19${prefix} Signed Message:\n${message.length}`), ...message]))
+}
+
+/** The throwaway key of the EVM owner 0x724ade1293e8d4ea213920c2983b59b78bab8fad: sha256 of 'dummy-evm-key'. */
+const DUMMY_EVM_KEY = sha256(utf8('dummy-evm-key'))
+
+/** The address of the EVM owner of DUMMY_EVM_KEY, as an EVM wallet returns it. */
+export const DUMMY_EVM_OWNER_ADDRESS = '0x724ADE1293E8D4EA213920C2983B59B78BAB8FAD'
+
+/** Signs a message like wdk-wallet-evm `sign`, with the throwaway EVM key: EIP-191, 0x r s v, v 27 or 28. */
+export function signAsEvmWallet (text) {
+  const recovered = secp256k1.sign(prefixedHash('Ethereum', text), DUMMY_EVM_KEY, { prehash: false, format: 'recovered' })
+  return `0x${hex.encode(recovered.subarray(1))}${(recovered[0] + 27).toString(16)}`
+}
+
+/**
+ * The erc191 signed data the module sends for a payload the throwaway EVM key signed: the wallet
+ * signature as base58 of r, s and v - 27.
+ */
+export function evmSignedData (payload) {
+  const bytes = hex.decode(signAsEvmWallet(payload).slice(2))
+  bytes[64] -= 27
+  return { standard: 'erc191', payload, signature: `secp256k1:${base58.encode(bytes)}` }
+}
+
+/**
+ * Recovers the 0x address that made a 'secp256k1:' MultiPayload signature over an EIP-191 style
+ * message ('Ethereum' or 'TRON' prefix), with @noble/curves.
+ */
+export function recoverSigner (prefix, payload, signature) {
+  const bytes = base58.decode(signature.slice('secp256k1:'.length))
+  const recovered = new Uint8Array([bytes[64], ...bytes.subarray(0, 64)])
+  const publicKey = secp256k1.Point.fromBytes(secp256k1.recoverPublicKey(recovered, prefixedHash(prefix, payload), { prehash: false })).toBytes(false)
+  return `0x${hex.encode(keccak256(publicKey.subarray(1)).subarray(12))}`
+}
+
+/**
+ * Returns the owner id that signed a MultiPayload, checked as intents.near checks it: erc191 and
+ * tip191 recover the signer from the prefixed keccak256 hash; raw_ed25519 verifies ed25519 over
+ * the UTF-8 payload with 'public_key'. Undefined if the signature does not verify.
+ */
+function verifiedSigner ({ standard, payload, signature, public_key: publicKey }) {
+  try {
+    if (standard === 'erc191') return recoverSigner('Ethereum', payload, signature)
+    if (standard === 'tip191') return recoverSigner('TRON', payload, signature)
+    if (standard === 'raw_ed25519') {
+      const key = base58.decode(publicKey.slice('ed25519:'.length))
+      return ed25519.verify(base58.decode(signature.slice('ed25519:'.length)), utf8(payload), key) ? hex.encode(key) : undefined
+    }
+  } catch { }
+  return undefined
+}
+
+/**
+ * The fake 1Click sign-in (POST /v0/auth/authenticate), checking like intents.near
+ * simulate_intents: the signature verifies for its standard, the signer is the payload's
+ * 'signer_id', the verifying contract is intents.near, and the nonce is a versioned nonce whose
+ * salt (bytes 5 to 8) is the contract's current salt. Anything else gets HTTP 401 'signature
+ * verification failed', the message 1Click gives for every simulate_intents rejection.
+ */
+export function contractAuth ({ signedData }, currentSalt = DUMMY_CURRENT_SALT) {
+  const refused = jsonResponse({ message: 'signature verification failed' }, 401)
+  let payload
+  try {
+    payload = JSON.parse(signedData.payload)
+  } catch {
+    return refused
+  }
+
+  const nonce = hex.encode(base64.decode(payload.nonce))
+  if (verifiedSigner(signedData) !== payload.signer_id || payload.verifying_contract !== 'intents.near' ||
+    nonce.length !== 64 || nonce.slice(0, 10) !== NONCE_MAGIC_VERSION || nonce.slice(10, 18) !== currentSalt) return refused
+
+  return loadFixture('confidential/auth-response.json')
+}
+
 /**
  * Stubs a fetch mock with a 1Click router: GET /v0/tokens, POST /v0/quote, GET /v0/status,
  * POST /v0/deposit/submit, POST /v0/auth/authenticate, GET /v0/account/balances, POST
  * /v0/generate-intent and POST /v0/submit-intent call the matching handler with the parsed body
  * (POST) or query (GET) and answer with what it returns: a Response, or a JSON body (status 200).
+ * A JSON-RPC POST to any url is the NEAR RPC ('nearRpc').
  * Default handlers: the recorded token list, quoteResponse(request), the recorded status and
- * deposit submit, the NEAR Confidential Balance fixtures, a 404 for generate-intent (tests of a
- * spend build the intent from their quote) and the submit-intent fixture.
+ * deposit submit, contractAuth (the sign-in checked like intents.near, with 'currentSalt'), the
+ * balance fixture, a 404 for generate-intent (tests of a spend build the intent from their
+ * quote), the submit-intent fixture, and a NEAR RPC whose intents.near 'current_salt' is
+ * 'currentSalt' (default: DUMMY_CURRENT_SALT).
  */
-export function routeFetch (fetchMock, handlers = {}) {
+export function routeFetch (fetchMock, handlers = {}, { currentSalt = DUMMY_CURRENT_SALT } = {}) {
   const routes = {
     tokens: () => TOKENS,
     quote: (request) => quoteResponse(request, { depositAddress: request.dry ? undefined : nextDepositAddress() }),
     status: () => loadFixture('status-pending-deposit.json'),
     submit: () => loadFixture('deposit-submit.json'),
-    auth: () => loadFixture('confidential/auth-response.json'),
+    auth: (body) => contractAuth(body, currentSalt),
+    nearRpc: () => viewCallResponse(currentSalt),
     balances: () => loadFixture('confidential/balances.json'),
     generateIntent: () => jsonResponse({ message: 'dummy-not-found' }, 404),
     submitIntent: () => loadFixture('confidential/submit-intent.json'),
@@ -179,6 +332,7 @@ export function routeFetch (fetchMock, handlers = {}) {
     else if (method === 'GET' && pathname.endsWith('/v0/account/balances')) route = 'balances'
     else if (method === 'POST' && pathname.endsWith('/v0/generate-intent')) route = 'generateIntent'
     else if (method === 'POST' && pathname.endsWith('/v0/submit-intent')) route = 'submitIntent'
+    else if (method === 'POST' && typeof init.body === 'string' && init.body.startsWith('{"jsonrpc":')) route = 'nearRpc'
     if (!route) return jsonResponse({ message: 'dummy-not-found' }, 404)
 
     const result = await routes[route](init.body ? JSON.parse(init.body) : Object.fromEntries(searchParams))
@@ -244,21 +398,29 @@ export const CONFIDENTIAL_TREASURY = '51e8f94d77b5e90dc9852ca6113771e11e8382ce69
 /** The length of an intents nonce, in bytes. */
 const NONCE_LENGTH = 32
 
-/** The first bytes of a versioned intents nonce: magic 5628f6c6, version 0, production salt e110f317. */
-const VERSIONED_NONCE_HEADER = Buffer.from('5628f6c600e110f317', 'hex')
+/** The first bytes of a versioned intents nonce: magic 5628f6c6, version 0, the current salt (spends do not check it: 1Click builds their nonce). */
+const VERSIONED_NONCE_HEADER = Buffer.from(NONCE_MAGIC_VERSION + DUMMY_CURRENT_SALT, 'hex')
 
-// Before s5 this was the bytes 0 to 31, which the nonce check now refuses (red-team F8).
-/** The nonce of the generated intents: the versioned nonce header, then the dummy bytes 0, 1, 2 and so on. */
-export const DUMMY_INTENT_NONCE = Buffer.concat([
-  VERSIONED_NONCE_HEADER,
-  Buffer.from(Array.from({ length: NONCE_LENGTH - VERSIONED_NONCE_HEADER.length }, (_, index) => index))
-]).toString('base64')
+/** The number of random bytes at the end of an intents nonce. */
+const NONCE_RANDOM_LENGTH = 7
 
-/** How long the intents generate-intent answers with stay valid: 5 minutes, within the module's 10-minute cap. */
-const INTENT_LIFETIME_MS = 300_000
-
-/** The deadline of the intents generate-intent answers with: NOW + 5 minutes. */
-export const DUMMY_INTENT_DEADLINE = new Date(NOW + INTENT_LIFETIME_MS).toISOString()
+// Before s5 the nonce was the bytes 0 to 31, which the nonce check refuses (red-team F8).
+/**
+ * Builds the nonce of a generated intent: the versioned nonce header, the deadline (u64 little
+ * endian, ns), then filler the module does not read (NOW in ns and the bytes 1 to 7; 1Click's
+ * nonce had random bytes there on mainnet). A deadline that is not a date string (the refusal
+ * tests) gives a deadline field of 0.
+ *
+ * @param {unknown} deadline - The deadline to write into the nonce, as an RFC 3339 string.
+ */
+export function intentNonce (deadline) {
+  const deadlineMs = typeof deadline === 'string' ? Date.parse(deadline) : NaN
+  const times = Buffer.alloc(NONCE_LENGTH - VERSIONED_NONCE_HEADER.length - NONCE_RANDOM_LENGTH)
+  times.writeBigUInt64LE(Number.isFinite(deadlineMs) ? BigInt(deadlineMs) * 1_000_000n : 0n, 0)
+  times.writeBigUInt64LE(BigInt(NOW) * 1_000_000n, 8)
+  const random = Buffer.from(Array.from({ length: NONCE_RANDOM_LENGTH }, (_, index) => index + 1))
+  return Buffer.concat([VERSIONED_NONCE_HEADER, times, random]).toString('base64')
+}
 
 let spendAddressCounter = 0
 
@@ -271,27 +433,28 @@ export function nextSpendDepositAddress () {
   return spendAddressCounter.toString(16).padStart(64, 'd')
 }
 
-// Before s5 the intent deadline was the quote deadline, which the 10-minute default of
-// 'confidentialBalance.maxIntentLifetimeMs' now refuses (red-team F4).
+// Mainnet T4 (2026-12-17): 1Click writes the quote deadline into the intent and its nonce.
 /**
  * Builds the payload object 1Click generates for a spend, in the shape near.com checks before it
  * signs (shielding-research2.md 1.4): one transfer of the quoted input, as the treasury's imt token
- * of the origin asset, to the quote's deposit address. The intent deadline is DUMMY_INTENT_DEADLINE,
- * 5 minutes after NOW.
+ * of the origin asset, to the quote's deposit address. Like 1Click, the intent deadline is the
+ * quote deadline (for a spend quote, the requested deadline plus 72 hours), and the nonce carries
+ * the payload deadline (intentNonce), also when `overrides` sets another deadline.
  *
  * @param {object} quote - The verified live quote response.
  * @param {string} signerId - The owner id.
  * @param {object} [overrides] - Fields replacing those of the payload.
  */
 export function spendPayload (quote, signerId, overrides = {}) {
+  const deadline = overrides.deadline ?? quote.quote.deadline
   return {
-    deadline: DUMMY_INTENT_DEADLINE,
+    deadline,
     intents: [{
       intent: 'transfer',
       receiver_id: quote.quote.depositAddress,
       tokens: { [`imt:${CONFIDENTIAL_TREASURY}:${quote.quoteRequest.originAsset}`]: quote.quote.amountIn }
     }],
-    nonce: DUMMY_INTENT_NONCE,
+    nonce: intentNonce(deadline),
     signer_id: signerId,
     verifying_contract: 'intents.far',
     ...overrides

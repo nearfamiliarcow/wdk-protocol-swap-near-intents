@@ -63,6 +63,8 @@ export const NearIntentsErrorReason: {
   readonly INTENT_OUTCOME_UNKNOWN: 'INTENT_OUTCOME_UNKNOWN'
   /** Another spend from the same NEAR Confidential Balance is in progress in this process; nothing was requested (SwidgeError). */
   readonly SPEND_IN_PROGRESS: 'SPEND_IN_PROGRESS'
+  /** The current salt of intents.near could not be read from the NEAR RPC for a sign-in; nothing was signed (ProviderError). */
+  readonly NONCE_SALT_READ_FAILED: 'NONCE_SALT_READ_FAILED'
 }
 
 /**
@@ -94,6 +96,8 @@ export type IntentErrorDetails = {
   id: string
   /** The 1Click deposit address the signed intent transfers to. */
   depositAddress: string
+  /** The deadline of the signed intent, as its payload writes it (RFC 3339 UTC): until then 1Click can still execute it. */
+  intentDeadline: string
   /** The 1Click correlation id of the failed submission, else of the generated intent, if known. */
   correlationId?: string
 }

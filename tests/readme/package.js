@@ -14,9 +14,9 @@
 
 // Stand-in for '@defuse-protocol/wdk-protocol-swidge-near-intents' in the README example tests
 // (jest moduleNameMapper). It is the real package entry, with test defaults: the stubbed 1Click
-// API signs quotes with the test key of support.js, GET retries wait 1 ms, and the token list is
-// fetched on every call (the examples use the global fetch, whose token cache would otherwise
-// outlive a test).
+// API signs quotes with the test key of support.js, GET retries wait 1 ms, the token list is
+// fetched on every call, and each instance calls the global fetch through a function of its own
+// (the examples use the global fetch, whose token and salt caches would otherwise outlive a test).
 
 import NearIntentsSwidgeProtocolBase from '../../index.js'
 import { TEST_SIGNING_PUBLIC_KEY } from '../support.js'
@@ -25,6 +25,7 @@ export * from '../../index.js'
 
 export default class NearIntentsSwidgeProtocol extends NearIntentsSwidgeProtocolBase {
   constructor (account, config = {}) {
-    super(account, { quoteSigningPublicKey: TEST_SIGNING_PUBLIC_KEY, retryDelayMs: 1, tokenCacheTtlMs: 0, ...config })
+    const fetch = (url, init) => globalThis.fetch(url, init)
+    super(account, { quoteSigningPublicKey: TEST_SIGNING_PUBLIC_KEY, retryDelayMs: 1, tokenCacheTtlMs: 0, fetch, ...config })
   }
 }

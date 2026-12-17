@@ -27,6 +27,8 @@ Branch `shield/s5` (NEAR Confidential Balance red-team fixes, 2026-12-16): the s
 
 Branch `shield/s7` (docs match the code, 2026-12-16): the six skills were run over everything changed in s5, s6 and s7 by six independent reviewers, then rechecked twice; 9, then 1, then 0 findings; see "NEAR Confidential Balance s7" below. M18 stays Cannot comply.
 
+Branch `fix/nonce-salt`, intent deadline fix (mainnet T4, 2026-12-17): the six skills were run on every file the fix changed, four passes by independent reviewers (8, 10, 4, then 3 findings counting docs against code, none in module, errors or dts); see "Intent deadline fix" below.
+
 Known upstream issue, being fixed by 1Click: quotes with Bitcoin on either side fail the 1Click signature check. The module keeps the check fail-closed and has no Bitcoin exception. This is not counted as a module violation.
 
 ## wdk-review-module
@@ -281,6 +283,62 @@ Reviewer disagreements and how they were settled:
 Secondary scope, the mainnet harness (not counted): the tests reviewer noted pattern and class-only assertions and bundled cases in `shield/selftest/shield.test.mjs` (R1, R5, R3 by analogy); the code-of-conduct reviewer noted bare decimal literals (C001, fixed: `USD_DECIMALS`, `USD_UNIT`, `usdToUnits`, `BTC_DECIMALS` in `shield/lib/gates.mjs`) and `any`/`object` types on `checkConfig` (C004, not changed). The harness self test passes 22 of 22 and `guard.test.js` 20 of 20.
 
 Coverage on shield/s7 (`npm run test:coverage`): 99.42% lines, 97.64% branches (thresholds 99 / 94). `npm test`: 1236 passed (as at shield/s6; s7 adds no repo test, see R3 above). `npm run lint`, `npm run check:types`, `npm run test:bare` and `npm run test:bare-packed` pass.
+
+## Nonce salt fix (branch fix/nonce-salt)
+
+Scope: the live sign-in bug found on mainnet on 2026-12-17 (`../triage-T1-auth401.md`). The sign-in nonce carried the hardcoded salt `e110f317`, which intents.near no longer accepts (`current_salt` is `252812b3`), so every sign-in failed with HTTP 401 `signature verification failed`. The module now reads `current_salt` from intents.near over a NEAR RPC (`confidentialBalance.nearRpcUrl`), caches it 5 minutes per fetch function and url, drops it on a refused sign-in, and throws `ProviderError` `NONCE_SALT_READ_FAILED` before signing when it cannot read it; `nonceSalt` overrides. Files checked: `git diff main..fix/nonce-salt` over `src`, `types`, `tests`, README, API-SPEC, AGENTS, CHANGELOG. Method: each pass one independent reviewer reading all six skills in full over the whole range, fixes, then a new reviewer.
+
+| Skill | Pass 1 | Pass 2 | Pass 3 | Pass 4 | Pass 5 | Fixed in |
+|---|---|---|---|---|---|---|
+| wdk-review-module | 0 | 0 | 0 | 0 | 0 | |
+| wdk-review-errors | 0 | 1 (E1, kept, see below) | 0 | 0 | 0 | |
+| wdk-review-dts | 0 | 0 | 0 | 0 | 1 (TD6 `@internal` on a typedef) | `fixes from the last WDK skill pass` |
+| wdk-review-jsdocs | 2 (R13 bare `object`, R32 rationale) | 1 (R28 tautological `@param`) | 2 (R28 `timeoutMs` and the request docs) | 0 | 1 (R28 cache wording) | `fixes from the WDK skill run` to `fixes from the last WDK skill pass` |
+| wdk-review-tests | 3 (R5, R3, R6) | 3 (R1/R2 exact payload, R3, `DUMMY_` naming) | 3 (R5, R2, R3) | 2 (R2 exact NEAR RPC calls, packed flow) | 1 (R2 exact sign-in calls) | same |
+| code-of-conduct | 2 (C001 duplicated signer, T001) | 2 (C001 duplicated fetch race, unused parameter and exports) | 1 (C001 default fetch) | 1 (C001 url check) | 0 | same |
+
+Docs against code: pass 2 found the JSON-RPC `id` and headers missing from API-SPEC and "8 hex characters" where the code needs 8 lowercase hex characters (README); pass 1 noted the README `cause` wording. All fixed. Pass 5's fixes were checked by the full suite, lint, types and both Bare runs, not by a sixth reviewer pass.
+
+Reviewer disagreement resolved by keeping the change: wdk-review-errors E1 (pass 2) says to use an enum value when one fits; a timeout or network failure of the salt read could take `ProviderErrorReason.REQUEST_TIMEOUT` or `NETWORK_ERROR`. Kept `NONCE_SALT_READ_FAILED` for every salt read failure: it is the one reason that tells the caller what to do (set `nearRpcUrl` or `nonceSalt`), the transport error stays the `cause`, and the message says timeout or request failure. Passes 3 to 5 accepted it as a recorded decision.
+
+Test changes forced by the fix: the fake `/v0/auth/authenticate` of `tests/support.js` (and of `tests/bare/packed-flow.js`) now checks like intents.near (signature per standard, signer, versioned nonce with the current salt) instead of answering any body, so a stale salt fails offline. Wallet stubs that returned a canned signature now sign with the throwaway keys (`signAsEvmWallet`); the precomputed sign-in fixtures were re-signed with the same keys; the README tests use the throwaway EVM owner for the confidential examples. The salt cache is keyed by the fetch function, so the confidential test files use a new fetch function per test.
+
+Coverage on fix/nonce-salt (`npm run test:coverage`): 99.43% lines, 97.70% branches (thresholds 99 / 94); `src/intents-nonce.js` 100%. `npm test`: 1267 passed (1236 on main; 31 net added). `npm run lint`, `npm run check:types`, `npm run test:bare` and `npm run test:bare-packed` pass. No live call: the NEAR RPC and 1Click are fakes behind the injected fetch.
+
+## Mainnet finding: shield status (2026-12-17, harness test T2)
+
+For reviewers. A mainnet shield of 8 USDT from Solana worked on chain, but 1Click `GET /v0/status` answered 404 "Deposit address not found" for its deposit address, with and without the partner key, for 30 minutes. On chain, 1Click swept the deposit within 3 seconds, minted it to its per-quote account on intents.near and sent it to its private treasury with an encrypted recipient memo. So the shield was processed and the status endpoint does not show it.
+
+What this means for the module: `getSwidgeStatus(id)` and `waitForCompletion(id)` cannot confirm a shield live. Today the module throws `NoSuchElementError` for it, and `waitForCompletion` times out. Docs that say "follow a shield with `getSwidgeStatus`" are wrong for shields until 1Click changes this. Confirm a shield by reading `getConfidentialBalances()` for the credit. The mainnet harness does this: it waits 2 minutes on the status, then polls the owner balance, and records the 404 as a finding.
+
+Status: README and API-SPEC wording still to be changed after the mainnet run finishes and we know whether spend status behaves the same. A question for 1Click about the 404 is open (Tyler sends it). The offline fake used to walk every status to success, which hid this; the harness fake now answers 404 forever.
+
+## Intent deadline fix (branch fix/nonce-salt, mainnet T4)
+
+Scope: `git diff 281e6eb..HEAD` over `src`, `types`, `tests`, README, API-SPEC, AGENTS, CHANGELOG, PLAN-AUDIT (see the next section for the finding). Method as for the nonce salt fix: each pass one new independent reviewer reading all six skills in full over the whole range, then fixes.
+
+| Skill | Pass 1 | Pass 2 | Pass 3 | Pass 4 | Fixed in |
+|---|---|---|---|---|---|
+| wdk-review-module | 0 | 0 | 0 | 0 | |
+| wdk-review-errors | 0 | 0 | 0 | 0 | |
+| wdk-review-dts | 0 | 0 | 0 | 0 | |
+| wdk-review-jsdocs | 1 (R32 rationale in the `maxIntentLifetimeMs` typedef) | 2 (R32 behaviour on the `deadlineMs` typedef; run id in comments) | 2 (R25 inline object in a typedef; run id in the shipped CHANGELOG) | 0 | `fixes from the WDK skill pass` to `fixes from the third WDK skill pass` |
+| wdk-review-tests | 3 (R1 type-only assertion, R6 partial result, R3 two stale-quote tests) | 3 (R3 duplicate row, jargon in names, nonce filler comment) | 2 (`DUMMY_` prefix, R3 fake-output assertions) | 3 (R3 duplicate test and row, `DUMMY_` prefix) | same, and `fixes from the fourth WDK skill pass` |
+| code-of-conduct | 1 (P001, kept: one branch is Tyler's decision) | 1 (C001 duplicated typedef; reverted in pass 3 for R25) | 0 | 0 | |
+
+Docs against code: pass 1 found the README error table without `intentDeadline` and an unclear message ("can execute twice", now "next to the first"); pass 2 found run ids in API-SPEC, two "not yet tested live" lines, and a PLAN-AUDIT row and test name out of date. All fixed. Pass 4's fixes were checked by the full suite, lint, types and both Bare runs, not by a fifth reviewer pass.
+
+Coverage (`npm run test:coverage`): 99.44% lines, 97.70% branches (thresholds 99 / 94); `src/confidential-intent.js` and `src/intents-nonce.js` 100%. `npm test`: 1278 passed (1267 before; 11 net added). `npm run lint`, `npm run check:types`, `npm run test:bare` and `npm run test:bare-packed` pass. `npm audit --omit=dev`: 0 vulnerabilities; the full audit lists 28 in dev tooling only (jest and standard via `glob`, `ethers` via `@tetherto/wdk-wallet-evm`), unchanged by this branch. No live call.
+
+## Mainnet finding: spend intent deadline (2026-12-17, harness test T4)
+
+For reviewers. The first live spend (withdraw of 3 USDT from a Solana owner's NEAR Confidential Balance to USDC on Base) stopped before signing with `CONFIDENTIAL_INTENT_REJECTED`: the intent 1Click generated was due 2026-12-20T18:41:45.868Z, about 72 hours out, and the module's `maxIntentLifetimeMs` cap was 10 minutes (max 1 hour). Nothing was signed or sent. Correlation id 9fd2fcdd-e105-4173-93c7-782c3ccbfc0c; triage `../triage-T4-intent-deadline.md`.
+
+What 1Click returned: the quote deadline, the payload deadline and the deadline field of the nonce are the same time. The module requested a 30 minute deadline, and the returned quote deadline is that plus exactly 72 hours, to the millisecond. The 72 hours are inferred from these exact timestamps, not documented: the OpenAPI spec says nothing about extending the deadline for CONFIDENTIAL_INTENTS, `/v0/generate-intent` takes no deadline field, and the harness did not store `quoteRequest.deadline`. The NEAR Intents docs (Agent API sign-intent rules) say 1Click writes up to 96 hours into the payloads it generates.
+
+What the module does now (branch fix/nonce-salt, see "Intent deadline fix" in `PLAN-AUDIT.md`): `maxIntentLifetimeMs` defaults to and allows up to 345600000 (96 hours); the intent deadline still must not be after the quote deadline; the nonce deadline must not be after the payload deadline (red-team F8); `CONFIDENTIAL_SIGNATURE_REJECTED` and `INTENT_OUTCOME_UNKNOWN` carry `intentDeadline`. Price freshness stays with `maxQuoteAgeMs` (default 2 minutes), checked again after generate-intent and before the signature.
+
+Accepted risk (Tyler's decision): 1Click can execute a signed spend intent until its deadline, about 72 hours, bounded to the quoted swap: the quoted input to the one-time deposit address, the output to the quote's recipient, a refund to `refundTo`, and the quote's `minAmountOut` as price floor. The short retry window the 10-minute cap gave after an ambiguous submit (red-team F4) is now up to 72 hours; the errors name the deadline and tell the caller to check `getSwidgeStatus` before a new quote. Open: the live retest of T4, T8 (cannot run against a 72 hour deadline), the question to 1Click, and the optional "unresolved intent" guard.
 
 ## Cannot comply
 

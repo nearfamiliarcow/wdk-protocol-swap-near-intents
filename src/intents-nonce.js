@@ -16,6 +16,14 @@
 
 import { randomBytes } from '@noble/hashes/utils.js'
 import { base64, hex } from '@scure/base'
+import { ProviderError } from '@tetherto/wdk-wallet/protocols'
+
+import { NearIntentsErrorReason } from './errors.js'
+import { createTimeoutSignal, fetchUntilAborted } from './one-click-client.js'
+import { asRecord } from './utils.js'
+
+/** @typedef {import('./token-registry.js').CacheScope} CacheScope */
+/** @typedef {import('./one-click-client.js').FetchFunction} FetchFunction */
 
 /**
  * A source of random bytes, with the signature of `randomBytes` of `@noble/hashes`.
@@ -80,18 +88,197 @@ const NONCE_RANDOM_LENGTH = 7
  */
 export const NONCE_OFFSET = Object.freeze({ version: 4, salt: 5, deadline: 9, start: 17, random: 25 })
 
-/** Nanoseconds per millisecond. */
-const NS_PER_MS = 1_000_000n
+/**
+ * Nanoseconds per millisecond.
+ *
+ * @internal
+ */
+export const NS_PER_MS = 1_000_000n
 
 /** The verifying contract of the authentication payload. */
 const AUTH_VERIFYING_CONTRACT = 'intents.near'
 
 /**
- * The production salt of intents.near, as 8 hex characters.
+ * The NEAR RPC the current salt of intents.near is read from (configurable:
+ * 'confidentialBalance.nearRpcUrl').
  *
  * @internal
  */
-export const DEFAULT_NONCE_SALT = 'e110f317'
+export const DEFAULT_NEAR_RPC_URL = 'https://rpc.mainnet.near.org'
+
+// 5 minutes, as the SaltManager of intents-sdk.
+
+/** How long a salt read from intents.near is reused, in ms (5 minutes). */
+const SALT_TTL_MS = 300_000
+
+// A JSON string of 8 hex characters is 10 bytes; anything far longer is not a salt.
+
+/** The longest 'current_salt' answer read, in bytes. */
+const MAX_SALT_RESULT_LENGTH = 64
+
+/** The arguments of the 'current_salt' view: '{}', as base64. */
+const EMPTY_ARGS_BASE64 = 'e30='
+
+/** The shape of a salt: 8 lowercase hex characters. */
+const SALT_PATTERN = /^[0-9a-f]{8}$/
+
+/**
+ * The fetch, cache scope and timeout of a read of the intents.near salt.
+ *
+ * @internal
+ * @typedef {Object} SaltSource
+ * @property {FetchFunction} fetch - The fetch function the NEAR RPC is called with.
+ * @property {CacheScope} cacheScope - The cache scope: the configured fetch function, or a shared scope for the global fetch.
+ * @property {number} timeoutMs - The timeout of the NEAR RPC request, in ms.
+ */
+
+/**
+ * A salt read from intents.near, and when it stops being reused.
+ *
+ * @internal
+ * @typedef {Object} SaltCacheEntry
+ * @property {string} salt - The salt, 8 lowercase hex characters.
+ * @property {number} expiresAtMs - When the entry expires (ms since epoch).
+ */
+
+/**
+ * The salts read from intents.near, by cache scope (the fetch function in use), then by NEAR
+ * RPC url. They hold salts only, which are public.
+ *
+ * @type {WeakMap<CacheScope, Map<string, SaltCacheEntry>>}
+ */
+const SALT_CACHE = new WeakMap()
+
+/**
+ * Returns the salt cache of a cache scope, created empty if missing.
+ *
+ * @param {CacheScope} cacheScope - The cache scope: the fetch function in use, or the shared scope of the global fetch.
+ * @returns {Map<string, SaltCacheEntry>} The salts of the scope, by NEAR RPC url.
+ */
+function saltCacheOf (cacheScope) {
+  let scope = SALT_CACHE.get(cacheScope)
+  if (scope === undefined) {
+    scope = new Map()
+    SALT_CACHE.set(cacheScope, scope)
+  }
+  return scope
+}
+
+/**
+ * Builds the error of a failed salt read, before anything is signed.
+ *
+ * @param {string} problem - What went wrong.
+ * @param {unknown} [cause] - The error behind the failure, if any.
+ * @returns {ProviderError} A provider error with reason 'NONCE_SALT_READ_FAILED'.
+ */
+function saltReadError (problem, cause) {
+  return new ProviderError(
+    `Could not read the current nonce salt of intents.near from the NEAR RPC (${problem}). Nothing was signed. ` +
+    "Retry later, set 'confidentialBalance.nearRpcUrl' to another NEAR RPC, or set 'confidentialBalance.nonceSalt'.",
+    { reason: NearIntentsErrorReason.NONCE_SALT_READ_FAILED, cause })
+}
+
+/**
+ * Decodes the result of the 'current_salt' view: the bytes of a JSON string of 8 hex characters.
+ *
+ * @param {unknown} body - The parsed JSON-RPC response.
+ * @returns {string | undefined} The salt, or undefined if the answer has another shape.
+ */
+function decodeSaltResult (body) {
+  const bytes = asRecord(asRecord(body).result).result
+  if (!Array.isArray(bytes) || bytes.length > MAX_SALT_RESULT_LENGTH ||
+    !bytes.every(byte => Number.isInteger(byte) && byte >= 0 && byte <= 255)) return undefined
+
+  try {
+    const salt = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(bytes)))
+    return typeof salt === 'string' && SALT_PATTERN.test(salt) ? salt : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Reads the current salt of intents.near: a read-only NEAR RPC 'call_function' of the view
+ * 'current_salt' at final finality. Sends one request, never retried; signs nothing.
+ *
+ * @param {FetchFunction} fetch - The fetch function to call the NEAR RPC with.
+ * @param {string} rpcUrl - The JSON-RPC endpoint the view call is posted to: 'nearRpcUrl', or the default NEAR RPC.
+ * @param {number} timeoutMs - The timeout of the request, in ms.
+ * @returns {Promise<string>} The salt, 8 lowercase hex characters.
+ * @throws {ProviderError} If the NEAR RPC cannot be reached, times out, fails or returns no salt of 8 hex characters (reason NONCE_SALT_READ_FAILED).
+ */
+async function fetchCurrentSalt (fetch, rpcUrl, timeoutMs) {
+  const init = {
+    method: 'POST',
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      jsonrpc: '2.0',
+      id: 'wdk-near-intents-salt',
+      method: 'query',
+      params: { request_type: 'call_function', finality: 'final', account_id: AUTH_VERIFYING_CONTRACT, method_name: 'current_salt', args_base64: EMPTY_ARGS_BASE64 }
+    })
+  }
+
+  const { signal, clear } = createTimeoutSignal(timeoutMs)
+  let status, text
+  try {
+    const { response, responseText } = await fetchUntilAborted(fetch, rpcUrl, { ...init, signal })
+    status = response.status
+    text = responseText
+  } catch (cause) {
+    throw saltReadError(signal.aborted ? `timed out after ${timeoutMs} ms` : 'the request failed', cause)
+  } finally {
+    clear()
+  }
+
+  if (status < 200 || status >= 300) throw saltReadError(`HTTP ${status}`)
+
+  let body
+  try {
+    body = JSON.parse(text)
+  } catch {
+    throw saltReadError('the answer is not JSON')
+  }
+
+  const salt = decodeSaltResult(body)
+  if (salt === undefined) throw saltReadError('the answer holds no salt of 8 hex characters')
+  return salt
+}
+
+/**
+ * Returns the current salt of intents.near: the cached one of the cache scope and NEAR RPC url
+ * if it was read less than 5 minutes ago, else one read with {@link fetchCurrentSalt} and cached.
+ * A failed read is not cached, {@link forgetCurrentSalt} drops the cached salt, and sign-ins that
+ * miss the cache at the same time each read it.
+ *
+ * @internal
+ * @param {SaltSource} source - The fetch, cache scope and timeout of the read.
+ * @param {string} rpcUrl - The JSON-RPC endpoint the view call is posted to, also the cache key within the scope.
+ * @returns {Promise<string>} The salt, 8 lowercase hex characters.
+ * @throws {ProviderError} If the salt is not cached and cannot be read (reason NONCE_SALT_READ_FAILED).
+ */
+export async function getCurrentSalt ({ fetch, cacheScope, timeoutMs }, rpcUrl) {
+  const scope = saltCacheOf(cacheScope)
+  const cached = scope.get(rpcUrl)
+  if (cached !== undefined && Date.now() < cached.expiresAtMs) return cached.salt
+
+  const salt = await fetchCurrentSalt(fetch, rpcUrl, timeoutMs)
+  scope.set(rpcUrl, { salt, expiresAtMs: Date.now() + SALT_TTL_MS })
+  return salt
+}
+
+/**
+ * Drops the cached salt of a cache scope and NEAR RPC url, so that the next sign-in reads it
+ * again. Called when 1Click refuses a sign-in, in case intents.near rotated its salt.
+ *
+ * @internal
+ * @param {SaltSource} source - The cache scope of the salt.
+ * @param {string} rpcUrl - The JSON-RPC endpoint whose cached salt is dropped.
+ * @returns {void} Nothing; the salt is no longer cached.
+ */
+export function forgetCurrentSalt ({ cacheScope }, rpcUrl) {
+  saltCacheOf(cacheScope).delete(rpcUrl)
+}
 
 /**
  * Creates a versioned intents nonce: 32 bytes laid out as the magic prefix (4 bytes), the

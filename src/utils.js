@@ -151,6 +151,31 @@ export function toIntegerOption (value, name, { positive = false, unit = '' } = 
 }
 
 /**
+ * Parses the url of a service option and checks its protocol and that it has no credentials.
+ *
+ * @internal
+ * @param {string} value - The configured url.
+ * @param {string} name - The option name, for errors.
+ * @param {boolean} httpsOnly - True if only https is allowed, false to also allow http.
+ * @returns {URL} The parsed url.
+ * @throws {ValueError} If the value is not a valid url of an allowed protocol.
+ * @throws {ValueError} If the url contains credentials.
+ */
+export function parseServiceUrl (value, name, httpsOnly) {
+  const invalid = `The '${name}' option must be a valid ${httpsOnly ? 'https' : 'http(s)'} url.`
+  let url
+  try {
+    url = new URL(value)
+  } catch {
+    throw new ValueError(invalid)
+  }
+
+  if (url.protocol !== 'https:' && (httpsOnly || url.protocol !== 'http:')) throw new ValueError(invalid)
+  if (url.username || url.password) throw new ValueError(`The '${name}' option must not contain credentials.`)
+  return url
+}
+
+/**
  * Runs a lookup whose miss is a normal case, and maps the miss to undefined.
  *
  * @internal

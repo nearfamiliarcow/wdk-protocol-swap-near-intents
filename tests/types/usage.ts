@@ -65,7 +65,7 @@ export async function confidentialBalance (): Promise<void> {
 
   void new NearIntentsSwidgeProtocol(account, {
     apiKey: 'x',
-    confidentialBalance: { sessionDeadlineMs: 60_000, nonceSalt: 'e110f317', cacheSession: false, maxIntentLifetimeMs: 300_000, verifyingContracts: ['intents.near'] }
+    confidentialBalance: { sessionDeadlineMs: 60_000, nonceSalt: '252812b3', nearRpcUrl: 'https://rpc.mainnet.near.org', cacheSession: false, maxIntentLifetimeMs: 300_000, verifyingContracts: ['intents.near'] }
   })
   void ConfidentialSwapErrorReason.SESSION_REQUIRED
   void new UnsupportedOperationError('getConfidentialAccountId')
@@ -135,6 +135,8 @@ export async function spend (): Promise<void> {
     if (error instanceof ConfidentialSwapError && error.reason === ConfidentialSwapErrorReason.INTENT_REJECTED) return
     if (error instanceof ProviderError && error.reason === NearIntentsErrorReason.INTENT_OUTCOME_UNKNOWN) {
       const details = error as ProviderError & IntentErrorDetails
+      const intentDeadline: string = details.intentDeadline
+      void intentDeadline
       void (await protocol.getSwidgeStatus(details.id)).status
     }
   }

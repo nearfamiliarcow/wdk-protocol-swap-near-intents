@@ -19,11 +19,11 @@ import { DisposalError, NoSuchElementError } from '@tetherto/wdk-wallet'
 
 import { ConfidentialSwapError, ConfidentialSwapErrorReason, OneClickApiError, copyApiDetails, mapAuthRejection } from './errors.js'
 import { getOwner, getSigningStandard, hasSigningStandard, signPayload } from './confidential-signers.js'
-import { DEFAULT_NONCE_SALT, buildAuthPayload } from './intents-nonce.js'
+import { DEFAULT_NEAR_RPC_URL, buildAuthPayload, forgetCurrentSalt, getCurrentSalt } from './intents-nonce.js'
 import { DEFAULT_VERIFYING_CONTRACTS, MAX_INTENT_LIFETIME_MS } from './confidential-intent.js'
 import { dropIfDisposed, dropSession, readSession } from './confidential-session.js'
 import { MS_PER_SECOND } from './constants.js'
-import { findOptional } from './utils.js'
+import { findOptional, parseServiceUrl } from './utils.js'
 
 /** @typedef {import('@tetherto/wdk-wallet').IWalletAccount} IWalletAccount */
 /** @typedef {import('@tetherto/wdk-wallet').IWalletAccountReadOnly} IWalletAccountReadOnly */
@@ -34,15 +34,18 @@ import { findOptional } from './utils.js'
 /** @typedef {import('./confidential-signers.js').ConfidentialOwner} ConfidentialOwner */
 /** @typedef {import('./confidential-session.js').SessionGrant} SessionGrant */
 /** @typedef {import('./one-click-client.js').SessionScope} SessionScope */
+/** @typedef {import('./intents-nonce.js').SaltSource} SaltSource */
 
 /**
- * The bound account, the 1Click client and the settings of a NEAR Confidential Balance request.
+ * The bound account, the 1Click client, the settings and the salt source of a NEAR Confidential
+ * Balance request.
  *
  * @internal
  * @typedef {Object} ConfidentialRequest
  * @property {IWalletAccountReadOnly | undefined} account - The bound account, if any.
  * @property {OneClickClient} client - The 1Click API client.
  * @property {NearIntentsConfidentialBalanceConfig} settings - The 'confidentialBalance' configuration.
+ * @property {SaltSource} saltSource - The fetch, cache scope and timeout of the intents.near salt read.
  * @property {string} method - The calling public method, named in the errors.
  */
 
@@ -87,11 +90,14 @@ function checkMsOption (value, name, max) {
  * @returns {void} Nothing; returns if the configuration is valid.
  * @throws {ValueError} If 'sessionDeadlineMs' is not an integer from 1 to 3600000.
  * @throws {ValueError} If 'nonceSalt' is not 8 hex characters.
- * @throws {ValueError} If 'maxIntentLifetimeMs' is not an integer from 1 to 3600000.
+ * @throws {ValueError} If 'maxIntentLifetimeMs' is not an integer from 1 to 345600000.
  * @throws {ValueError} If 'verifyingContracts' is empty.
+ * @throws {ValueError} If 'nearRpcUrl' is not a valid https url.
+ * @throws {ValueError} If 'nearRpcUrl' contains credentials.
  */
 export function validateConfidentialBalanceConfig (settings = {}) {
-  const { sessionDeadlineMs, nonceSalt, maxIntentLifetimeMs, verifyingContracts } = settings
+  const { sessionDeadlineMs, nonceSalt, maxIntentLifetimeMs, verifyingContracts, nearRpcUrl } = settings
+  if (nearRpcUrl !== undefined) parseServiceUrl(nearRpcUrl, 'confidentialBalance.nearRpcUrl', true)
   checkMsOption(sessionDeadlineMs, 'sessionDeadlineMs', MAX_SESSION_DEADLINE_MS)
   checkMsOption(maxIntentLifetimeMs, 'maxIntentLifetimeMs', MAX_INTENT_LIFETIME_MS)
   if (verifyingContracts?.length === 0) {
@@ -99,7 +105,7 @@ export function validateConfidentialBalanceConfig (settings = {}) {
     throw new ValueError(`The 'confidentialBalance.verifyingContracts' option must list at least one of ${contracts}.`)
   }
   if (nonceSalt !== undefined && !/^[0-9a-f]{8}$/i.test(nonceSalt)) {
-    throw new ValueError("The 'confidentialBalance.nonceSalt' option must be 8 hex characters, e.g. 'e110f317'.")
+    throw new ValueError("The 'confidentialBalance.nonceSalt' option must be 8 hex characters, e.g. '0a0b0c0d'.")
   }
 }
 
@@ -123,13 +129,18 @@ export async function getConfidentialOwner (account, method) {
 
 /**
  * Signs an authentication payload with the bound account and exchanges it with 1Click for a
- * User-Session access token. Stores nothing.
+ * User-Session access token. Stores nothing but the salt cache.
+ *
+ * The nonce salt is 'nonceSalt' if set; otherwise the current salt of intents.near, read from
+ * the NEAR RPC ('nearRpcUrl') before anything is signed and cached for 5 minutes. A refused
+ * sign-in drops the cached salt, so the next sign-in reads it again.
  *
  * @internal
- * @param {ConfidentialRequest} request - The account, client, settings and calling method.
+ * @param {ConfidentialRequest} request - The account, client, settings, salt source and calling method.
  * @returns {Promise<SessionGrant>} The owner id, standard, expiry and access token of the new session.
+ * @throws {ProviderError} If the salt of intents.near cannot be read (reason NONCE_SALT_READ_FAILED); nothing is signed.
  */
-export async function openConfidentialSession ({ account, client, settings, method }) {
+export async function openConfidentialSession ({ account, client, settings, saltSource, method }) {
   const signer = /** @type {IWalletAccount | undefined} */ (account)
   if (signer === undefined || typeof signer.sign !== 'function') {
     throw new AccountRequiredError(`${method}() requires a wallet account that can sign (not read-only).`)
@@ -140,10 +151,12 @@ export async function openConfidentialSession ({ account, client, settings, meth
   }
 
   const owner = await getConfidentialOwner(signer, method)
+  const rpcUrl = settings.nearRpcUrl ?? DEFAULT_NEAR_RPC_URL
+  const salt = settings.nonceSalt ?? await getCurrentSalt(saltSource, rpcUrl)
   const startMs = Date.now()
   const payload = buildAuthPayload({
     signerId: owner.accountId,
-    salt: settings.nonceSalt ?? DEFAULT_NONCE_SALT,
+    salt,
     deadlineMs: startMs + (settings.sessionDeadlineMs ?? DEFAULT_SESSION_DEADLINE_MS),
     startMs
   })
@@ -154,7 +167,9 @@ export async function openConfidentialSession ({ account, client, settings, meth
   try {
     token = await client.authenticate(signedData)
   } catch (error) {
-    throw mapAuthRejection(error)
+    const mapped = mapAuthRejection(error)
+    if (mapped !== error && settings.nonceSalt === undefined) forgetCurrentSalt(saltSource, rpcUrl)
+    throw mapped
   }
 
   return {
@@ -225,7 +240,7 @@ export function activeSessionToken (account, scope) {
  * 'cacheSession' false, a new one), and keeps the entries with source 'private'.
  *
  * @internal
- * @param {ConfidentialRequest} request - The account, client, settings and calling method.
+ * @param {ConfidentialRequest} request - The account, client, settings, salt source and calling method.
  * @returns {Promise<ConfidentialBalanceEntry[]>} The tokens of the balance with their available amounts.
  */
 export async function readConfidentialBalances (request) {
@@ -238,10 +253,10 @@ export async function readConfidentialBalances (request) {
  * module.
  *
  * @internal
- * @param {ConfidentialRequest} request - The account, client, settings and calling method.
+ * @param {ConfidentialRequest} request - The account, client, settings, salt source and calling method.
  * @returns {Promise<BalanceRead>} The private balance entries and the access token.
  */
-export async function readBalancesWithSession ({ account, client, settings, method }) {
+export async function readBalancesWithSession ({ account, client, settings, saltSource, method }) {
   if (account !== undefined && !hasSigningStandard(account)) {
     throw new ConfidentialSwapError('This account has no NEAR Confidential Balance: only EVM, Solana and Tron accounts can own one. Nothing was sent.', {
       reason: ConfidentialSwapErrorReason.OWNER_UNSUPPORTED
@@ -254,7 +269,7 @@ export async function readBalancesWithSession ({ account, client, settings, meth
 
   const scope = client.sessionScope()
   const accessToken = settings.cacheSession === false
-    ? (await openConfidentialSession({ account, client, settings, method })).accessToken
+    ? (await openConfidentialSession({ account, client, settings, saltSource, method })).accessToken
     : sessionToken(account, scope)
 
   let entries

@@ -26,6 +26,12 @@ import { ProviderError, ValueError, WdkError } from '@tetherto/wdk-wallet/protoc
  */
 export const MAX_ERROR_BODY_LENGTH = 500
 
+/**
+ * The hint of a sign-in 1Click refuses as 'signature verification failed' or 'invalid salt': its
+ * reading of any intents.near rejection of the payload.
+ */
+const SALT_HINT = " The nonce salt may be stale (a wrong 'confidentialBalance.nonceSalt', or intents.near rotated its salt: sign in again to read it anew), or intents.near does not know the signer's public key or has locked the account."
+
 /** The max. depth of the 'cause' chain read when looking for a balance error. */
 const MAX_CAUSE_DEPTH = 3
 
@@ -78,7 +84,9 @@ export const NearIntentsErrorReason = {
   /** The submission of a signed NEAR Confidential Balance intent failed without telling whether 1Click executed it (ProviderError). */
   INTENT_OUTCOME_UNKNOWN: 'INTENT_OUTCOME_UNKNOWN',
   /** Another spend from the same NEAR Confidential Balance is in progress in this process; nothing was requested (SwidgeError). */
-  SPEND_IN_PROGRESS: 'SPEND_IN_PROGRESS'
+  SPEND_IN_PROGRESS: 'SPEND_IN_PROGRESS',
+  /** The current salt of intents.near could not be read from the NEAR RPC for a sign-in; nothing was signed (ProviderError). */
+  NONCE_SALT_READ_FAILED: 'NONCE_SALT_READ_FAILED'
 }
 
 /**
@@ -103,6 +111,7 @@ export const NearIntentsErrorReason = {
  * @typedef {Object} IntentErrorDetails
  * @property {string} id - The swidge id of the spend (its deposit address), to pass to getSwidgeStatus.
  * @property {string} depositAddress - The 1Click deposit address the signed intent transfers to.
+ * @property {string} intentDeadline - The deadline of the signed intent, as its payload writes it (RFC 3339 UTC): until then 1Click can still execute it.
  * @property {string} [correlationId] - The 1Click correlation id of the failed submission, else of the generated intent, if known.
  */
 
@@ -605,6 +614,7 @@ export function mapAuthRejection (error) {
   let hint = ''
   if (/timestamp validation failed/i.test(apiMessage ?? '')) hint = ' Check the device clock: the payload start time must be within 5 minutes of the 1Click clock.'
   else if (/invalid nonce/i.test(apiMessage ?? '')) hint = " Check the 'confidentialBalance.nonceSalt' configuration."
+  else if (/invalid salt|signature verification failed/i.test(apiMessage ?? '')) hint = SALT_HINT
 
   const mapped = new ConfidentialSwapError(
     `1Click refused the signed NEAR Confidential Balance authentication${apiMessage ? ` (${apiMessage})` : ''}${correlation}. No session was opened.${hint}`,

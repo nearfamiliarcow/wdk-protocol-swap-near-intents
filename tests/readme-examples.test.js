@@ -20,8 +20,6 @@
 
 import { readFileSync, readdirSync } from 'fs'
 
-import { base58 } from '@scure/base'
-
 import { beforeEach, afterEach, describe, expect, jest, test } from '@jest/globals'
 
 import { MaximumFeeExceededError, ProviderError, SwidgeError, SwidgeErrorReason, ValueError } from '@tetherto/wdk-wallet/protocols'
@@ -36,7 +34,11 @@ import {
 import {
   DEFAULT_BASE_URL,
   DUMMY_API_KEY,
+  DUMMY_CURRENT_SALT,
+  DUMMY_EVM_OWNER_ADDRESS,
   EVM_ADDRESS,
+  NEAR_RPC_URL,
+  evmSignedData,
   fetchInit,
   generateIntentResponse,
   jsonResponse,
@@ -47,6 +49,7 @@ import {
   quoteRequestBody,
   quoteResponse,
   routeFetch,
+  signAsEvmWallet,
   spendPayload,
   statusResponse,
   useFixedClock
@@ -117,6 +120,23 @@ const NETWORK_FEE = { type: 'network', amount: DUMMY_FEE, token: 'nep141:eth.omf
 const WITHDRAW_FEE = { type: 'protocol', amount: 5_300n, token: ARB_USDT0_ASSET, chain: 'arb', included: true, description: '1Click withdrawal fee.' }
 
 const CONFIDENTIAL_401 = loadFixture('error-confidential-unauthenticated.json')
+
+// The NEAR Confidential Balance examples sign in, and the fake 1Click checks the sign-in like
+// intents.near: the owner is the throwaway EVM key of support.js, whose wallet really signs.
+
+/** The address of the NEAR Confidential Balance owner of the examples. */
+const OWNER = DUMMY_EVM_OWNER_ADDRESS
+
+/** Stubs the wallet as the owner: its address, and signatures made with its throwaway key. */
+function mockOwner () {
+  getAddressMock.mockResolvedValue(OWNER)
+  signMock.mockImplementation(async (text) => signAsEvmWallet(text))
+}
+
+/** The owner's signature of a payload, as 1Click wants it: base58 of r, s and v - 27. */
+function ownerSignature (payload) {
+  return evmSignedData(payload).signature
+}
 
 // A fresh deposit address per test: the module refuses a second deposit to an address for the
 // whole process.
@@ -821,9 +841,6 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
     })
 
     describe('NEAR Confidential Balance', () => {
-      // A wallet signature with r and s of 0x11 bytes and recovery byte 27, as 1Click wants it.
-      const DUMMY_SIGNATURE = `0x${'11'.repeat(64)}1b`
-      const SIGNATURE = `secp256k1:${base58.encode(new Uint8Array([...new Uint8Array(64).fill(0x11), 0]))}`
       const DUMMY_ACCESS_TOKEN = loadFixture('confidential/auth-response.json').accessToken
 
       test('should show the owner id without any request', async () => {
@@ -838,8 +855,7 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
 
       test('should sign in once, then read the balance', async () => {
         mockNetwork()
-        getAddressMock.mockResolvedValue(EVM_ADDRESS)
-        signMock.mockResolvedValue(DUMMY_SIGNATURE)
+        mockOwner()
         process.env.NEAR_INTENTS_API_KEY = DUMMY_API_KEY
         const nearIntents = await createNearIntents(SEED)
 
@@ -855,22 +871,23 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
         expect(signMock).toHaveBeenCalledTimes(1)
         const [{ signedData }] = postedBodies(fetchMock, '/v0/auth/authenticate')
         const { nonce, ...payload } = JSON.parse(signedData.payload)
-        expect(payload).toEqual({ signer_id: EVM_ADDRESS.toLowerCase(), verifying_contract: 'intents.near', deadline: '2026-12-16T12:05:00.000Z', intents: [] })
+        expect(payload).toEqual({ signer_id: OWNER.toLowerCase(), verifying_contract: 'intents.near', deadline: '2026-12-16T12:05:00.000Z', intents: [] })
         expect(signMock).toHaveBeenCalledWith(signedData.payload)
-        expect(signedData).toEqual({ standard: 'erc191', payload: signedData.payload, signature: SIGNATURE })
+        expect(signedData).toEqual({ standard: 'erc191', payload: signedData.payload, signature: ownerSignature(signedData.payload) })
         expect(fetchMock.mock.calls.map(([url, init]) => [url, init.headers])).toEqual([
+          [NEAR_RPC_URL, { Accept: 'application/json', 'Content-Type': 'application/json' }],
           [`${DEFAULT_BASE_URL}/v0/auth/authenticate`, { Accept: 'application/json', 'Content-Type': 'application/json', 'X-API-Key': DUMMY_API_KEY }],
           [`${DEFAULT_BASE_URL}/v0/account/balances`, { Accept: 'application/json', 'X-API-Key': DUMMY_API_KEY, Authorization: `Bearer ${DUMMY_ACCESS_TOKEN}` }],
           [`${DEFAULT_BASE_URL}/v0/account/balances`, { Accept: 'application/json', 'X-API-Key': DUMMY_API_KEY, Authorization: `Bearer ${DUMMY_ACCESS_TOKEN}` }]
         ])
         // The nonce holds the runtime's random bytes: its layout is tested in confidential-balance.test.js.
-        expect(Buffer.from(nonce, 'base64').subarray(0, 9).toString('hex')).toBe('5628f6c600e110f317')
+        // Its salt is the current_salt intents.near returned (the NEAR RPC read above).
+        expect(Buffer.from(nonce, 'base64').subarray(0, 9).toString('hex')).toBe(`5628f6c600${DUMMY_CURRENT_SALT}`)
       })
 
       test('should rethrow an error that a sign-in does not fix', async () => {
         mockNetwork({ balances: () => jsonResponse({ message: 'dummy-unavailable' }, 404) })
-        getAddressMock.mockResolvedValue(EVM_ADDRESS)
-        signMock.mockResolvedValue(DUMMY_SIGNATURE)
+        mockOwner()
         const nearIntents = keyless(new WalletAccountEvm())
         await nearIntents.authenticateConfidentialBalance()
 
@@ -886,7 +903,6 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
     })
 
     describe('shield', () => {
-      const DUMMY_SIGNATURE = `0x${'11'.repeat(64)}1b`
       const DUMMY_ACCESS_TOKEN = loadFixture('confidential/auth-response.json').accessToken
       const TRON_USDT = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t'
       const TRON_USDT_ASSET = 'nep141:tron-d28a265909efecdcee7c5028585214ea0b96f015.omft.near'
@@ -901,8 +917,7 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
       test("should sign in, shield USDT from the account's chain and read the balance", async () => {
         mockNetwork({ status: () => swapStatus('SUCCESS') })
         getNetworkMock.mockResolvedValue({ chainId: 1n })
-        getAddressMock.mockResolvedValue(EVM_ADDRESS)
-        signMock.mockResolvedValue(DUMMY_SIGNATURE)
+        mockOwner()
         getTokenBalanceMock.mockResolvedValue(DUMMY_TOKEN_BALANCE)
         getBalanceMock.mockResolvedValue(DUMMY_BALANCE)
         quoteTransferMock.mockResolvedValue({ fee: DUMMY_FEE })
@@ -922,7 +937,8 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
         const request = quoteBody({
           dry: false,
           destinationAsset: ETH_USDT_ASSET,
-          recipient: EVM_ADDRESS.toLowerCase(),
+          refundTo: OWNER,
+          recipient: OWNER.toLowerCase(),
           recipientType: 'CONFIDENTIAL_INTENTS'
         })
         expect(fetchMock).toHaveBeenCalledWith(QUOTE_URL, fetchInit('POST', { body: request, apiKey: DUMMY_API_KEY, bearer: DUMMY_ACCESS_TOKEN }))
@@ -958,11 +974,8 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
     })
 
     describe('spend', () => {
-      // A wallet signature with r and s of 0x11 bytes and recovery byte 27 (the fake 1Click does not verify it).
-      const DUMMY_SIGNATURE = `0x${'11'.repeat(64)}1b`
-      const SIGNATURE = `secp256k1:${base58.encode(new Uint8Array([...new Uint8Array(64).fill(0x11), 0]))}`
       const DUMMY_ACCESS_TOKEN = loadFixture('confidential/auth-response.json').accessToken
-      const OWNER_ID = EVM_ADDRESS.toLowerCase()
+      const OWNER_ID = OWNER.toLowerCase()
       const RECIPIENT = '0x1111111111111111111111111111111111111111'
       const NEAR_USDT_ASSET = 'nep141:usdt.tether-token.near'
       const NEAR_USDC_ASSET = 'nep141:17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6ad2011e36133a1'
@@ -998,8 +1011,7 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
           status: () => swapStatus('SUCCESS'),
           ...handlers
         })
-        getAddressMock.mockResolvedValue(EVM_ADDRESS)
-        signMock.mockResolvedValue(DUMMY_SIGNATURE)
+        mockOwner()
         process.env.NEAR_INTENTS_API_KEY = DUMMY_API_KEY
       }
 
@@ -1016,7 +1028,7 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
         expect(fetchMock).toHaveBeenCalledWith(QUOTE_URL, fetchInit('POST', { body: spendBody({ ...withdraw, dry: false }), apiKey: DUMMY_API_KEY, bearer: DUMMY_ACCESS_TOKEN }))
         const payload = JSON.stringify(spendPayload(liveQuote, OWNER_ID))
         expect(postedBodies(fetchMock, '/v0/generate-intent')).toEqual([{ type: 'swap_transfer', standard: 'erc191', signerId: OWNER_ID, depositAddress: liveQuote.quote.depositAddress }])
-        expect(postedBodies(fetchMock, '/v0/submit-intent')).toEqual([{ type: 'swap_transfer', signedData: { standard: 'erc191', payload, signature: SIGNATURE } }])
+        expect(postedBodies(fetchMock, '/v0/submit-intent')).toEqual([{ type: 'swap_transfer', signedData: { standard: 'erc191', payload, signature: ownerSignature(payload) } }])
         expect(signMock).toHaveBeenCalledTimes(2) // the sign-in, then the intent
         expect(signMock).toHaveBeenLastCalledWith(payload)
         // No transaction from the account: only its address was read (sign-in, preview, spend).
@@ -1059,9 +1071,10 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
 
         expect(balances).toEqual(BALANCES)
         expect(postedBodies(fetchMock, '/v0/quote')).toEqual([spendBody({ dry: false, destinationAsset: NEAR_USDC_ASSET, recipient: OWNER_ID, recipientType: 'CONFIDENTIAL_INTENTS' })])
+        const payload = JSON.stringify(spendPayload(liveQuote, OWNER_ID))
         expect(postedBodies(fetchMock, '/v0/submit-intent')).toEqual([{
           type: 'swap_transfer',
-          signedData: { standard: 'erc191', payload: JSON.stringify(spendPayload(liveQuote, OWNER_ID)), signature: SIGNATURE }
+          signedData: { standard: 'erc191', payload, signature: ownerSignature(payload) }
         }])
         expectAccountCalls({ getAddress: [[], []] }) // sign-in, spend; no transaction
       })
@@ -1075,9 +1088,10 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
 
         expect(status.status).toBe('completed')
         expect(postedBodies(fetchMock, '/v0/quote')).toEqual([spendBody({ dry: false, destinationAsset: NEAR_USDT_ASSET, recipient: SOLANA_OWNER_ID, recipientType: 'CONFIDENTIAL_INTENTS' })])
+        const payload = JSON.stringify(spendPayload(liveQuote, OWNER_ID))
         expect(postedBodies(fetchMock, '/v0/submit-intent')).toEqual([{
           type: 'swap_transfer',
-          signedData: { standard: 'erc191', payload: JSON.stringify(spendPayload(liveQuote, OWNER_ID)), signature: SIGNATURE }
+          signedData: { standard: 'erc191', payload, signature: ownerSignature(payload) }
         }])
         expectAccountCalls({ getAddress: [[], []] }) // sign-in, spend; no transaction
       })
@@ -1108,7 +1122,7 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
           const status = await bridgeNow(nearIntents, RECIPIENT, 5_000_000n)
 
           expect(status.status).toBe('completed')
-          expect(postedBodies(fetchMock, '/v0/quote')).toEqual([quoteBody({ dry: false, recipient: RECIPIENT, confidentiality: 'basic' })])
+          expect(postedBodies(fetchMock, '/v0/quote')).toEqual([quoteBody({ dry: false, refundTo: OWNER, recipient: RECIPIENT, confidentiality: 'basic' })])
           expectAccountCalls({
             getNetwork: [[]],
             getAddress: [[]],
@@ -1127,7 +1141,7 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
           const status = await shieldOnEthereum(nearIntents, 5_000_000n)
 
           expect(status.status).toBe('completed')
-          expect(postedBodies(fetchMock, '/v0/quote')).toEqual([quoteBody({ dry: false, destinationAsset: ETH_USDT_ASSET, recipient: OWNER_ID, recipientType: 'CONFIDENTIAL_INTENTS' })])
+          expect(postedBodies(fetchMock, '/v0/quote')).toEqual([quoteBody({ dry: false, destinationAsset: ETH_USDT_ASSET, refundTo: OWNER, recipient: OWNER_ID, recipientType: 'CONFIDENTIAL_INTENTS' })])
           // One chain transaction, the deposit. Addresses: sign-in, shield owner, quote.
           expectAccountCalls({
             getNetwork: [[]],
@@ -1150,7 +1164,7 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
           expect(status.status).toBe('completed')
           expect(postedBodies(fetchMock, '/v0/quote')).toEqual([spendBody({ dry: false, originAsset: ETH_USDT_ASSET, destinationAsset: ARB_USDT0_ASSET, amount: '3000000', recipient: RECIPIENT })])
           const payload = JSON.stringify(spendPayload(liveQuote, OWNER_ID))
-          expect(postedBodies(fetchMock, '/v0/submit-intent')).toEqual([{ type: 'swap_transfer', signedData: { standard: 'erc191', payload, signature: SIGNATURE } }])
+          expect(postedBodies(fetchMock, '/v0/submit-intent')).toEqual([{ type: 'swap_transfer', signedData: { standard: 'erc191', payload, signature: ownerSignature(payload) } }])
           expect(signMock).toHaveBeenCalledTimes(2) // the sign-in, then the intent
           expect(signMock).toHaveBeenLastCalledWith(payload)
           expectAccountCalls({ getAddress: [[], []] }) // sign-in, spend owner; no transaction

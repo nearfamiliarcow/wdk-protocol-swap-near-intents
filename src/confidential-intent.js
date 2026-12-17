@@ -19,14 +19,15 @@
 // decodes the payload and accepts only the one intent the quote implies: a single 'transfer' of
 // exactly the quoted input, as the treasury's 'imt' token of the origin asset, to the quote's
 // deposit address, signed by this owner, for one of the two intents contracts, with a deadline
-// that is still ahead, not after the quote deadline and within a short window from now
-// ('confidentialBalance.maxIntentLifetimeMs'). Anything else is refused and nothing is
-// signed. The payload string is returned unchanged: it is signed as is, never re-serialised.
+// that is still ahead, not after the quote deadline, and at most
+// 'confidentialBalance.maxIntentLifetimeMs' from now (default 96 hours, 1Click's documented
+// maximum). Anything else is refused and nothing is signed. The payload string is returned
+// unchanged: it is signed as is, never re-serialised.
 
 import { base64, hex } from '@scure/base'
 
 import { ConfidentialSwapError, ConfidentialSwapErrorReason } from './errors.js'
-import { NONCE_LENGTH, NONCE_MAGIC, NONCE_OFFSET, NONCE_VERSION } from './intents-nonce.js'
+import { NONCE_LENGTH, NONCE_MAGIC, NONCE_OFFSET, NONCE_VERSION, NS_PER_MS } from './intents-nonce.js'
 import { asRecord, isRecord } from './utils.js'
 
 /** @typedef {import('./one-click-client.js').OneClickGeneratedIntent} OneClickGeneratedIntent */
@@ -49,22 +50,34 @@ import { asRecord, isRecord } from './utils.js'
  * @property {readonly ConfidentialVerifyingContract[]} verifyingContracts - The contracts the payload's 'verifying_contract' must be one of; any other is refused.
  */
 
-// A signed intent stays valid until its deadline, also after a refusal or a timeout, so the
-// window is kept short. 1Click's real intent deadline is not confirmed yet: the default may change.
+/**
+ * A generated intent that passed the verifier.
+ *
+ * @internal
+ * @typedef {Object} VerifiedIntent
+ * @property {string} payload - The payload string, unchanged: the exact string to sign.
+ * @property {string} deadline - The payload deadline, as the payload writes it (strict RFC 3339 UTC).
+ */
+
+// 1Click writes the quote deadline into the intent it generates. For a CONFIDENTIAL_INTENTS
+// deposit that is the requested deadline plus 72 hours (seen on mainnet, 2026-12-17), and the docs
+// allow up to 96 hours. The quote deadline rule is what binds the intent; this cap only refuses a
+// deadline beyond 1Click's documented maximum. A caller may set a lower cap, but then every
+// 1Click spend is refused until 1Click shortens its deadline. Price freshness is 'maxQuoteAgeMs'.
 
 /**
- * The default longest time from now to the deadline of a spend intent: 10 minutes.
+ * The default longest time from now to the deadline of a spend intent: 96 hours.
  *
  * @internal
  */
-export const DEFAULT_MAX_INTENT_LIFETIME_MS = 600_000
+export const DEFAULT_MAX_INTENT_LIFETIME_MS = 345_600_000
 
 /**
- * The largest allowed 'maxIntentLifetimeMs': 1 hour.
+ * The largest allowed 'maxIntentLifetimeMs': 96 hours.
  *
  * @internal
  */
-export const MAX_INTENT_LIFETIME_MS = 3_600_000
+export const MAX_INTENT_LIFETIME_MS = 345_600_000
 
 /**
  * The account id of the NEAR Confidential Balance treasury on intents.near, which holds the
@@ -204,15 +217,14 @@ const RFC3339_UTC = new RegExp(`^(?<year>\\d{4})-(?<month>\\d{2})-(?<day>\\d{2})
 
 /**
  * Reads an intent deadline in the strict RFC 3339 UTC form, and refuses every other form
- * Date.parse would accept (RFC 1123, a local time, an offset, hour 24). A fraction finer than a
- * millisecond rounds up to the next millisecond.
+ * Date.parse would accept (RFC 1123, a local time, an offset, hour 24).
  *
  * @param {unknown} value - The deadline field of the payload.
- * @returns {number} The deadline in ms since epoch, or NaN if the value is not a strict RFC 3339 UTC date.
+ * @returns {bigint | undefined} The deadline in ns since epoch, or undefined if the value is not a strict RFC 3339 UTC date.
  */
-function parseDeadline (value) {
+function parseDeadlineNs (value) {
   const groups = typeof value === 'string' ? RFC3339_UTC.exec(value)?.groups : undefined
-  if (groups === undefined) return NaN
+  if (groups === undefined) return undefined
 
   const fields = [groups.year, groups.month, groups.day, groups.hour, groups.minute, groups.second].map(Number)
   const [year, month, day, hour, minute, second] = fields
@@ -220,9 +232,22 @@ function parseDeadline (value) {
   const date = new Date(Date.UTC(year, month - 1, day, hour, minute, second, Number(fraction.slice(0, MS_DIGITS))))
 
   const read = [date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate(), date.getUTCHours(), date.getUTCMinutes(), date.getUTCSeconds()]
-  if (read.join() !== fields.join()) return NaN
+  if (read.join() !== fields.join()) return undefined
 
-  return date.getTime() + (Number(fraction.slice(MS_DIGITS)) > 0 ? 1 : 0)
+  return BigInt(date.getTime()) * NS_PER_MS + BigInt(fraction.slice(MS_DIGITS))
+}
+
+/**
+ * Writes a time in ns since epoch as an RFC 3339 UTC date: with milliseconds, or with 9 fraction
+ * digits if the time is not a whole millisecond.
+ *
+ * @param {bigint} ns - The time in ns since epoch, from 0 to 2^64 - 1.
+ * @returns {string} The date, e.g. '2026-12-20T18:41:45.868Z' or '2026-12-20T18:41:45.868000001Z'.
+ */
+function formatNs (ns) {
+  const iso = new Date(Number(ns / NS_PER_MS)).toISOString()
+  const subMs = ns % NS_PER_MS
+  return subMs === 0n ? iso : `${iso.slice(0, -1)}${subMs.toString().padStart(NS_DIGITS - MS_DIGITS, '0')}Z`
 }
 
 /**
@@ -243,7 +268,7 @@ function decodeNonce (value) {
 
 /**
  * Tells whether nonce bytes start like a versioned intents nonce: the magic prefix 5628f6c6 and
- * version 0. The rest of the layout (salt, deadline, start time, random bytes) is not checked.
+ * version 0. The deadline is checked separately; the salt, start time and random bytes are not.
  *
  * @param {Uint8Array} bytes - The 32 nonce bytes.
  * @returns {boolean} True if the magic prefix and the version match.
@@ -304,7 +329,8 @@ function checkTransfer (transfer, expected, correlationId) {
  *   default, 'confidentialBalance.verifyingContracts' if set);
  * - 'deadline' is a strict RFC 3339 UTC date ('YYYY-MM-DDTHH:MM:SS[.fraction]Z') after now, not
  *   after the quote deadline, and at most 'maxLifetimeMs' from now;
- * - 'nonce' is the base64 encoding of 32 bytes that start with the magic 5628f6c6 and version 0;
+ * - 'nonce' is the base64 encoding of 32 bytes that start with the magic 5628f6c6 and version 0,
+ *   and whose deadline (bytes 9 to 16, u64 little endian, ns) is not after the payload deadline;
  * - 'intents' holds exactly one intent: a 'transfer' with only the fields 'intent',
  *   'receiver_id', 'tokens' and an optional empty 'memo', whose receiver is the quote's deposit
  *   address and whose tokens are exactly one entry, 'imt:<treasury>:<origin asset>', with the
@@ -313,7 +339,7 @@ function checkTransfer (transfer, expected, correlationId) {
  * @internal
  * @param {OneClickGeneratedIntent} intent - The intent 1Click generated: standard, payload string and correlation id.
  * @param {ExpectedIntent} expected - What the intent must be, from the quote and the owner.
- * @returns {string} The payload string, unchanged: the exact string to sign.
+ * @returns {VerifiedIntent} The payload string, unchanged, and its deadline.
  * @throws {ConfidentialSwapError} If the intent deviates in any way from the expected transfer (reason CONFIDENTIAL_INTENT_REJECTED).
  */
 export function verifyConfidentialIntent (intent, expected) {
@@ -339,8 +365,10 @@ export function verifyConfidentialIntent (intent, expected) {
     throw rejected(`the verifying contract '${String(payload.verifying_contract)}' is not ${allowed}`, correlationId)
   }
 
-  const deadlineMs = parseDeadline(payload.deadline)
-  if (!Number.isFinite(deadlineMs)) throw rejected('the deadline is not a valid date', correlationId)
+  const deadlineNs = parseDeadlineNs(payload.deadline)
+  if (deadlineNs === undefined) throw rejected('the deadline is not a valid date', correlationId)
+  // A fraction finer than a millisecond counts as the next millisecond.
+  const deadlineMs = Number((deadlineNs + NS_PER_MS - 1n) / NS_PER_MS)
   if (deadlineMs <= expected.nowMs) throw rejected(`the deadline ${String(payload.deadline)} has passed`, correlationId)
   if (deadlineMs > expected.quoteDeadlineMs) {
     throw rejected(`the deadline ${String(payload.deadline)} is after the quote deadline ${new Date(expected.quoteDeadlineMs).toISOString()}`, correlationId)
@@ -352,6 +380,11 @@ export function verifyConfidentialIntent (intent, expected) {
   const nonce = decodeNonce(payload.nonce)
   if (nonce === undefined) throw rejected('the nonce is not 32 bytes as base64', correlationId)
   if (!isVersionedNonce(nonce)) throw rejected(`the nonce is not a versioned intents nonce (magic ${hex.encode(NONCE_MAGIC)}, version ${NONCE_VERSION})`, correlationId)
+  // Not after, rather than equal: an earlier nonce deadline from 1Click does not break spends.
+  const nonceDeadlineNs = new DataView(nonce.buffer, nonce.byteOffset, nonce.byteLength).getBigUint64(NONCE_OFFSET.deadline, true)
+  if (nonceDeadlineNs > deadlineNs) {
+    throw rejected(`the nonce deadline ${formatNs(nonceDeadlineNs)} is after the payload deadline ${String(payload.deadline)}`, correlationId)
+  }
 
   const intents = payload.intents
   if (!Array.isArray(intents) || intents.length !== 1) {
@@ -360,5 +393,5 @@ export function verifyConfidentialIntent (intent, expected) {
 
   checkTransfer(intents[0], expected, correlationId)
 
-  return intent.payload
+  return { payload: intent.payload, deadline: /** @type {string} */ (payload.deadline) }
 }

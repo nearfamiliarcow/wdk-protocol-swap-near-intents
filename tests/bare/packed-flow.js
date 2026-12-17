@@ -65,8 +65,14 @@ const TREASURY = '51e8f94d77b5e90dc9852ca6113771e11e8382ce69473a75e313e41665de7c
 
 const DUMMY_INTENT_HASH = 'dummy-intent-hash'
 
-/** The first bytes of a versioned intents nonce, as hex: magic 5628f6c6, version 0, production salt e110f317. */
-const VERSIONED_NONCE_HEADER = '5628f6c600e110f317'
+/** The NEAR RPC the module reads the intents.near salt from by default. */
+const NEAR_RPC_URL = 'https://rpc.mainnet.near.org'
+
+/** The current salt of the fake intents.near (mainnet's on 2026-12-17). */
+const DUMMY_CURRENT_SALT = '252812b3'
+
+/** The first bytes of a versioned intents nonce, as hex: magic 5628f6c6, version 0, the current salt. */
+const VERSIONED_NONCE_HEADER = `5628f6c600${DUMMY_CURRENT_SALT}`
 
 /** The bytes of VERSIONED_NONCE_HEADER. */
 const NONCE_HEADER_BYTES = hex.decode(VERSIONED_NONCE_HEADER)
@@ -74,8 +80,11 @@ const NONCE_HEADER_BYTES = hex.decode(VERSIONED_NONCE_HEADER)
 /** The length of an intents nonce, in bytes. */
 const NONCE_LENGTH = 32
 
-/** How long the intent 1Click generates stays valid: 5 minutes, within the module's 10-minute cap. */
-const INTENT_LIFETIME_MS = 300_000
+/**
+ * How much later than the requested deadline 1Click sets the deadline of a spend quote, which it
+ * also writes into the intent and its nonce: 72 hours (mainnet T4, 2026-12-17).
+ */
+const CONFIDENTIAL_DEADLINE_EXTENSION_MS = 72 * 3_600_000
 
 /** Fakes Date at NOW (Bare has no jest clock). */
 class FixedDate extends Date {
@@ -146,7 +155,9 @@ let spendQuote
 
 function quote (request) {
   const live = !request.dry
-  const depositAddress = request.depositType === 'CONFIDENTIAL_INTENTS' ? DUMMY_SPEND_DEPOSIT_ADDRESS : DUMMY_DEPOSIT_ADDRESS
+  const spend = request.depositType === 'CONFIDENTIAL_INTENTS'
+  const depositAddress = spend ? DUMMY_SPEND_DEPOSIT_ADDRESS : DUMMY_DEPOSIT_ADDRESS
+  const deadline = spend ? Date.parse(request.deadline) + CONFIDENTIAL_DEADLINE_EXTENSION_MS : Date.now() + 3_600_000
   const response = sign({
     quote: {
       amountIn: request.amount,
@@ -155,22 +166,29 @@ function quote (request) {
       minAmountOut: '4940000',
       withdrawFee: '5300',
       timeEstimate: 30,
-      ...(live ? { depositAddress, deadline: new Date(Date.now() + 3_600_000).toISOString() } : {})
+      ...(live ? { depositAddress, deadline: new Date(deadline).toISOString() } : {})
     },
     quoteRequest: { ...request, depositMode: 'SIMPLE' },
     timestamp: new Date().toISOString(),
     correlationId: 'dummy-correlation-id'
   })
-  if (live && request.depositType === 'CONFIDENTIAL_INTENTS') spendQuote = response
+  if (live && spend) spendQuote = response
   return response
 }
 
-/** The payload 1Click generates for the last live spend quote: one transfer of its input to its deposit address. */
+/**
+ * The payload 1Click generates for the last live spend quote: one transfer of its input to its
+ * deposit address, due at the quote deadline, with a nonce that carries that deadline (u64 little
+ * endian, ns) and then the bytes 9.
+ */
 function spendPayload () {
+  const nonce = new Uint8Array(NONCE_LENGTH).fill(9)
+  nonce.set(NONCE_HEADER_BYTES, 0)
+  new DataView(nonce.buffer).setBigUint64(NONCE_HEADER_BYTES.length, BigInt(Date.parse(spendQuote.quote.deadline)) * 1_000_000n, true)
   return JSON.stringify({
-    deadline: new Date(Date.now() + INTENT_LIFETIME_MS).toISOString(),
+    deadline: spendQuote.quote.deadline,
     intents: [{ intent: 'transfer', receiver_id: spendQuote.quote.depositAddress, tokens: { [`imt:${TREASURY}:${spendQuote.quoteRequest.originAsset}`]: spendQuote.quote.amountIn } }],
-    nonce: base64.encode(Uint8Array.of(...NONCE_HEADER_BYTES, ...new Uint8Array(NONCE_LENGTH - NONCE_HEADER_BYTES.length).fill(9))),
+    nonce: base64.encode(nonce),
     signer_id: OWNER_ID,
     verifying_contract: 'intents.far'
   })
@@ -195,7 +213,11 @@ async function fakeFetch (url, init = {}) {
 
   let result = { message: 'dummy-not-found' }
   let status = 200
-  if (pathname.endsWith('/v0/tokens')) result = DUMMY_TOKENS
+  if (body?.jsonrpc === '2.0') result = { jsonrpc: '2.0', id: body.id, result: { result: Array.from(new TextEncoder().encode(JSON.stringify(DUMMY_CURRENT_SALT))), logs: [] } }
+  else if (pathname.endsWith('/v0/auth/authenticate') && !signedByOwnerWithCurrentSalt(body.signedData)) {
+    result = { message: 'signature verification failed' }
+    status = 401
+  } else if (pathname.endsWith('/v0/tokens')) result = DUMMY_TOKENS
   else if (pathname.endsWith('/v0/quote')) result = quote(body)
   else if (pathname.endsWith('/v0/deposit/submit')) result = { status: 'KNOWN_DEPOSIT_TX' }
   else if (pathname.endsWith('/v0/status')) result = DUMMY_STATUS
@@ -238,6 +260,17 @@ function personalMessageHash (text) {
   return keccak256(new Uint8Array([...new TextEncoder().encode(`\x19Ethereum Signed Message:\n${message.length}`), ...message]))
 }
 
+/**
+ * Checks a sign-in like intents.near: the erc191 signature recovers to the owner and the nonce
+ * carries the current salt.
+ */
+function signedByOwnerWithCurrentSalt ({ payload, signature }) {
+  const bytes = base58.decode(signature.slice('secp256k1:'.length))
+  const publicKey = secp256k1.recoverPublicKey(new Uint8Array([bytes[64], ...bytes.subarray(0, 64)]), personalMessageHash(payload), { prehash: false })
+  const nonce = base64.decode(JSON.parse(payload).nonce)
+  return hex.encode(publicKey) === hex.encode(secp256k1.getPublicKey(OWNER_KEY)) && hex.encode(nonce.subarray(0, 9)) === VERSIONED_NONCE_HEADER
+}
+
 /** A dummy EVM account that signs messages like wdk-wallet-evm (0x r s v, v 27 or 28). */
 class WalletAccountEvmOwner extends WalletAccountEvm {
   async getAddress () { return OWNER_ID.toUpperCase().replace('0X', '0x') }
@@ -259,7 +292,18 @@ async function confidentialBalance () {
   const balances = await protocol.getConfidentialBalances()
   checkEqual(balances, [{ token: 'nep141:usdt.tether-token.near', amount: 5_000_000n }], 'balances')
 
-  const [auth, read] = calls.slice(first)
+  const [saltRead, auth, read] = calls.slice(first)
+  checkEqual(saltRead, {
+    method: 'POST',
+    url: NEAR_RPC_URL,
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: {
+      jsonrpc: '2.0',
+      id: 'wdk-near-intents-salt',
+      method: 'query',
+      params: { request_type: 'call_function', finality: 'final', account_id: 'intents.near', method_name: 'current_salt', args_base64: 'e30=' }
+    }
+  }, 'salt read of intents.near')
   checkEqual(read, { method: 'GET', url: `${BASE_URL}/v0/account/balances`, headers: { ...GET_HEADERS, Authorization: `Bearer ${DUMMY_ACCESS_TOKEN}` }, body: undefined }, 'balances request')
   check(auth.url === `${BASE_URL}/v0/auth/authenticate` && auth.body.signedData.standard === 'erc191', 'authentication request')
 
@@ -333,7 +377,7 @@ async function confidentialBalance () {
     correlationId: 'dummy-submit-correlation-id',
     quoteSignature: spendQuote.signature,
     quoteResponse: spendQuote,
-    expiry: 1_797_426_000,
+    expiry: 1_797_683_400, // the requested NOW + 30 minutes plus 72 hours, in unix seconds
     estimatedDuration: 30,
     requoted: false,
     initialFromTokenAmount: undefined,
