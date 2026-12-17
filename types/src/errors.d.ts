@@ -15,6 +15,7 @@
 import { NoSuchElementError, ProviderError, ValueError, WdkError } from '@tetherto/wdk-wallet/protocols'
 
 import type { ProviderErrorReason } from '@tetherto/wdk-wallet'
+import type { ConfidentialBalanceEntry, OneClickQuoteResponse } from './near-intents-swidge-protocol.js'
 
 /**
  * The reasons this module sets on the errors it throws or returns, besides the reasons of the
@@ -100,6 +101,10 @@ export type IntentErrorDetails = {
   intentDeadline: string
   /** The 1Click correlation id of the failed submission, else of the generated intent, if known. */
   correlationId?: string
+  /** The verified quote of the spend, as on a spend result: pass the error to waitForConfidentialSettlement to see from the balance whether the spend settled. */
+  quoteResponse: OneClickQuoteResponse
+  /** The amounts of the origin and destination tokens in the balance read before the live quote, as on a spend result; waitForConfidentialSettlement compares with them. */
+  confidentialBalanceBefore: ConfidentialBalanceEntry[]
 }
 
 /** The details of a failed 1Click request. */

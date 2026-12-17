@@ -130,6 +130,7 @@ import {
 /** @typedef {import('./fees.js').FeeCaps} FeeCaps */
 /** @typedef {import('./source-chain.js').SourceChainCache} SourceChainCache */
 /** @typedef {import('./errors.js').DepositErrorDetails} DepositErrorDetails */
+/** @typedef {import('./errors.js').IntentErrorDetails} IntentErrorDetails */
 /** @typedef {import('./confidential-balance.js').ConfidentialRequest} ConfidentialRequest */
 /** @typedef {import('./confidential-signers.js').ConfidentialOwner} ConfidentialOwner */
 /** @typedef {import('./confidential-spend.js').SpendTokens} SpendTokens */
@@ -466,9 +467,11 @@ import {
 
 /**
  * A shield or spend of a NEAR Confidential Balance to confirm: the result of swidge with
- * 'toConfidentialBalance' or 'fromConfidentialBalance', or a shield deposit of createShieldDeposit.
+ * 'toConfidentialBalance' or 'fromConfidentialBalance', a shield deposit of createShieldDeposit,
+ * or the error of a spend whose signed intent was submitted ('CONFIDENTIAL_SIGNATURE_REJECTED' or
+ * 'INTENT_OUTCOME_UNKNOWN', which carry the spend's quote and the balance read before it).
  *
- * @typedef {NearIntentsSwidgeResult | ShieldDeposit} ConfidentialSettlementTarget
+ * @typedef {NearIntentsSwidgeResult | ShieldDeposit | IntentErrorDetails} ConfidentialSettlementTarget
  */
 
 /**
@@ -1292,10 +1295,10 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ConfidentialSwapError} If 'toConfidentialBalance' is set and 1Click requires a NEAR Confidential Balance session for the quote (reason CONFIDENTIAL_SESSION_REQUIRED); call authenticateConfidentialBalance first.
    * @throws {ConfidentialSwapError} If 'fromConfidentialBalance' is set and the balance cannot be read: the account has no session for this 'baseUrl' and 'apiKey' (reason CONFIDENTIAL_SESSION_REQUIRED; call authenticateConfidentialBalance first), the session has expired or 1Click no longer accepts it (CONFIDENTIAL_SESSION_EXPIRED), or, with 'cacheSession' false, 1Click refuses the sign-in (CONFIDENTIAL_AUTH_REJECTED); nothing is quoted.
    * @throws {ConfidentialSwapError} If 'fromConfidentialBalance' is set and the intent 1Click generated is not exactly a transfer of the quoted input from the balance to the quote's deposit address, signed by the owner, for an allowed verifying contract ('confidentialBalance.verifyingContracts'), with a strict RFC 3339 UTC deadline after now, not after the quote deadline and at most 'confidentialBalance.maxIntentLifetimeMs' from now, a versioned nonce whose deadline is not after the payload deadline, and no memo (or an empty one), as exactly one JSON object with no repeated key and no '\u' escape (reason CONFIDENTIAL_INTENT_REJECTED); nothing is signed.
-   * @throws {ConfidentialSwapError} If 'fromConfidentialBalance' is set and 1Click refuses the signed intent with HTTP 400 or 401 and exactly one of its documented messages, 'signature verification failed', 'Signature verification failed', 'invalid nonce' or 'timestamp validation failed' (reason CONFIDENTIAL_SIGNATURE_REJECTED); 1Click reports the intent as not executed. The error has the IntentErrorDetails ('id', 'depositAddress' and 'intentDeadline'); the signed intent stays valid until 'intentDeadline', so check the balance first (getConfidentialBalances; 1Click has no status for a spend) and never sign a second intent for the same quote.
+   * @throws {ConfidentialSwapError} If 'fromConfidentialBalance' is set and 1Click refuses the signed intent with HTTP 400 or 401 and exactly one of its documented messages, 'signature verification failed', 'Signature verification failed', 'invalid nonce' or 'timestamp validation failed' (reason CONFIDENTIAL_SIGNATURE_REJECTED); 1Click reports the intent as not executed. The error has the IntentErrorDetails ('id', 'depositAddress', 'intentDeadline', 'quoteResponse' and 'confidentialBalanceBefore'); the signed intent stays valid until 'intentDeadline', so confirm from the balance first (waitForConfidentialSettlement(error); 1Click has no status for a spend) and never sign a second intent for the same quote.
    * @throws {QuoteExpiredError} If the quote is past its deadline or older than 'maxQuoteAgeMs'; request a new quote.
    * @throws {QuoteAlreadyUsedError} If a deposit was already sent to the quote's deposit address in this process.
-   * @throws {ProviderError} If 'fromConfidentialBalance' is set and the submission of the signed intent fails in a way that does not tell whether 1Click executed it: a timeout, a network error, any other HTTP status or message, or a malformed answer (reason INTENT_OUTCOME_UNKNOWN); the error has the IntentErrorDetails ('id', 'depositAddress', 'intentDeadline' and 'correlationId'); 1Click may still execute the intent until 'intentDeadline', so check the balance (getConfidentialBalances; 1Click has no status for a spend) before a new quote.
+   * @throws {ProviderError} If 'fromConfidentialBalance' is set and the submission of the signed intent fails in a way that does not tell whether 1Click executed it: a timeout, a network error, any other HTTP status or message (an HTTP 400 or 422 refusal such as 'Signed intent simulation failed' included: its message says 1Click refused it), or a malformed answer (reason INTENT_OUTCOME_UNKNOWN); the error has the IntentErrorDetails ('id', 'depositAddress', 'intentDeadline', 'correlationId', 'quoteResponse' and 'confidentialBalanceBefore'); 1Click may still execute the intent until 'intentDeadline', so confirm from the balance (waitForConfidentialSettlement(error); 1Click has no status for a spend) before a new quote.
    * @throws {ProviderError} If 'fromConfidentialBalance' is set and the wallet fails to sign the intent, or returns a signature in an unexpected format (reason INTENT_SIGN_FAILED); nothing was submitted.
    * @throws {ProviderError} If 'fromConfidentialBalance' is set with 'cacheSession' false and without 'nonceSalt', and the current salt of intents.near cannot be read from the NEAR RPC for the sign-in (reason NONCE_SALT_READ_FAILED); nothing is signed or quoted.
    * @throws {ProviderError} If the 1Click API (or the quote provider) fails.
@@ -1808,7 +1811,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * const before = await protocol.getConfidentialBalances()
    * const shield = await protocol.swidge({ fromToken, toToken, toChain: 'near', fromTokenAmount, toConfidentialBalance: true })
    * const outcome = await protocol.waitForConfidentialSettlement(shield, { before })
-   * @param {ConfidentialSettlementTarget} result - The result of the shield or spend: a swidge result, or a shield deposit of createShieldDeposit.
+   * @param {ConfidentialSettlementTarget} result - The result of the shield or spend: a swidge result, a shield deposit of createShieldDeposit, or the error of a spend whose signed intent was submitted (CONFIDENTIAL_SIGNATURE_REJECTED or INTENT_OUTCOME_UNKNOWN).
    * @param {ConfidentialSettlementOptions} [options] - The read from before the operation, the polling interval, the timeout and the abort signal (default: the default of each option).
    * @returns {Promise<ConfidentialSettlement>} 'SETTLED' with the observed changes once the balance shows them, else 'TIMEOUT' with the last read after 'timeoutMs'.
    * @throws {ValueError} If 'intervalMs' or 'timeoutMs' is not a non-negative integer.
@@ -2210,7 +2213,9 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       verifyingContracts: settings.verifyingContracts ?? DEFAULT_VERIFYING_CONTRACTS
     })
     this._checkQuoteFreshness(response, receivedAt)
-    const submitted = await submitSpendIntent(this._client, account, owner, intent, depositAddress)
+    // A failed submission carries the quote and this snapshot, so waitForConfidentialSettlement(error) works.
+    const confidentialBalanceBefore = balanceSnapshot(entries, [originToken.assetId, response.quoteRequest.destinationAsset])
+    const submitted = await submitSpendIntent(this._client, account, owner, intent, depositAddress, { quoteResponse: response, confidentialBalanceBefore })
 
     return {
       id: depositAddress,
@@ -2239,7 +2244,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       requoted: false,
       initialFromTokenAmount: undefined,
       intentHash: submitted.intentHash,
-      confidentialBalanceBefore: balanceSnapshot(entries, [originToken.assetId, response.quoteRequest.destinationAsset])
+      confidentialBalanceBefore
     }
   }
 

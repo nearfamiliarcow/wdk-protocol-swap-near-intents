@@ -353,6 +353,20 @@ For reviewers. At 21:05 UTC a sign-in failed with `ProviderError` `NONCE_SALT_RE
 
 Fixed on branch fix/salt-rpc (see "NEAR RPC fallback for the salt read" in `PLAN-AUDIT.md`): the default is the ordered list `https://rpc.fastnear.com`, `https://rpc.mainnet.near.org`; `nearRpcUrl` also takes a list of 1 to 5. The read is a read-only view call, so on HTTP 429, 5xx, a timeout or a network error a url is retried once after `retryDelayMs` (at most 1 s) and then the next url is tried, each url within an equal share of `timeoutMs`. A malformed answer or another status still fails closed at once, and there is still no fallback salt. The error lists the origin of each url tried and each outcome. The 5 minute cache (now per fetch and url list) and its drop on a refused sign-in are unchanged. We could not check NEAR's current list of recommended public RPCs; the docs tell production integrators to set their own. Open: the live retest of T12 with the repacked module.
 
+## Mainnet findings: auth, deposit report, status, submit refusal (2026-12-17, harness T2, T7, T12, T16)
+
+For reviewers. Branch fix/live-findings. Each finding checked against the 1Click OpenAPI and docs first; quotes in API-SPEC 11.17.
+
+| Finding | What the spec says | Module change |
+|---|---|---|
+| Is the partner key sent right? | `X-API-Key`: "API key for partner authentication (recommended)"; `JWT-auth` (Bearer): "legacy, use X-API-Key instead"; docs: send the partner JWT "as `X-API-Key`". The owner session is `Authorization: Bearer`. | None. The module sends the JWT as `X-API-Key`, so the `Authorization` header stays free for the session. Keyless pays 25 bps more (docs); the 1000 bps of T7 (0.01 USDT) is not that surcharge, and no minimum fee is documented (question for 1Click). |
+| `POST /v0/deposit/submit` HTTP 500 on all three shields | `SubmitDepositTxRequest`: `txHash`, `depositAddress` required; `nearSenderAccount` "used only for NEAR blockchain"; `memo` "use if deposit was submitted with one". Responses 200, 400, 401; the call is "Optionally" made. | None. The body matches field by field (`txHash` is the EVM hash or the Solana signature, `memo` only with a memo; NEAR is not a source chain). The 500 is undocumented; every shield was credited. Known issue in the CHANGELOG, question for 1Click. |
+| `GET /v0/status` 404 for confidential quotes | Only `depositAddress` and `depositMemo`, partner auth, 404 "Deposit address not found". History is `User-Session` and invite-only. The docs' other status page is the Agent API. | None (11.16 stands). Session-on-status and history are probes for the harness, not module code. |
+| T7: HTTP 400 `Signed intent simulation failed` reported as "may have executed" | submit-intent 400: "Bad Request - Invalid signature or intent data". Nothing says a refused intent cannot execute. | Fail safe: still `INTENT_OUTCOME_UNKNOWN`, with an accurate message for HTTP 400 or 422 (refused, execution unlikely, not documented as impossible). 5xx, timeouts and network errors unchanged. |
+| A spend that throws cannot be confirmed | `waitForConfidentialSettlement` needs the quote and the balance before. | Both errors after the signature carry `quoteResponse` and `confidentialBalanceBefore`; `ConfidentialSettlementTarget` includes `IntentErrorDetails`. The withdraw example uses `waitForConfidentialSettlement(error)`. |
+
+Checks: 30 of the submission tests fail on the code before the fix and pass after it. `npm run test:coverage`: 1326 passed (1319 before), 99.46% lines, 97.76% branches (thresholds 99 / 94). `npm run lint`, `npm run check:types`, `npm run test:bare` and `npm run test:bare-packed` pass. No skill pass by independent reviewers has been run on this branch yet. No live call; the only network reads were the public OpenAPI and docs pages.
+
 ## Cannot comply
 
 These rules cannot be met without breaking a hard safety rule. The safety rule is kept; each item goes to Tether as a question.

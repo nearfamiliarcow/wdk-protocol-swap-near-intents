@@ -172,7 +172,9 @@ export async function spend (): Promise<void> {
       const details = error as ProviderError & IntentErrorDetails
       const intentDeadline: string = details.intentDeadline
       void intentDeadline
-      void (await protocol.getSwidgeStatus(details.id)).status
+      const spendTarget: ConfidentialSettlementTarget = details
+      void (await protocol.waitForConfidentialSettlement(spendTarget)).status
+      void details.confidentialBalanceBefore
     }
   }
   void ConfidentialSwapErrorReason.SIGNATURE_REJECTED

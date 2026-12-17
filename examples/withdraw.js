@@ -35,9 +35,10 @@ export async function withdrawUsdt (nearIntents, recipient, amount) {
     return await nearIntents.waitForConfidentialSettlement(result)
   } catch (error) {
     // The signed intent may still execute until error.intentDeadline: do not spend again before
-    // the balance shows whether it did.
+    // the balance shows whether it did. The error carries the quote, so the same check works.
     if (error instanceof ProviderError && error.reason === NearIntentsErrorReason.INTENT_OUTCOME_UNKNOWN) {
-      return { status: 'UNKNOWN', intentDeadline: error.intentDeadline, balances: await nearIntents.getConfidentialBalances() }
+      const outcome = await nearIntents.waitForConfidentialSettlement(error, { timeoutMs: 600_000 })
+      return { ...outcome, intentDeadline: error.intentDeadline } // 'TIMEOUT': not seen yet, can still run
     }
     throw error
   }
