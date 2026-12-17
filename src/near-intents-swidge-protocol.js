@@ -259,7 +259,7 @@ import {
  * @property {string} [nonceSalt] - The intents.near salt written into the payload nonce, as 8 hex characters; set, it skips the NEAR RPC read (default: the current salt of intents.near, read from 'nearRpcUrl' at sign-in and cached for 5 minutes).
  * @property {string} [nearRpcUrl] - The NEAR RPC the current salt of intents.near is read from (view 'current_salt'), an https url without credentials (default: 'https://rpc.mainnet.near.org').
  * @property {boolean} [cacheSession] - True to keep the access token in memory per account until it expires; false to sign a new session for every balance read and keep no token (default: true).
- * @property {number} [maxIntentLifetimeMs] - The longest time from now to the deadline of a spend intent the account signs, in ms, an integer from 1 to 3600000; a later deadline is refused (default: 600000).
+ * @property {number} [maxIntentLifetimeMs] - The longest time from now to the deadline of a spend intent the account signs, in ms, an integer from 1 to 345600000; a later deadline is refused, and so is one after the quote deadline (default: 345600000, 96 hours: 1Click writes the quote deadline, about 72 hours ahead, into the intent).
  * @property {ConfidentialVerifyingContract[]} [verifyingContracts] - The verifying contracts a spend intent may name, a non-empty list; any other is refused (default: ['intents.near', 'intents.far']).
  */
 
@@ -844,7 +844,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'maxAmountFeeMultiplier' is not between 1 and 100.
    * @throws {ValueError} If 'confidentialBalance.sessionDeadlineMs' is not an integer from 1 to 3600000.
    * @throws {ValueError} If 'confidentialBalance.nonceSalt' is not 8 hex characters.
-   * @throws {ValueError} If 'confidentialBalance.maxIntentLifetimeMs' is not an integer from 1 to 3600000.
+   * @throws {ValueError} If 'confidentialBalance.maxIntentLifetimeMs' is not an integer from 1 to 345600000.
    * @throws {ValueError} If 'confidentialBalance.verifyingContracts' is empty.
    * @throws {ValueError} If 'confidentialBalance.nearRpcUrl' is not a valid https url.
    * @throws {ValueError} If 'confidentialBalance.nearRpcUrl' contains credentials.
@@ -874,7 +874,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'maxAmountFeeMultiplier' is not between 1 and 100.
    * @throws {ValueError} If 'confidentialBalance.sessionDeadlineMs' is not an integer from 1 to 3600000.
    * @throws {ValueError} If 'confidentialBalance.nonceSalt' is not 8 hex characters.
-   * @throws {ValueError} If 'confidentialBalance.maxIntentLifetimeMs' is not an integer from 1 to 3600000.
+   * @throws {ValueError} If 'confidentialBalance.maxIntentLifetimeMs' is not an integer from 1 to 345600000.
    * @throws {ValueError} If 'confidentialBalance.verifyingContracts' is empty.
    * @throws {ValueError} If 'confidentialBalance.nearRpcUrl' is not a valid https url.
    * @throws {ValueError} If 'confidentialBalance.nearRpcUrl' contains credentials.
@@ -904,7 +904,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'maxAmountFeeMultiplier' is not between 1 and 100.
    * @throws {ValueError} If 'confidentialBalance.sessionDeadlineMs' is not an integer from 1 to 3600000.
    * @throws {ValueError} If 'confidentialBalance.nonceSalt' is not 8 hex characters.
-   * @throws {ValueError} If 'confidentialBalance.maxIntentLifetimeMs' is not an integer from 1 to 3600000.
+   * @throws {ValueError} If 'confidentialBalance.maxIntentLifetimeMs' is not an integer from 1 to 345600000.
    * @throws {ValueError} If 'confidentialBalance.verifyingContracts' is empty.
    * @throws {ValueError} If 'confidentialBalance.nearRpcUrl' is not a valid https url.
    * @throws {ValueError} If 'confidentialBalance.nearRpcUrl' contains credentials.

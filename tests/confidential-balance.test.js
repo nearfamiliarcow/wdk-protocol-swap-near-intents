@@ -1247,9 +1247,9 @@ describe('NearIntentsSwidgeProtocol', () => {
       ['sessionDeadlineMs is not an integer', { sessionDeadlineMs: 1.5 }, "The 'confidentialBalance.sessionDeadlineMs' option must be an integer from 1 to 3600000 (ms)."],
       ['nonceSalt is not hex', { nonceSalt: '252812bz' }, "The 'confidentialBalance.nonceSalt' option must be 8 hex characters, e.g. '0a0b0c0d'."],
       ['nonceSalt is too short', { nonceSalt: '252812' }, "The 'confidentialBalance.nonceSalt' option must be 8 hex characters, e.g. '0a0b0c0d'."],
-      ['maxIntentLifetimeMs is zero', { maxIntentLifetimeMs: 0 }, "The 'confidentialBalance.maxIntentLifetimeMs' option must be an integer from 1 to 3600000 (ms)."],
-      ['maxIntentLifetimeMs is above 1 hour', { maxIntentLifetimeMs: 3_600_001 }, "The 'confidentialBalance.maxIntentLifetimeMs' option must be an integer from 1 to 3600000 (ms)."],
-      ['maxIntentLifetimeMs is not an integer', { maxIntentLifetimeMs: 1.5 }, "The 'confidentialBalance.maxIntentLifetimeMs' option must be an integer from 1 to 3600000 (ms)."],
+      ['maxIntentLifetimeMs is zero', { maxIntentLifetimeMs: 0 }, "The 'confidentialBalance.maxIntentLifetimeMs' option must be an integer from 1 to 345600000 (ms)."],
+      ['maxIntentLifetimeMs is above 96 hours', { maxIntentLifetimeMs: 345_600_001 }, "The 'confidentialBalance.maxIntentLifetimeMs' option must be an integer from 1 to 345600000 (ms)."],
+      ['maxIntentLifetimeMs is not an integer', { maxIntentLifetimeMs: 1.5 }, "The 'confidentialBalance.maxIntentLifetimeMs' option must be an integer from 1 to 345600000 (ms)."],
       ['verifyingContracts is empty', { verifyingContracts: [] }, "The 'confidentialBalance.verifyingContracts' option must list at least one of 'intents.near' and 'intents.far'."]
     ])('should throw a ValueError if %s', (_, CONFIDENTIAL_BALANCE, MESSAGE) => {
       let error
@@ -1271,6 +1271,12 @@ describe('NearIntentsSwidgeProtocol', () => {
       await protocol.authenticateConfidentialBalance()
 
       expect(signMock).toHaveBeenCalledWith(PAYLOAD)
+    })
+
+    test("should accept a 'maxIntentLifetimeMs' of 96 hours (345600000 ms), 1Click's documented maximum", () => {
+      const protocol = createProtocol(new WalletAccountEvm(), { confidentialBalance: { maxIntentLifetimeMs: 345_600_000 } })
+
+      expect(protocol).toBeInstanceOf(NearIntentsSwidgeProtocol)
     })
 
     test.each([

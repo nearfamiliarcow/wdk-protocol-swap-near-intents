@@ -80,8 +80,11 @@ const NONCE_HEADER_BYTES = hex.decode(VERSIONED_NONCE_HEADER)
 /** The length of an intents nonce, in bytes. */
 const NONCE_LENGTH = 32
 
-/** How long the intent 1Click generates stays valid: 5 minutes, within the module's 10-minute cap. */
-const INTENT_LIFETIME_MS = 300_000
+/**
+ * How much later than the requested deadline 1Click sets the deadline of a spend quote, which it
+ * also writes into the intent and its nonce: 72 hours (mainnet T4, 2026-12-17).
+ */
+const CONFIDENTIAL_DEADLINE_EXTENSION_MS = 72 * 3_600_000
 
 /** Fakes Date at NOW (Bare has no jest clock). */
 class FixedDate extends Date {
@@ -152,7 +155,9 @@ let spendQuote
 
 function quote (request) {
   const live = !request.dry
-  const depositAddress = request.depositType === 'CONFIDENTIAL_INTENTS' ? DUMMY_SPEND_DEPOSIT_ADDRESS : DUMMY_DEPOSIT_ADDRESS
+  const spend = request.depositType === 'CONFIDENTIAL_INTENTS'
+  const depositAddress = spend ? DUMMY_SPEND_DEPOSIT_ADDRESS : DUMMY_DEPOSIT_ADDRESS
+  const deadline = spend ? Date.parse(request.deadline) + CONFIDENTIAL_DEADLINE_EXTENSION_MS : Date.now() + 3_600_000
   const response = sign({
     quote: {
       amountIn: request.amount,
@@ -161,22 +166,29 @@ function quote (request) {
       minAmountOut: '4940000',
       withdrawFee: '5300',
       timeEstimate: 30,
-      ...(live ? { depositAddress, deadline: new Date(Date.now() + 3_600_000).toISOString() } : {})
+      ...(live ? { depositAddress, deadline: new Date(deadline).toISOString() } : {})
     },
     quoteRequest: { ...request, depositMode: 'SIMPLE' },
     timestamp: new Date().toISOString(),
     correlationId: 'dummy-correlation-id'
   })
-  if (live && request.depositType === 'CONFIDENTIAL_INTENTS') spendQuote = response
+  if (live && spend) spendQuote = response
   return response
 }
 
-/** The payload 1Click generates for the last live spend quote: one transfer of its input to its deposit address. */
+/**
+ * The payload 1Click generates for the last live spend quote: one transfer of its input to its
+ * deposit address, due at the quote deadline, with a nonce that carries that deadline (u64 little
+ * endian, ns) and then the bytes 9.
+ */
 function spendPayload () {
+  const nonce = new Uint8Array(NONCE_LENGTH).fill(9)
+  nonce.set(NONCE_HEADER_BYTES, 0)
+  new DataView(nonce.buffer).setBigUint64(NONCE_HEADER_BYTES.length, BigInt(Date.parse(spendQuote.quote.deadline)) * 1_000_000n, true)
   return JSON.stringify({
-    deadline: new Date(Date.now() + INTENT_LIFETIME_MS).toISOString(),
+    deadline: spendQuote.quote.deadline,
     intents: [{ intent: 'transfer', receiver_id: spendQuote.quote.depositAddress, tokens: { [`imt:${TREASURY}:${spendQuote.quoteRequest.originAsset}`]: spendQuote.quote.amountIn } }],
-    nonce: base64.encode(Uint8Array.of(...NONCE_HEADER_BYTES, ...new Uint8Array(NONCE_LENGTH - NONCE_HEADER_BYTES.length).fill(9))),
+    nonce: base64.encode(nonce),
     signer_id: OWNER_ID,
     verifying_contract: 'intents.far'
   })
@@ -365,7 +377,7 @@ async function confidentialBalance () {
     correlationId: 'dummy-submit-correlation-id',
     quoteSignature: spendQuote.signature,
     quoteResponse: spendQuote,
-    expiry: 1_797_426_000,
+    expiry: 1_797_683_400, // the requested NOW + 30 minutes plus 72 hours, in unix seconds
     estimatedDuration: 30,
     requoted: false,
     initialFromTokenAmount: undefined,

@@ -90,7 +90,7 @@ function checkMsOption (value, name, max) {
  * @returns {void} Nothing; returns if the configuration is valid.
  * @throws {ValueError} If 'sessionDeadlineMs' is not an integer from 1 to 3600000.
  * @throws {ValueError} If 'nonceSalt' is not 8 hex characters.
- * @throws {ValueError} If 'maxIntentLifetimeMs' is not an integer from 1 to 3600000.
+ * @throws {ValueError} If 'maxIntentLifetimeMs' is not an integer from 1 to 345600000.
  * @throws {ValueError} If 'verifyingContracts' is empty.
  * @throws {ValueError} If 'nearRpcUrl' is not a valid https url.
  * @throws {ValueError} If 'nearRpcUrl' contains credentials.

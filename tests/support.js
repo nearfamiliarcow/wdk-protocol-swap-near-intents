@@ -36,6 +36,16 @@ export const DUMMY_QUOTE_DEADLINE = '2026-12-16T13:00:00.000Z'
 export const REQUEST_DEADLINE = '2026-12-16T12:30:00.000Z'
 
 /**
+ * How much later than the requested deadline 1Click sets the deadline of a live quote whose
+ * deposit comes from a NEAR Confidential Balance: 72 hours (mainnet T4, 2026-12-17; inferred from
+ * the exact timestamps, not documented).
+ */
+export const CONFIDENTIAL_DEADLINE_EXTENSION_MS = 72 * 3_600_000
+
+/** The deadline of a stubbed live spend quote for REQUEST_DEADLINE: NOW + 72 hours 30 minutes. */
+export const SPEND_QUOTE_DEADLINE = '2026-12-19T12:30:00.000Z'
+
+/**
  * Fakes Date (not the timers) at NOW. Timers stay real, so request timeouts and polling work.
  */
 export function useFixedClock () {
@@ -93,7 +103,9 @@ export function nextDepositAddress () {
  * Builds a signed 1Click quote response that echoes the request, from the recorded Base USDC to
  * Arbitrum USDC quote (amountOut 4986117, minAmountOut 4936256, withdrawFee 7000). Exact-in and
  * flex-input requests are quoted with amountIn = minAmountIn = the requested amount. Live
- * requests get the given deposit address and DUMMY_QUOTE_DEADLINE.
+ * requests get the given deposit address and DUMMY_QUOTE_DEADLINE; a live spend from a NEAR
+ * Confidential Balance (depositType CONFIDENTIAL_INTENTS) gets, like 1Click, the requested
+ * deadline plus CONFIDENTIAL_DEADLINE_EXTENSION_MS.
  *
  * @param {object} request - The quote request body the module sent.
  * @param {object} [options] - depositAddress (live quotes), quote (field overrides), quoteRequest (echo overrides), sign (default true).
@@ -112,9 +124,12 @@ export function quoteResponse (request, { depositAddress, quote = {}, quoteReque
     delete base.deadline
     delete base.timeWhenInactive
   } else {
+    const deadline = request.depositType === 'CONFIDENTIAL_INTENTS'
+      ? new Date(Date.parse(request.deadline) + CONFIDENTIAL_DEADLINE_EXTENSION_MS).toISOString()
+      : DUMMY_QUOTE_DEADLINE
     base.depositAddress = depositAddress ?? base.depositAddress
-    base.deadline = DUMMY_QUOTE_DEADLINE
-    base.timeWhenInactive = DUMMY_QUOTE_DEADLINE
+    base.deadline = deadline
+    base.timeWhenInactive = deadline
   }
 
   const response = {
@@ -386,18 +401,25 @@ const NONCE_LENGTH = 32
 /** The first bytes of a versioned intents nonce: magic 5628f6c6, version 0, the current salt (spends do not check it: 1Click builds their nonce). */
 const VERSIONED_NONCE_HEADER = Buffer.from(NONCE_MAGIC_VERSION + DUMMY_CURRENT_SALT, 'hex')
 
-// Before s5 this was the bytes 0 to 31, which the nonce check now refuses (red-team F8).
-/** The nonce of the generated intents: the versioned nonce header, then the dummy bytes 0, 1, 2 and so on. */
-export const DUMMY_INTENT_NONCE = Buffer.concat([
-  VERSIONED_NONCE_HEADER,
-  Buffer.from(Array.from({ length: NONCE_LENGTH - VERSIONED_NONCE_HEADER.length }, (_, index) => index))
-]).toString('base64')
+/** The number of random bytes at the end of an intents nonce. */
+const NONCE_RANDOM_LENGTH = 7
 
-/** How long the intents generate-intent answers with stay valid: 5 minutes, within the module's 10-minute cap. */
-const INTENT_LIFETIME_MS = 300_000
-
-/** The deadline of the intents generate-intent answers with: NOW + 5 minutes. */
-export const DUMMY_INTENT_DEADLINE = new Date(NOW + INTENT_LIFETIME_MS).toISOString()
+// Before s5 the nonce was the bytes 0 to 31, which the nonce check refuses (red-team F8).
+/**
+ * Builds the nonce of a generated intent, as 1Click lays it out: the versioned nonce header, the
+ * deadline (u64 little endian, ns), the start time NOW (ns) and the dummy bytes 1 to 7. A deadline
+ * that is not a date string (the refusal tests) gives a deadline field of 0.
+ *
+ * @param {unknown} deadline - The deadline to write into the nonce, as an RFC 3339 string.
+ */
+export function intentNonce (deadline) {
+  const deadlineMs = typeof deadline === 'string' ? Date.parse(deadline) : NaN
+  const times = Buffer.alloc(NONCE_LENGTH - VERSIONED_NONCE_HEADER.length - NONCE_RANDOM_LENGTH)
+  times.writeBigUInt64LE(Number.isFinite(deadlineMs) ? BigInt(deadlineMs) * 1_000_000n : 0n, 0)
+  times.writeBigUInt64LE(BigInt(NOW) * 1_000_000n, 8)
+  const random = Buffer.from(Array.from({ length: NONCE_RANDOM_LENGTH }, (_, index) => index + 1))
+  return Buffer.concat([VERSIONED_NONCE_HEADER, times, random]).toString('base64')
+}
 
 let spendAddressCounter = 0
 
@@ -410,27 +432,28 @@ export function nextSpendDepositAddress () {
   return spendAddressCounter.toString(16).padStart(64, 'd')
 }
 
-// Before s5 the intent deadline was the quote deadline, which the 10-minute default of
-// 'confidentialBalance.maxIntentLifetimeMs' now refuses (red-team F4).
+// Mainnet T4 (2026-12-17): 1Click writes the quote deadline into the intent and its nonce.
 /**
  * Builds the payload object 1Click generates for a spend, in the shape near.com checks before it
  * signs (shielding-research2.md 1.4): one transfer of the quoted input, as the treasury's imt token
- * of the origin asset, to the quote's deposit address. The intent deadline is DUMMY_INTENT_DEADLINE,
- * 5 minutes after NOW.
+ * of the origin asset, to the quote's deposit address. Like 1Click, the intent deadline is the
+ * quote deadline (for a spend quote, the requested deadline plus 72 hours), and the nonce carries
+ * the payload deadline (intentNonce), also when `overrides` sets another deadline.
  *
  * @param {object} quote - The verified live quote response.
  * @param {string} signerId - The owner id.
  * @param {object} [overrides] - Fields replacing those of the payload.
  */
 export function spendPayload (quote, signerId, overrides = {}) {
+  const deadline = overrides.deadline ?? quote.quote.deadline
   return {
-    deadline: DUMMY_INTENT_DEADLINE,
+    deadline,
     intents: [{
       intent: 'transfer',
       receiver_id: quote.quote.depositAddress,
       tokens: { [`imt:${CONFIDENTIAL_TREASURY}:${quote.quoteRequest.originAsset}`]: quote.quote.amountIn }
     }],
-    nonce: DUMMY_INTENT_NONCE,
+    nonce: intentNonce(deadline),
     signer_id: signerId,
     verifying_contract: 'intents.far',
     ...overrides

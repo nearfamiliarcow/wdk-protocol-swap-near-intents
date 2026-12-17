@@ -48,10 +48,7 @@ import {
   ARB_USDC_ASSET,
   CONFIDENTIAL_TREASURY,
   DUMMY_API_KEY,
-  DUMMY_INTENT_DEADLINE,
-  DUMMY_INTENT_NONCE,
   DUMMY_PROXY_URL,
-  DUMMY_QUOTE_DEADLINE,
   EVM_ADDRESS,
   NEAR_RPC_URL,
   NOW,
@@ -59,7 +56,9 @@ import {
   REQUEST_DEADLINE,
   TEST_SIGNING_PUBLIC_KEY,
   fetchInit,
+  SPEND_QUOTE_DEADLINE,
   generateIntentResponse,
+  intentNonce,
   jsonResponse,
   loadFixture,
   nextSpendDepositAddress,
@@ -573,8 +572,8 @@ describe('NearIntentsSwidgeProtocol', () => {
     const DUMMY_SUBMITTED_INTENT = loadFixture('confidential/submit-intent.json')
     const DUMMY_GENERATE_CORRELATION_ID = 'dummy-generate-correlation-id'
 
-    /** DUMMY_QUOTE_DEADLINE in unix seconds. */
-    const QUOTE_EXPIRY = 1_797_426_000
+    /** SPEND_QUOTE_DEADLINE (the requested deadline plus 72 hours) in unix seconds. */
+    const QUOTE_EXPIRY = 1_797_683_400
 
     /** The result of a spend of 2 USDT whose live quote is `quote`. */
     function spendResult (quote, overrides = {}) {
@@ -698,23 +697,22 @@ describe('NearIntentsSwidgeProtocol', () => {
       ])
     })
 
-    // Red-team F4: the quote deadline (1 hour ahead) passes only with a 1-hour
-    // 'maxIntentLifetimeMs'; before s5 it passed with no configuration.
+    // Mainnet T4 (2026-12-17): 1Click writes the quote deadline, the requested deadline plus 72
+    // hours, into the intent. Before the fix the 10-minute default cap refused it.
     test.each([
       ["'intents.near' as the verifying contract", { verifying_contract: 'intents.near' }, {}],
       ["'intents.far' as the verifying contract", { verifying_contract: 'intents.far' }, {}],
-      ["a deadline equal to the quote deadline, with a 1-hour 'maxIntentLifetimeMs'", { deadline: DUMMY_QUOTE_DEADLINE }, { maxIntentLifetimeMs: 3_600_000 }],
+      ['a deadline equal to the quote deadline, 72 hours 30 minutes from now, with the default cap', { deadline: SPEND_QUOTE_DEADLINE }, {}],
       ['a deadline one second from now', { deadline: '2026-12-16T12:00:01.000Z' }, {}],
-      ['a deadline exactly 10 minutes from now (the default cap)', { deadline: '2026-12-16T12:10:00.000Z' }, {}],
       ["a deadline exactly 'maxIntentLifetimeMs' from now", { deadline: '2026-12-16T12:01:00.000Z' }, { maxIntentLifetimeMs: 60_000 }],
       // Red-team F9: only an empty memo passes now (before s5 'dummy-memo' did).
       ['a transfer with an empty memo', { memo: '' }, {}]
     ])('should sign an intent with %s', async (_, overrides, confidentialBalance) => {
       const intentOf = (quote) => {
-        const payload = spendPayload(quote, EVM.accountId)
         const { memo, ...fields } = overrides
+        const payload = spendPayload(quote, EVM.accountId, fields)
         if (memo !== undefined) payload.intents[0].memo = memo
-        return { ...payload, ...fields }
+        return payload
       }
       routeSpend({ generateIntent: () => generateIntentResponse(intentOf(liveQuote)) })
       const protocol = createProtocol(await signedInOwner(), { confidentialBalance })
@@ -730,7 +728,7 @@ describe('NearIntentsSwidgeProtocol', () => {
     test('should sign the exact payload string, with its spacing and key order unchanged', async () => {
       const spaced = (quote) => {
         const transfer = `{ "tokens": { "imt:${CONFIDENTIAL_TREASURY}:${NEAR_USDT_ASSET}": "2000000" }, "receiver_id": "${quote.quote.depositAddress}", "intent": "transfer" }`
-        return `{ "verifying_contract": "intents.far", "signer_id": "${EVM.accountId}", "nonce": "${DUMMY_INTENT_NONCE}", "intents": [ ${transfer} ], "deadline": "${DUMMY_INTENT_DEADLINE}" }`
+        return `{ "verifying_contract": "intents.far", "signer_id": "${EVM.accountId}", "nonce": "${intentNonce(SPEND_QUOTE_DEADLINE)}", "intents": [ ${transfer} ], "deadline": "${SPEND_QUOTE_DEADLINE}" }`
       }
       routeSpend({ generateIntent: () => generateIntentResponse(spaced(liveQuote)) })
       const protocol = createProtocol(await signedInOwner())
@@ -831,9 +829,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         ['a deadline as a number', changed(payload => { payload.deadline = 1_797_426_000_000 }), () => 'the deadline is not a valid date'],
         ['a deadline in the past', changed(payload => { payload.deadline = '2026-12-16T11:59:59.000Z' }), () => 'the deadline 2026-12-16T11:59:59.000Z has passed'],
         ['a deadline of now', changed(payload => { payload.deadline = '2026-12-16T12:00:00.000Z' }), () => 'the deadline 2026-12-16T12:00:00.000Z has passed'],
-        ['a deadline after the quote deadline', changed(payload => { payload.deadline = '2026-12-16T13:00:00.001Z' }), () => 'the deadline 2026-12-16T13:00:00.001Z is after the quote deadline 2026-12-16T13:00:00.000Z'],
-        ['a deadline more than 10 minutes from now, before the quote deadline', changed(payload => { payload.deadline = '2026-12-16T12:10:00.001Z' }), () => "the deadline 2026-12-16T12:10:00.001Z is more than 600000 ms from now (the 'confidentialBalance.maxIntentLifetimeMs' cap)"],
-        ['the quote deadline as the intent deadline', changed(payload => { payload.deadline = DUMMY_QUOTE_DEADLINE }), () => `the deadline ${DUMMY_QUOTE_DEADLINE} is more than 600000 ms from now (the 'confidentialBalance.maxIntentLifetimeMs' cap)`],
+        ['a deadline after the quote deadline', changed(payload => { payload.deadline = '2026-12-19T12:30:00.001Z' }), () => `the deadline 2026-12-19T12:30:00.001Z is after the quote deadline ${SPEND_QUOTE_DEADLINE}`],
         ['a nonce of 31 bytes', changed(payload => { payload.nonce = Buffer.alloc(31, 1).toString('base64') }), () => 'the nonce is not 32 bytes as base64'],
         ['a nonce that is not base64', changed(payload => { payload.nonce = '!dummy-not-base64!' }), () => 'the nonce is not 32 bytes as base64'],
         ['a nonce that is not a string', changed(payload => { payload.nonce = 7 }), () => 'the nonce is not 32 bytes as base64'],
@@ -906,6 +902,76 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expectRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, {
           reason: 'CONFIDENTIAL_INTENT_REJECTED',
           message: `The intent 1Click generated for this spend is not the expected transfer: the deadline 2026-12-16T12:01:00.001Z is more than 60000 ms from now (the 'confidentialBalance.maxIntentLifetimeMs' cap) (correlationId: ${DUMMY_GENERATE_CORRELATION_ID}). Nothing was signed. The quote is marked used: request a new quote.`
+        })
+        expect(signMock).not.toHaveBeenCalled()
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate])
+      })
+
+      // Mainnet T4 (2026-12-17): requested deadline NOW + 30 minutes, quote deadline, intent
+      // deadline and nonce deadline all NOW + 72 hours 30 minutes. The 10-minute cap refused it.
+      test('should sign the intent of a T4-shaped spend under the default configuration: quote, intent and nonce deadline 72 hours 30 minutes from now', async () => {
+        const protocol = createProtocol(await signedInOwner())
+
+        const result = await protocol.swidge(WITHDRAW)
+
+        const payload = JSON.parse(generatedPayload())
+        expect(liveQuote.quoteRequest.deadline).toBe(REQUEST_DEADLINE)
+        expect(liveQuote.quote.deadline).toBe(SPEND_QUOTE_DEADLINE)
+        expect(payload.deadline).toBe(SPEND_QUOTE_DEADLINE)
+        expect(Buffer.from(payload.nonce, 'base64').readBigUInt64LE(9)).toBe(BigInt(Date.parse(SPEND_QUOTE_DEADLINE)) * 1_000_000n)
+        expect(signMock).toHaveBeenCalledTimes(1)
+        expect(signMock).toHaveBeenCalledWith(generatedPayload())
+        expect(postedBodies(fetchMock, '/v0/submit-intent')).toHaveLength(1)
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate, URL_OF.submit])
+        expect(result).toEqual(spendResult(liveQuote))
+      })
+
+      test("should refuse the intent of a T4-shaped spend with a 'maxIntentLifetimeMs' of 600000, and sign nothing", async () => {
+        const protocol = createProtocol(await signedInOwner(), { confidentialBalance: { maxIntentLifetimeMs: 600_000 } })
+
+        await expectRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, {
+          reason: 'CONFIDENTIAL_INTENT_REJECTED',
+          message: `The intent 1Click generated for this spend is not the expected transfer: the deadline ${SPEND_QUOTE_DEADLINE} is more than 600000 ms from now (the 'confidentialBalance.maxIntentLifetimeMs' cap) (correlationId: ${DUMMY_GENERATE_CORRELATION_ID}). Nothing was signed. The quote is marked used: request a new quote.`
+        })
+        expect(signMock).not.toHaveBeenCalled()
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate])
+      })
+
+      /** A quote deadline 100 hours from now: later than the 96-hour default cap. */
+      const LONG_QUOTE_DEADLINE = '2026-12-20T16:00:00.000Z'
+
+      /** Routes live quotes with LONG_QUOTE_DEADLINE, and the expected transfer with `deadline`. */
+      function routeLongQuote (deadline) {
+        routeSpend({
+          quote: (request) => (liveQuote = quoteResponse(request, { depositAddress: nextSpendDepositAddress(), quote: { deadline: LONG_QUOTE_DEADLINE } })),
+          generateIntent: () => generateIntentResponse(spendPayload(liveQuote, EVM.accountId, { deadline }))
+        })
+      }
+
+      test.each([
+        ['exactly 96 hours from now (the default cap)', '2026-12-20T12:00:00.000Z'],
+        ['exactly 96 hours from now, with a fraction of 9 digits', '2026-12-20T12:00:00.000000000Z']
+      ])('should sign an intent with a deadline %s, before a later quote deadline', async (_, deadline) => {
+        routeLongQuote(deadline)
+        const protocol = createProtocol(await signedInOwner())
+
+        const result = await protocol.swidge(WITHDRAW)
+
+        expect(signMock).toHaveBeenCalledWith(JSON.stringify(spendPayload(liveQuote, EVM.accountId, { deadline })))
+        expect(result.intentHash).toBe(DUMMY_SUBMITTED_INTENT.intentHash)
+      })
+
+      test.each([
+        ['1 ms', '2026-12-20T12:00:00.001Z'],
+        // A fraction finer than a millisecond reads as the next millisecond.
+        ['1 ns', '2026-12-20T12:00:00.000000001Z']
+      ])('should refuse a deadline %s more than 96 hours from now, before a later quote deadline, and sign nothing', async (_, deadline) => {
+        routeLongQuote(deadline)
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, {
+          reason: 'CONFIDENTIAL_INTENT_REJECTED',
+          message: `The intent 1Click generated for this spend is not the expected transfer: the deadline ${deadline} is more than 345600000 ms from now (the 'confidentialBalance.maxIntentLifetimeMs' cap) (correlationId: ${DUMMY_GENERATE_CORRELATION_ID}). Nothing was signed. The quote is marked used: request a new quote.`
         })
         expect(signMock).not.toHaveBeenCalled()
         expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate])
@@ -992,8 +1058,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       test.each([
         ['without a fraction', '2026-12-16T12:05:00Z'],
         ['with a fraction of 1 digit', '2026-12-16T12:05:00.5Z'],
-        ['with a fraction of 9 digits', '2026-12-16T12:05:00.123456789Z'],
-        ['with a fraction of 9 digits, 10 minutes from now to the ms', '2026-12-16T12:10:00.000000000Z']
+        ['with a fraction of 9 digits', '2026-12-16T12:05:00.123456789Z']
       ])('should sign an intent with a strict RFC 3339 UTC deadline %s', async (_, deadline) => {
         routeSpend({ generateIntent: () => generateIntentResponse(spendPayload(liveQuote, EVM.accountId, { deadline })) })
         const protocol = createProtocol(await signedInOwner())
@@ -1003,18 +1068,6 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(result).toEqual(spendResult(liveQuote))
         expect(signMock).toHaveBeenCalledWith(JSON.stringify(spendPayload(liveQuote, EVM.accountId, { deadline })))
         expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate, URL_OF.submit])
-      })
-
-      test('should read a fraction finer than a millisecond as the next millisecond: 1 ns past the 10-minute cap is refused', async () => {
-        routeSpend({ generateIntent: () => generateIntentResponse(spendPayload(liveQuote, EVM.accountId, { deadline: '2026-12-16T12:10:00.000000001Z' })) })
-        const protocol = createProtocol(await signedInOwner())
-
-        await expectRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, {
-          reason: 'CONFIDENTIAL_INTENT_REJECTED',
-          message: `The intent 1Click generated for this spend is not the expected transfer: the deadline 2026-12-16T12:10:00.000000001Z is more than 600000 ms from now (the 'confidentialBalance.maxIntentLifetimeMs' cap) (correlationId: ${DUMMY_GENERATE_CORRELATION_ID}). Nothing was signed. The quote is marked used: request a new quote.`
-        })
-        expect(signMock).not.toHaveBeenCalled()
-        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate])
       })
 
       test('should not count one key in two different objects as repeated', async () => {

@@ -19,9 +19,10 @@
 // decodes the payload and accepts only the one intent the quote implies: a single 'transfer' of
 // exactly the quoted input, as the treasury's 'imt' token of the origin asset, to the quote's
 // deposit address, signed by this owner, for one of the two intents contracts, with a deadline
-// that is still ahead, not after the quote deadline and within a short window from now
-// ('confidentialBalance.maxIntentLifetimeMs'). Anything else is refused and nothing is
-// signed. The payload string is returned unchanged: it is signed as is, never re-serialised.
+// that is still ahead, not after the quote deadline, and at most
+// 'confidentialBalance.maxIntentLifetimeMs' from now (default 96 hours, 1Click's documented
+// maximum). Anything else is refused and nothing is signed. The payload string is returned
+// unchanged: it is signed as is, never re-serialised.
 
 import { base64, hex } from '@scure/base'
 
@@ -49,22 +50,25 @@ import { asRecord, isRecord } from './utils.js'
  * @property {readonly ConfidentialVerifyingContract[]} verifyingContracts - The contracts the payload's 'verifying_contract' must be one of; any other is refused.
  */
 
-// A signed intent stays valid until its deadline, also after a refusal or a timeout, so the
-// window is kept short. 1Click's real intent deadline is not confirmed yet: the default may change.
+// 1Click writes the quote deadline into the intent it generates. For a CONFIDENTIAL_INTENTS
+// deposit that is the requested deadline plus 72 hours (mainnet T4, 2026-12-17), and the docs
+// allow up to 96 hours. The quote deadline rule is what binds the intent; this cap only refuses a
+// deadline beyond 1Click's documented maximum. A caller may set a lower cap, but then every
+// 1Click spend is refused until 1Click shortens its deadline. Price freshness is 'maxQuoteAgeMs'.
 
 /**
- * The default longest time from now to the deadline of a spend intent: 10 minutes.
+ * The default longest time from now to the deadline of a spend intent: 96 hours.
  *
  * @internal
  */
-export const DEFAULT_MAX_INTENT_LIFETIME_MS = 600_000
+export const DEFAULT_MAX_INTENT_LIFETIME_MS = 345_600_000
 
 /**
- * The largest allowed 'maxIntentLifetimeMs': 1 hour.
+ * The largest allowed 'maxIntentLifetimeMs': 96 hours.
  *
  * @internal
  */
-export const MAX_INTENT_LIFETIME_MS = 3_600_000
+export const MAX_INTENT_LIFETIME_MS = 345_600_000
 
 /**
  * The account id of the NEAR Confidential Balance treasury on intents.near, which holds the
