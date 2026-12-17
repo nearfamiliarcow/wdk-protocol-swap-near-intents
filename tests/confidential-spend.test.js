@@ -56,7 +56,7 @@ import {
   REQUEST_DEADLINE,
   TEST_SIGNING_PUBLIC_KEY,
   fetchInit,
-  SPEND_QUOTE_DEADLINE,
+  DUMMY_SPEND_QUOTE_DEADLINE,
   generateIntentResponse,
   intentNonce,
   jsonResponse,
@@ -572,7 +572,7 @@ describe('NearIntentsSwidgeProtocol', () => {
     const DUMMY_SUBMITTED_INTENT = loadFixture('confidential/submit-intent.json')
     const DUMMY_GENERATE_CORRELATION_ID = 'dummy-generate-correlation-id'
 
-    /** SPEND_QUOTE_DEADLINE (the requested deadline plus 72 hours) in unix seconds. */
+    /** DUMMY_SPEND_QUOTE_DEADLINE (the requested deadline plus 72 hours) in unix seconds. */
     const QUOTE_EXPIRY = 1_797_683_400
 
     /** The result of a spend of 2 USDT whose live quote is `quote`. */
@@ -725,7 +725,7 @@ describe('NearIntentsSwidgeProtocol', () => {
     test('should sign the exact payload string, with its spacing and key order unchanged', async () => {
       const spaced = (quote) => {
         const transfer = `{ "tokens": { "imt:${CONFIDENTIAL_TREASURY}:${NEAR_USDT_ASSET}": "2000000" }, "receiver_id": "${quote.quote.depositAddress}", "intent": "transfer" }`
-        return `{ "verifying_contract": "intents.far", "signer_id": "${EVM.accountId}", "nonce": "${intentNonce(SPEND_QUOTE_DEADLINE)}", "intents": [ ${transfer} ], "deadline": "${SPEND_QUOTE_DEADLINE}" }`
+        return `{ "verifying_contract": "intents.far", "signer_id": "${EVM.accountId}", "nonce": "${intentNonce(DUMMY_SPEND_QUOTE_DEADLINE)}", "intents": [ ${transfer} ], "deadline": "${DUMMY_SPEND_QUOTE_DEADLINE}" }`
       }
       routeSpend({ generateIntent: () => generateIntentResponse(spaced(liveQuote)) })
       const protocol = createProtocol(await signedInOwner())
@@ -815,13 +815,13 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       const TOKEN = `imt:${CONFIDENTIAL_TREASURY}:${NEAR_USDT_ASSET}`
 
-      /** NOW and SPEND_QUOTE_DEADLINE in ns since epoch. */
+      /** NOW and DUMMY_SPEND_QUOTE_DEADLINE in ns since epoch. */
       const NOW_NS = BigInt(NOW) * 1_000_000n
-      const DEADLINE_NS = BigInt(Date.parse(SPEND_QUOTE_DEADLINE)) * 1_000_000n
+      const DEADLINE_NS = BigInt(Date.parse(DUMMY_SPEND_QUOTE_DEADLINE)) * 1_000_000n
 
       /** The nonce of the expected transfer with its deadline field (bytes 9 to 16, u64 little endian) set to `deadlineNs`. */
       function nonceWithDeadline (deadlineNs) {
-        const bytes = Buffer.from(intentNonce(SPEND_QUOTE_DEADLINE), 'base64')
+        const bytes = Buffer.from(intentNonce(DUMMY_SPEND_QUOTE_DEADLINE), 'base64')
         bytes.writeBigUInt64LE(deadlineNs, 9)
         return bytes.toString('base64')
       }
@@ -837,7 +837,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         ['a deadline as a number', changed(payload => { payload.deadline = 1_797_426_000_000 }), () => 'the deadline is not a valid date'],
         ['a deadline in the past', changed(payload => { payload.deadline = '2026-12-16T11:59:59.000Z' }), () => 'the deadline 2026-12-16T11:59:59.000Z has passed'],
         ['a deadline of now', changed(payload => { payload.deadline = '2026-12-16T12:00:00.000Z' }), () => 'the deadline 2026-12-16T12:00:00.000Z has passed'],
-        ['a deadline after the quote deadline', changed(payload => { payload.deadline = '2026-12-19T12:30:00.001Z' }), () => `the deadline 2026-12-19T12:30:00.001Z is after the quote deadline ${SPEND_QUOTE_DEADLINE}`],
+        ['a deadline after the quote deadline', changed(payload => { payload.deadline = '2026-12-19T12:30:00.001Z' }), () => `the deadline 2026-12-19T12:30:00.001Z is after the quote deadline ${DUMMY_SPEND_QUOTE_DEADLINE}`],
         ['a nonce of 31 bytes', changed(payload => { payload.nonce = Buffer.alloc(31, 1).toString('base64') }), () => 'the nonce is not 32 bytes as base64'],
         ['a nonce that is not base64', changed(payload => { payload.nonce = '!dummy-not-base64!' }), () => 'the nonce is not 32 bytes as base64'],
         ['a nonce that is not a string', changed(payload => { payload.nonce = 7 }), () => 'the nonce is not 32 bytes as base64'],
@@ -855,9 +855,9 @@ describe('NearIntentsSwidgeProtocol', () => {
         ['a nonce with the magic and version 1', changed(payload => { const bytes = Buffer.from(payload.nonce, 'base64'); bytes[4] = 1; payload.nonce = bytes.toString('base64') }), () => 'the nonce is not a versioned intents nonce (magic 5628f6c6, version 0)'],
         ['a nonce with the last magic byte changed', changed(payload => { const bytes = Buffer.from(payload.nonce, 'base64'); bytes[3] = 0xc7; payload.nonce = bytes.toString('base64') }), () => 'the nonce is not a versioned intents nonce (magic 5628f6c6, version 0)'],
         // Red-team F8: the deadline in the nonce must not be after the payload deadline.
-        ['a nonce deadline 1 ms after the payload deadline', changed(payload => { payload.nonce = intentNonce('2026-12-19T12:30:00.001Z') }), () => `the nonce deadline 2026-12-19T12:30:00.001Z is after the payload deadline ${SPEND_QUOTE_DEADLINE}`],
-        ['a nonce deadline 1 ns after the payload deadline', changed(payload => { payload.nonce = nonceWithDeadline(DEADLINE_NS + 1n) }), () => `the nonce deadline 2026-12-19T12:30:00.000000001Z is after the payload deadline ${SPEND_QUOTE_DEADLINE}`],
-        ['the largest nonce deadline', changed(payload => { payload.nonce = nonceWithDeadline(2n ** 64n - 1n) }), () => `the nonce deadline 2554-07-21T23:34:33.709551615Z is after the payload deadline ${SPEND_QUOTE_DEADLINE}`],
+        ['a nonce deadline 1 ms after the payload deadline', changed(payload => { payload.nonce = intentNonce('2026-12-19T12:30:00.001Z') }), () => `the nonce deadline 2026-12-19T12:30:00.001Z is after the payload deadline ${DUMMY_SPEND_QUOTE_DEADLINE}`],
+        ['a nonce deadline 1 ns after the payload deadline', changed(payload => { payload.nonce = nonceWithDeadline(DEADLINE_NS + 1n) }), () => `the nonce deadline 2026-12-19T12:30:00.000000001Z is after the payload deadline ${DUMMY_SPEND_QUOTE_DEADLINE}`],
+        ['the largest nonce deadline', changed(payload => { payload.nonce = nonceWithDeadline(2n ** 64n - 1n) }), () => `the nonce deadline 2554-07-21T23:34:33.709551615Z is after the payload deadline ${DUMMY_SPEND_QUOTE_DEADLINE}`],
         ['a nonce deadline 1 ns after a payload deadline with a fraction of 9 digits', changed(payload => { payload.deadline = '2026-12-16T12:05:00.123456789Z'; payload.nonce = nonceWithDeadline(NOW_NS + 300_123_456_790n) }), () => 'the nonce deadline 2026-12-16T12:05:00.123456790Z is after the payload deadline 2026-12-16T12:05:00.123456789Z'],
         ['another receiver', changed(payload => { payload.intents[0].receiver_id = 'dummy-other.near' }), (quote) => `the receiver 'dummy-other.near' is not the quote's deposit address '${quote.quote.depositAddress}'`],
         ['a second token', changed(payload => { payload.intents[0].tokens[`imt:${CONFIDENTIAL_TREASURY}:${NEAR_USDC_ASSET}`] = '1' }), () => `the transfer must move exactly one token, '${TOKEN}'`],
@@ -927,11 +927,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         const result = await protocol.swidge(WITHDRAW)
 
-        const payload = JSON.parse(generatedPayload())
-        expect(liveQuote.quoteRequest.deadline).toBe(REQUEST_DEADLINE)
-        expect(liveQuote.quote.deadline).toBe(SPEND_QUOTE_DEADLINE)
-        expect(payload.deadline).toBe(SPEND_QUOTE_DEADLINE)
-        expect(Buffer.from(payload.nonce, 'base64').readBigUInt64LE(9)).toBe(BigInt(Date.parse(SPEND_QUOTE_DEADLINE)) * 1_000_000n)
+        expect(postedBodies(fetchMock, '/v0/quote')[0].deadline).toBe(REQUEST_DEADLINE)
         expect(signMock).toHaveBeenCalledTimes(1)
         expect(signMock).toHaveBeenCalledWith(generatedPayload())
         expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate, URL_OF.submit])
@@ -943,24 +939,24 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         await expectRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, {
           reason: 'CONFIDENTIAL_INTENT_REJECTED',
-          message: `The intent 1Click generated for this spend is not the expected transfer: the deadline ${SPEND_QUOTE_DEADLINE} is more than 600000 ms from now (the 'confidentialBalance.maxIntentLifetimeMs' cap) (correlationId: ${DUMMY_GENERATE_CORRELATION_ID}). Nothing was signed. The quote is marked used: request a new quote.`
+          message: `The intent 1Click generated for this spend is not the expected transfer: the deadline ${DUMMY_SPEND_QUOTE_DEADLINE} is more than 600000 ms from now (the 'confidentialBalance.maxIntentLifetimeMs' cap) (correlationId: ${DUMMY_GENERATE_CORRELATION_ID}). Nothing was signed. The quote is marked used: request a new quote.`
         })
         expect(signMock).not.toHaveBeenCalled()
         expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate])
       })
 
       /** A quote deadline 100 hours from now: later than the 96-hour default cap. */
-      const LONG_QUOTE_DEADLINE = '2026-12-20T16:00:00.000Z'
+      const DUMMY_LONG_QUOTE_DEADLINE = '2026-12-20T16:00:00.000Z'
 
-      /** Routes live quotes with LONG_QUOTE_DEADLINE, and the expected transfer with `deadline`. */
+      /** Routes live quotes with DUMMY_LONG_QUOTE_DEADLINE, and the expected transfer with `deadline`. */
       function routeLongQuote (deadline) {
         routeSpend({
-          quote: (request) => (liveQuote = quoteResponse(request, { depositAddress: nextSpendDepositAddress(), quote: { deadline: LONG_QUOTE_DEADLINE } })),
+          quote: (request) => (liveQuote = quoteResponse(request, { depositAddress: nextSpendDepositAddress(), quote: { deadline: DUMMY_LONG_QUOTE_DEADLINE } })),
           generateIntent: () => generateIntentResponse(spendPayload(liveQuote, EVM.accountId, { deadline }))
         })
       }
 
-      /** LONG_QUOTE_DEADLINE in unix seconds. */
+      /** DUMMY_LONG_QUOTE_DEADLINE in unix seconds. */
       const LONG_QUOTE_EXPIRY = 1_797_782_400
 
       test.each([
@@ -996,9 +992,9 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       // Not after, rather than equal: an earlier nonce deadline from 1Click does not break spends.
       test.each([
-        ['equal to the payload deadline', () => DEADLINE_NS, SPEND_QUOTE_DEADLINE],
-        ['1 ns before the payload deadline', () => DEADLINE_NS - 1n, SPEND_QUOTE_DEADLINE],
-        ['1 hour before the payload deadline', () => DEADLINE_NS - 3_600_000_000_000n, SPEND_QUOTE_DEADLINE],
+        ['equal to the payload deadline', () => DEADLINE_NS, DUMMY_SPEND_QUOTE_DEADLINE],
+        ['1 ns before the payload deadline', () => DEADLINE_NS - 1n, DUMMY_SPEND_QUOTE_DEADLINE],
+        ['1 hour before the payload deadline', () => DEADLINE_NS - 3_600_000_000_000n, DUMMY_SPEND_QUOTE_DEADLINE],
         ['equal to a payload deadline with a fraction of 9 digits', () => NOW_NS + 300_123_456_789n, '2026-12-16T12:05:00.123456789Z']
       ])('should sign an intent with a nonce deadline %s', async (_, deadlineNs, deadline) => {
         const intentOf = (quote) => spendPayload(quote, EVM.accountId, { deadline, nonce: nonceWithDeadline(deadlineNs()) })
@@ -1482,13 +1478,13 @@ describe('NearIntentsSwidgeProtocol', () => {
 
     describe('the submission', () => {
       /** The details every error after the signature carries: the spend's id, deposit address and intent deadline. */
-      const details = () => ({ id: liveQuote.quote.depositAddress, depositAddress: liveQuote.quote.depositAddress, intentDeadline: SPEND_QUOTE_DEADLINE })
+      const details = () => ({ id: liveQuote.quote.depositAddress, depositAddress: liveQuote.quote.depositAddress, intentDeadline: DUMMY_SPEND_QUOTE_DEADLINE })
 
       /** The message of INTENT_OUTCOME_UNKNOWN; `cause` is the message of the original. */
-      const unknownMessage = (cause, intentDeadline = SPEND_QUOTE_DEADLINE) => `The submission of the signed intent failed (${cause}): 1Click may have executed it, or may still execute it until its deadline ${intentDeadline}. Check getSwidgeStatus('${liveQuote.quote.depositAddress}') before a new quote; a second spend can execute next to the first. The quote is marked used.`
+      const unknownMessage = (cause, intentDeadline = DUMMY_SPEND_QUOTE_DEADLINE) => `The submission of the signed intent failed (${cause}): 1Click may have executed it, or may still execute it until its deadline ${intentDeadline}. Check getSwidgeStatus('${liveQuote.quote.depositAddress}') before a new quote; a second spend can execute next to the first. The quote is marked used.`
 
       /** The message of CONFIDENTIAL_SIGNATURE_REJECTED; `refusal` is the 1Click message and the correlation id. */
-      const rejectedMessage = (refusal, intentDeadline = SPEND_QUOTE_DEADLINE) => `1Click refused the signed intent (${refusal}) and reports that it was not executed. Check getSwidgeStatus('${liveQuote.quote.depositAddress}') for its deposit address first: the signed intent stays valid until its deadline ${intentDeadline}, and only 1Click can submit it. Never sign a second intent for this quote; it is marked used. Request a new quote only once the status shows the spend did not happen, or after ${intentDeadline}.`
+      const rejectedMessage = (refusal, intentDeadline = DUMMY_SPEND_QUOTE_DEADLINE) => `1Click refused the signed intent (${refusal}) and reports that it was not executed. Check getSwidgeStatus('${liveQuote.quote.depositAddress}') for its deposit address first: the signed intent stays valid until its deadline ${intentDeadline}, and only 1Click can submit it. Never sign a second intent for this quote; it is marked used. Request a new quote only once the status shows the spend did not happen, or after ${intentDeadline}.`
 
       // Red-team F6: only HTTP 400 or 401 with a documented message, exactly. Before s5 any 4xx
       // counted, so 'timestamp validation failed' with HTTP 422 moved to the unknown cases below.

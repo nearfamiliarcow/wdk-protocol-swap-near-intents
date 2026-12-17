@@ -43,7 +43,7 @@ export const REQUEST_DEADLINE = '2026-12-16T12:30:00.000Z'
 export const CONFIDENTIAL_DEADLINE_EXTENSION_MS = 72 * 3_600_000
 
 /** The deadline of a stubbed live spend quote for REQUEST_DEADLINE: NOW + 72 hours 30 minutes. */
-export const SPEND_QUOTE_DEADLINE = '2026-12-19T12:30:00.000Z'
+export const DUMMY_SPEND_QUOTE_DEADLINE = '2026-12-19T12:30:00.000Z'
 
 /**
  * Fakes Date (not the timers) at NOW. Timers stay real, so request timeouts and polling work.
