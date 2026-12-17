@@ -336,9 +336,10 @@ describe('NearIntentsSwidgeProtocol', () => {
         return hex.encode(base64.decode(JSON.parse(signedData.payload).nonce).subarray(5, 9))
       }
 
-      /** The number of NEAR RPC requests the fetch mock received. */
-      function saltReads () {
-        return fetchMock.mock.calls.filter(([url]) => url === NEAR_RPC_URL).length
+      /** Asserts that the fetch mock received exactly `count` salt reads of the default NEAR RPC, each the exact view call. */
+      function expectSaltReads (count) {
+        const reads = fetchMock.mock.calls.filter(([url]) => url === NEAR_RPC_URL)
+        expect(reads).toEqual(Array.from({ length: count }, () => [NEAR_RPC_URL, saltRpcInit()]))
       }
 
       test("should read the salt from the 'nearRpcUrl' configuration", async () => {
@@ -364,7 +365,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         await createProtocol(account).authenticateConfidentialBalance()
 
-        expect(saltReads()).toBe(1)
+        expectSaltReads(1)
         expect(postedBodies(fetchMock, '/v0/auth/authenticate')).toHaveLength(2)
         expect(signedSalt(1)).toBe(DUMMY_CURRENT_SALT)
       })
@@ -378,7 +379,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         const session = await protocol.authenticateConfidentialBalance()
 
         expect(session).toEqual({ accountId: EVM.accountId, standard: 'erc191', expiresAt: EXPIRES_AT + 300 })
-        expect(saltReads()).toBe(2)
+        expectSaltReads(2)
         expect(signedSalt(1)).toBe(DUMMY_NEW_SALT)
       })
 
@@ -391,7 +392,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         await expect(promise).rejects.toBeInstanceOf(ConfidentialSwapError)
         await expect(promise).rejects.toMatchObject({ reason: 'CONFIDENTIAL_AUTH_REJECTED', message: REFUSED_MESSAGE, status: 401 })
-        expect(saltReads()).toBe(1)
+        expectSaltReads(1)
         expect(signedSalt(1)).toBe(DUMMY_CURRENT_SALT)
       })
 
@@ -404,7 +405,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         const session = await protocol.authenticateConfidentialBalance()
 
         expect(session).toEqual({ accountId: EVM.accountId, standard: 'erc191', expiresAt: EXPIRES_AT })
-        expect(saltReads()).toBe(2)
+        expectSaltReads(2)
         expect(signedSalt(2)).toBe(DUMMY_NEW_SALT)
       })
 
@@ -417,7 +418,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         await protocol.authenticateConfidentialBalance()
 
-        expect(saltReads()).toBe(1)
+        expectSaltReads(1)
         expect(postedBodies(fetchMock, '/v0/auth/authenticate')).toHaveLength(3)
       })
 
@@ -427,6 +428,9 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         await createProtocol(account, { confidentialBalance: { nearRpcUrl: 'https://dummy-near-rpc.example' } }).authenticateConfidentialBalance()
 
+        expect(fetchMock).toHaveBeenCalledTimes(4)
+        expect(fetchMock).toHaveBeenNthCalledWith(1, NEAR_RPC_URL, saltRpcInit())
+        expect(fetchMock).toHaveBeenNthCalledWith(3, 'https://dummy-near-rpc.example', saltRpcInit())
         expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([NEAR_RPC_URL, AUTH_URL, 'https://dummy-near-rpc.example', AUTH_URL])
       })
 
@@ -440,7 +444,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         const [{ signedData }] = postedBodies(fetchMock, '/v0/auth/authenticate')
         expect(recoverSigner('Ethereum', signedData.payload, signedData.signature)).toBe(EVM.accountId)
         expect(signedSalt()).toBe(STALE_SALT)
-        expect(saltReads()).toBe(0)
+        expectSaltReads(0)
       })
 
       test('should read no salt for a refused sign-in with a configured salt, nor for the next one', async () => {
@@ -455,7 +459,7 @@ describe('NearIntentsSwidgeProtocol', () => {
           reason: 'CONFIDENTIAL_AUTH_REJECTED',
           message: `1Click refused the signed NEAR Confidential Balance authentication (invalid salt). No session was opened.${SALT_HINT}`
         })
-        expect(saltReads()).toBe(0)
+        expectSaltReads(0)
       })
 
       const SALT_ERROR_ADVICE = "Nothing was signed. Retry later, set 'confidentialBalance.nearRpcUrl' to another NEAR RPC, or set 'confidentialBalance.nonceSalt'."
@@ -519,7 +523,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         await protocol.authenticateConfidentialBalance()
 
-        expect(saltReads()).toBe(2)
+        expectSaltReads(2)
         expect(signedSalt()).toBe(DUMMY_CURRENT_SALT)
       })
 

@@ -23,7 +23,7 @@ import { DEFAULT_NEAR_RPC_URL, buildAuthPayload, forgetCurrentSalt, getCurrentSa
 import { DEFAULT_VERIFYING_CONTRACTS, MAX_INTENT_LIFETIME_MS } from './confidential-intent.js'
 import { dropIfDisposed, dropSession, readSession } from './confidential-session.js'
 import { MS_PER_SECOND } from './constants.js'
-import { findOptional } from './utils.js'
+import { findOptional, parseServiceUrl } from './utils.js'
 
 /** @typedef {import('@tetherto/wdk-wallet').IWalletAccount} IWalletAccount */
 /** @typedef {import('@tetherto/wdk-wallet').IWalletAccountReadOnly} IWalletAccountReadOnly */
@@ -97,7 +97,7 @@ function checkMsOption (value, name, max) {
  */
 export function validateConfidentialBalanceConfig (settings = {}) {
   const { sessionDeadlineMs, nonceSalt, maxIntentLifetimeMs, verifyingContracts, nearRpcUrl } = settings
-  if (nearRpcUrl !== undefined) checkNearRpcUrl(nearRpcUrl)
+  if (nearRpcUrl !== undefined) parseServiceUrl(nearRpcUrl, 'confidentialBalance.nearRpcUrl', true)
   checkMsOption(sessionDeadlineMs, 'sessionDeadlineMs', MAX_SESSION_DEADLINE_MS)
   checkMsOption(maxIntentLifetimeMs, 'maxIntentLifetimeMs', MAX_INTENT_LIFETIME_MS)
   if (verifyingContracts?.length === 0) {
@@ -106,31 +106,6 @@ export function validateConfidentialBalanceConfig (settings = {}) {
   }
   if (nonceSalt !== undefined && !/^[0-9a-f]{8}$/i.test(nonceSalt)) {
     throw new ValueError("The 'confidentialBalance.nonceSalt' option must be 8 hex characters, e.g. '0a0b0c0d'.")
-  }
-}
-
-/**
- * Checks the 'nearRpcUrl' option of the 'confidentialBalance' configuration.
- *
- * @param {string} nearRpcUrl - The configured JSON-RPC endpoint the intents.near salt is read from.
- * @returns {void} Nothing; returns if the url is a valid https url without credentials.
- * @throws {ValueError} If the url is not a valid https url.
- * @throws {ValueError} If the url contains credentials.
- */
-function checkNearRpcUrl (nearRpcUrl) {
-  let url
-  try {
-    url = new URL(nearRpcUrl)
-  } catch {
-    throw new ValueError("The 'confidentialBalance.nearRpcUrl' option must be a valid https url.")
-  }
-
-  if (url.protocol !== 'https:') {
-    throw new ValueError("The 'confidentialBalance.nearRpcUrl' option must be a valid https url.")
-  }
-
-  if (url.username || url.password) {
-    throw new ValueError("The 'confidentialBalance.nearRpcUrl' option must not contain credentials.")
   }
 }
 

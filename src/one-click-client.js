@@ -21,7 +21,7 @@ import { hex } from '@scure/base'
 
 import { MS_PER_SECOND } from './constants.js'
 import { NearIntentsErrorReason, OneClickApiError, OneClickRequestError, truncateBody } from './errors.js'
-import { asRecord, sleep, toIntegerOption } from './utils.js'
+import { asRecord, parseServiceUrl, sleep, toIntegerOption } from './utils.js'
 
 /** @typedef {import('./near-intents-swidge-protocol.js').OneClickQuoteRequest} OneClickQuoteRequest */
 /** @typedef {import('./near-intents-swidge-protocol.js').OneClickQuoteResponse} OneClickQuoteResponse */
@@ -459,22 +459,7 @@ export default class OneClickClient {
    * @throws {ValueError} If the base url contains credentials.
    */
   static normalizeBaseUrl (baseUrl) {
-    let url
-    try {
-      url = new URL(baseUrl)
-    } catch {
-      throw new ValueError("The 'baseUrl' option must be a valid http(s) url.")
-    }
-
-    if (url.protocol !== 'https:' && url.protocol !== 'http:') {
-      throw new ValueError("The 'baseUrl' option must be a valid http(s) url.")
-    }
-
-    if (url.username || url.password) {
-      throw new ValueError("The 'baseUrl' option must not contain credentials.")
-    }
-
-    return url.toString().replace(/\/+$/, '')
+    return parseServiceUrl(baseUrl, 'baseUrl', false).toString().replace(/\/+$/, '')
   }
 
   /**

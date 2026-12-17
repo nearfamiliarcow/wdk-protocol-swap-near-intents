@@ -281,7 +281,17 @@ async function confidentialBalance () {
   checkEqual(balances, [{ token: 'nep141:usdt.tether-token.near', amount: 5_000_000n }], 'balances')
 
   const [saltRead, auth, read] = calls.slice(first)
-  check(saltRead.url === NEAR_RPC_URL && saltRead.body.params.method_name === 'current_salt' && saltRead.body.params.account_id === 'intents.near', 'salt read of intents.near')
+  checkEqual(saltRead, {
+    method: 'POST',
+    url: NEAR_RPC_URL,
+    headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+    body: {
+      jsonrpc: '2.0',
+      id: 'wdk-near-intents-salt',
+      method: 'query',
+      params: { request_type: 'call_function', finality: 'final', account_id: 'intents.near', method_name: 'current_salt', args_base64: 'e30=' }
+    }
+  }, 'salt read of intents.near')
   checkEqual(read, { method: 'GET', url: `${BASE_URL}/v0/account/balances`, headers: { ...GET_HEADERS, Authorization: `Bearer ${DUMMY_ACCESS_TOKEN}` }, body: undefined }, 'balances request')
   check(auth.url === `${BASE_URL}/v0/auth/authenticate` && auth.body.signedData.standard === 'erc191', 'authentication request')
 
