@@ -540,7 +540,33 @@ Brief: Tyler's s7 brief, from `../docs-vs-code.md` (the docs vs code report of s
 | C106, M1 to M4 harness vs plan section 5 | added, outside the repo | Optional L10 (Tron-paid `createShieldDeposit`), L11 (Solana owner: private send in, `raw_ed25519` max. withdraw to Solana), L12 (private swap through WDK Core, `registerProtocol` and `getSwidgeProtocol`), L13 (BTC shield dry quotes, never live). Same gates, caps, stop rule and secret scan; `optional` command; prerequisites L10 after L4, L11 after L7, L12 after L5. Harness README maps every plan item and says where and why the order and amounts differ. |
 | C14, C30, C44, C55 undocumented | documented | README config row `confidentialBalance` with ranges and defaults (API-SPEC 4 defaults added), balances keep only `source: 'private'` entries (README; API-SPEC 11.2 had it), `useMaxAmount` on a shield (README, API-SPEC 5.3 and 11.8, JSDoc and d.ts of `toConfidentialBalance`), the token list read before the balance read when it is not cached (README step 1, API-SPEC 11.10 step 2). |
 | C97 `--config`, `--results` | documented | Harness README. |
-| C84 reasons reachable | done | `tests/error-reasons.test.js`: each of the 21 `NearIntentsErrorReason` values reached through a public method, plus a check that every enum value has a scenario. Every reason was already reached by a public-API test elsewhere (all throw sites are covered: none is in the coverage report's uncovered lines). Reasons no public call can reach: none. |
+| C84 reasons reachable | verified, no test added | Traced one by one: every one of the 21 `NearIntentsErrorReason` values already has a public-API test that asserts class, reason and message (table below), and every throw site of a reason is executed by the suite (none is in the coverage report's uncovered lines). A catalogue test with one more scenario per reason was written, then removed after the wdk-review-tests pass (R3: "merge test cases that cover the same scenario"; it repeated these tests with weaker assertions). Reasons no public call can reach: none. |
+
+Reason to test (file > test):
+
+| Reason | Test |
+|---|---|
+| `CHAIN_ID_READ_FAILED` | discovery > should throw a CHAIN_ID_READ_FAILED error when the EVM account's provider fails to return its chain id; quote-swidge (line 1665) |
+| `BALANCE_READ_FAILED` | swidge > should throw ProviderError for a raw error of a token balance read |
+| `NETWORK_FEE_ESTIMATE_FAILED` | swidge > should throw ProviderError for a raw error of a fee estimate |
+| `DEPOSIT_SEND_FAILED` | swidge > should throw SwidgeError DEPOSIT_SEND_FAILED with the swidge id for a TransferError of the deposit send |
+| `DEPOSIT_OUTCOME_UNKNOWN` | swidge > should throw ProviderError DEPOSIT_OUTCOME_UNKNOWN with the swidge id for %s of the deposit send |
+| `MISSING_TX_HASH` | swidge > should not report a deposit the wallet returned no hash for |
+| `NOT_A_CHAIN_TX_HASH` | swidge > should not report the UserOperation hash of an ERC-4337 account that pays the fee in the source token; should not report the relay transfer id of a Tron gas-free account |
+| `QUOTE_PROVIDER_ERROR` | quote-swidge > should wrap %s in a provider error |
+| `UNSUPPORTED_CHAIN` | discovery > should throw an UNSUPPORTED_CHAIN error for %s |
+| `UNSUPPORTED_TOKEN` | discovery > should throw an UNSUPPORTED_TOKEN error for %s |
+| `POLICY_VIOLATION` | quote-swidge > should throw a swidge error if a wallet policy denies the estimate |
+| `ACCOUNT_DISPOSED` | quote-swidge > should throw a swidge error if the account has been disposed |
+| `QUOTE_ALREADY_USED` | swidge > should throw QuoteAlreadyUsedError when a quote comes back with a used deposit address; confidential-spend > should throw a QuoteAlreadyUsedError for a deposit address this process already used, before the intent |
+| `QUOTE_EXPIRED` | swidge > should throw QuoteExpiredError QUOTE_EXPIRED for a quote at its deadline; confidential-spend > should throw a QuoteExpiredError 'QUOTE_EXPIRED' for a live quote past its deadline |
+| `QUOTE_STALE` | swidge > should throw QuoteExpiredError QUOTE_STALE for a quote signed more than maxQuoteAgeMs ago |
+| `NOT_FOUND` | discovery > should throw an error for HTTP %i without retrying (404) |
+| `RATE_LIMITED` | discovery > should throw an error for HTTP %i once the retries are used up (429) |
+| `INVALID_RESPONSE` | discovery > should throw an INVALID_RESPONSE error for a body that is not valid JSON; confidential-spend > should throw a QuoteVerificationError 'INVALID_RESPONSE' for a quote with a deposit memo |
+| `INTENT_SIGN_FAILED` | confidential-balance > should throw a ProviderError INTENT_SIGN_FAILED if the wallet fails to sign; confidential-spend > should throw a ProviderError 'INTENT_SIGN_FAILED' if the wallet fails to sign, and submit nothing |
+| `INTENT_OUTCOME_UNKNOWN` | confidential-spend > should throw a ProviderError 'INTENT_OUTCOME_UNKNOWN' with the id and the original as cause on a timeout, without a retry |
+| `SPEND_IN_PROGRESS` | confidential-spend > should throw a SwidgeError 'SPEND_IN_PROGRESS' for a second spend of the same owner, with zero requests |
 | M19 packed Bare run | verified | `npm run test:bare-packed` passes on Bare 1.40.0 (quote, swidge, status, session, balance, shield quote, spend and private send quote from the packed Bare entry). |
 | M24 `.env.example` | verified | Lists `NEAR_INTENTS_API_KEY` (empty) and `APP_NAME` (placeholder `your-app-name`, which the module treats as unset): the two variables the examples and tests read (`process.env` grep of `examples/`, `tests/`, `scripts/`, `src/`). No JWT or private key pattern in the tracked files. |
 | Code found wrong | none | Every WRONG item was a stale doc; no behaviour changed. |

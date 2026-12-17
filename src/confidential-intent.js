@@ -274,7 +274,7 @@ function checkTransfer (transfer, expected, correlationId) {
 
   if (fields.memo !== undefined && typeof fields.memo !== 'string') throw rejected('the transfer memo is not a string', correlationId)
   // A spend or private send carries no memo: 1Click documents none, and a memo the module cannot
-  // read must not ride along with the signature (red-team F9).
+  // read must not ride along with the signature.
   if (fields.memo !== undefined && fields.memo !== '') throw rejected(`the transfer has the memo '${fields.memo}': a spend carries no memo`, correlationId)
 
   if (fields.receiver_id !== expected.depositAddress) {
