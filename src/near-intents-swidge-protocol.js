@@ -29,7 +29,7 @@ import {
 
 import { DisposalError, ProviderErrorReason, TimeoutError } from '@tetherto/wdk-wallet'
 
-import OneClickClient from './one-click-client.js'
+import OneClickClient, { resolveFetch } from './one-click-client.js'
 import {
   NearIntentsErrorReason,
   OneClickApiError,
@@ -238,7 +238,7 @@ import {
  * @property {number} [quoteWaitingTimeMs] - How long 1Click waits for solver quotes, in ms, a non-negative integer (default: the 1Click default).
  * @property {boolean} [confidential] - True for confidential ('basic') swaps, false for public ones (default: true with 'apiKey', 'baseUrl' or 'quoteProvider', false otherwise).
  * @property {'EXACT_INPUT' | 'FLEX_INPUT'} [swapType] - The swap type of swidges with 'fromTokenAmount' (default: 'EXACT_INPUT').
- * @property {number} [timeoutMs] - The timeout of every 1Click request, in ms, a non-negative integer (default: 15000).
+ * @property {number} [timeoutMs] - The timeout of every 1Click request and of the NEAR RPC salt read of a sign-in, in ms, a non-negative integer (default: 15000).
  * @property {number} [retries] - The max. number of retries of a failed GET request, a non-negative integer (default: 2).
  * @property {number} [retryDelayMs] - The base delay of the exponential retry backoff, in ms, a non-negative integer (default: 300).
  * @property {number} [tokenCacheTtlMs] - How long the 1Click token list is cached, in ms, a non-negative integer (default: 600000).
@@ -1807,16 +1807,16 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
   }
 
   /**
-   * Returns the account, client, settings and method of a NEAR Confidential Balance request.
+   * Returns the account, client, settings, salt source and method of a NEAR Confidential Balance
+   * request.
    *
    * @private
    * @param {string} method - The calling public method, named in the errors.
    * @returns {ConfidentialRequest} The request context.
    */
   _confidentialRequest (method) {
-    const { fetch = (input, init) => globalThis.fetch(input, init), confidentialBalance = {} } = this._config
-    const saltSource = { fetch, cacheScope: this._cacheScope, timeoutMs: this._client.timeoutMs }
-    return { account: this._account, client: this._client, settings: confidentialBalance, saltSource, method }
+    const saltSource = { fetch: resolveFetch(this._config.fetch), cacheScope: this._cacheScope, timeoutMs: this._client.timeoutMs }
+    return { account: this._account, client: this._client, settings: this._config.confidentialBalance ?? {}, saltSource, method }
   }
 
   /**

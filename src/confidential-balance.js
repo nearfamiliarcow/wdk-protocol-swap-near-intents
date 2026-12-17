@@ -37,7 +37,8 @@ import { findOptional } from './utils.js'
 /** @typedef {import('./intents-nonce.js').SaltSource} SaltSource */
 
 /**
- * The bound account, the 1Click client and the settings of a NEAR Confidential Balance request.
+ * The bound account, the 1Click client, the settings and the salt source of a NEAR Confidential
+ * Balance request.
  *
  * @internal
  * @typedef {Object} ConfidentialRequest
@@ -264,7 +265,7 @@ export function activeSessionToken (account, scope) {
  * 'cacheSession' false, a new one), and keeps the entries with source 'private'.
  *
  * @internal
- * @param {ConfidentialRequest} request - The account, client, settings and calling method.
+ * @param {ConfidentialRequest} request - The account, client, settings, salt source and calling method.
  * @returns {Promise<ConfidentialBalanceEntry[]>} The tokens of the balance with their available amounts.
  */
 export async function readConfidentialBalances (request) {
@@ -277,7 +278,7 @@ export async function readConfidentialBalances (request) {
  * module.
  *
  * @internal
- * @param {ConfidentialRequest} request - The account, client, settings and calling method.
+ * @param {ConfidentialRequest} request - The account, client, settings, salt source and calling method.
  * @returns {Promise<BalanceRead>} The private balance entries and the access token.
  */
 export async function readBalancesWithSession ({ account, client, settings, saltSource, method }) {

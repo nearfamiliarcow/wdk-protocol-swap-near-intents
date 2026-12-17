@@ -187,7 +187,7 @@ export type NearIntentsSwidgeProtocolConfig = {
   confidential?: boolean
   /** The swap type of swidges with 'fromTokenAmount' (default: 'EXACT_INPUT'). */
   swapType?: 'EXACT_INPUT' | 'FLEX_INPUT'
-  /** The timeout of every 1Click request, in ms, a non-negative integer (default: 15000). */
+  /** The timeout of every 1Click request and of the NEAR RPC salt read of a sign-in, in ms, a non-negative integer (default: 15000). */
   timeoutMs?: number
   /** The max. number of retries of a failed GET request, a non-negative integer (default: 2). */
   retries?: number

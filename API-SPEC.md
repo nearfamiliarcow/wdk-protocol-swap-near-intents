@@ -411,7 +411,7 @@ Every option is optional. Invalid values throw `ValueError` from the constructor
 | `quoteWaitingTimeMs` | `number` | the 1Click default | How long 1Click waits for solver quotes. A non-negative integer. |
 | `confidential` | `boolean` | `true` on an authenticated path, `false` keyless | `true` for confidential (`'basic'`) swaps, `false` for public ones. |
 | `swapType` | `'EXACT_INPUT' \| 'FLEX_INPUT'` | `'EXACT_INPUT'` | The swap type of swidges with `fromTokenAmount`. |
-| `timeoutMs` | `number` | `15000` | Timeout of every 1Click request. A non-negative integer. Quotes add `quoteWaitingTimeMs`. |
+| `timeoutMs` | `number` | `15000` | Timeout of every 1Click request and of the NEAR RPC salt read of a sign-in. A non-negative integer. Quotes add `quoteWaitingTimeMs`. |
 | `retries` | `number` | `2` | Max. retries of a failed GET request. A non-negative integer. Quote and deposit-report requests are never retried. |
 | `retryDelayMs` | `number` | `300` | Base delay of the exponential retry backoff. A non-negative integer. |
 | `tokenCacheTtlMs` | `number` | `600000` (10 min) | How long the 1Click token list is cached. A non-negative integer. |

@@ -301,6 +301,18 @@ export function createTimeoutSignal (ms) {
 }
 
 /**
+ * Returns the fetch implementation requests are sent with: the custom one if given, else a
+ * function that calls the global fetch at request time.
+ *
+ * @internal
+ * @param {FetchFunction} [customFetch] - The configured fetch implementation, if any.
+ * @returns {FetchFunction} The fetch implementation to send requests with.
+ */
+export function resolveFetch (customFetch) {
+  return customFetch ?? ((input, init) => globalThis.fetch(input, init))
+}
+
+/**
  * Sends a request and reads its body as text. Settles as soon as the abort signal of `init`
  * fires, even with a fetch implementation that ignores the signal.
  *
@@ -417,7 +429,7 @@ export default class OneClickClient {
     this.retryDelayMs = toIntegerOption(config.retryDelayMs, 'retryDelayMs') ?? DEFAULT_RETRY_DELAY_MS
 
     this.#apiKey = apiKey?.trim()
-    this.#fetch = customFetch ?? ((input, init) => globalThis.fetch(input, init))
+    this.#fetch = resolveFetch(customFetch)
     this.#keyFingerprint = this.#apiKey === undefined ? '' : hex.encode(sha256(new TextEncoder().encode(FINGERPRINT_DOMAIN + this.#apiKey)))
   }
 

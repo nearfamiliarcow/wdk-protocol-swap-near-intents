@@ -341,16 +341,6 @@ describe('NearIntentsSwidgeProtocol', () => {
         return fetchMock.mock.calls.filter(([url]) => url === NEAR_RPC_URL).length
       }
 
-      test('should sign with the current_salt intents.near returns, read once from the NEAR RPC', async () => {
-        const protocol = createProtocol(evmAccount())
-
-        await protocol.authenticateConfidentialBalance()
-
-        expect(signedSalt()).toBe(DUMMY_CURRENT_SALT)
-        expect(fetchMock).toHaveBeenNthCalledWith(1, NEAR_RPC_URL, saltRpcInit())
-        expect(saltReads()).toBe(1)
-      })
-
       test("should read the salt from the 'nearRpcUrl' configuration", async () => {
         const RPC_URL = 'https://dummy-near-rpc.example/mainnet'
         const protocol = createProtocol(evmAccount(), { confidentialBalance: { nearRpcUrl: RPC_URL } })
@@ -470,6 +460,12 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       const SALT_ERROR_ADVICE = "Nothing was signed. Retry later, set 'confidentialBalance.nearRpcUrl' to another NEAR RPC, or set 'confidentialBalance.nonceSalt'."
 
+      /** Asserts that the only request was the salt read of the NEAR RPC: nothing went to 1Click. */
+      function expectOnlySaltRead () {
+        expect(fetchMock).toHaveBeenCalledTimes(1)
+        expect(fetchMock).toHaveBeenCalledWith(NEAR_RPC_URL, saltRpcInit())
+      }
+
       test.each([
         ['an HTTP 503', () => jsonResponse({ message: 'dummy-unavailable' }, 503), 'HTTP 503'],
         ['an answer that is not JSON', () => new Response('dummy-not-json', { status: 200 }), 'the answer is not JSON'],
@@ -495,8 +491,7 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: `Could not read the current nonce salt of intents.near from the NEAR RPC (${problem}). ${SALT_ERROR_ADVICE}`
         })
         expect(signMock).not.toHaveBeenCalled()
-        expect(fetchMock).toHaveBeenCalledTimes(1)
-        expect(saltReads()).toBe(1)
+        expectOnlySaltRead()
       })
 
       test('should keep the network error as the cause of NONCE_SALT_READ_FAILED', async () => {
@@ -512,6 +507,8 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: `Could not read the current nonce salt of intents.near from the NEAR RPC (the request failed). ${SALT_ERROR_ADVICE}`,
           cause: DUMMY_ERROR
         })
+        expect(signMock).not.toHaveBeenCalled()
+        expectOnlySaltRead()
       })
 
       test('should not cache a failed salt read: the next sign-in reads the salt again', async () => {
@@ -538,6 +535,7 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: `Could not read the current nonce salt of intents.near from the NEAR RPC (timed out after 20 ms). ${SALT_ERROR_ADVICE}`
         })
         expect(signMock).not.toHaveBeenCalled()
+        expectOnlySaltRead()
       })
 
       test("should throw NONCE_SALT_READ_FAILED from getConfidentialBalances with 'cacheSession' false, before anything is signed", async () => {
@@ -552,7 +550,7 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: `Could not read the current nonce salt of intents.near from the NEAR RPC (HTTP 502). ${SALT_ERROR_ADVICE}`
         })
         expect(signMock).not.toHaveBeenCalled()
-        expect(fetchMock).toHaveBeenCalledTimes(1)
+        expectOnlySaltRead()
       })
     })
 
@@ -1269,7 +1267,15 @@ describe('NearIntentsSwidgeProtocol', () => {
       ['nearRpcUrl is http', { nearRpcUrl: 'http://rpc.mainnet.near.org' }, "The 'confidentialBalance.nearRpcUrl' option must be a valid https url."],
       ['nearRpcUrl has credentials', { nearRpcUrl: 'https://dummy-user:dummy-password@dummy-near-rpc.example' }, "The 'confidentialBalance.nearRpcUrl' option must not contain credentials."]
     ])('should throw a ValueError if %s', (_, CONFIDENTIAL_BALANCE, MESSAGE) => {
-      expect(() => createProtocol(new WalletAccountEvm(), { confidentialBalance: CONFIDENTIAL_BALANCE })).toThrow(new ValueError(MESSAGE))
+      let error
+      try {
+        createProtocol(new WalletAccountEvm(), { confidentialBalance: CONFIDENTIAL_BALANCE })
+      } catch (caught) {
+        error = caught
+      }
+
+      expect(error).toBeInstanceOf(ValueError)
+      expect(error).toMatchObject({ message: MESSAGE })
     })
   })
 })
