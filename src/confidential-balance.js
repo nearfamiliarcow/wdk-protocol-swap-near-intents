@@ -19,7 +19,7 @@ import { DisposalError, NoSuchElementError } from '@tetherto/wdk-wallet'
 
 import { ConfidentialSwapError, ConfidentialSwapErrorReason, OneClickApiError, copyApiDetails, mapAuthRejection } from './errors.js'
 import { getOwner, getSigningStandard, hasSigningStandard, signPayload } from './confidential-signers.js'
-import { DEFAULT_NEAR_RPC_URL, buildAuthPayload, forgetCurrentSalt, getCurrentSalt } from './intents-nonce.js'
+import { MAX_NEAR_RPC_URLS, buildAuthPayload, forgetCurrentSalt, getCurrentSalt, nearRpcUrlsOf } from './intents-nonce.js'
 import { DEFAULT_VERIFYING_CONTRACTS, MAX_INTENT_LIFETIME_MS } from './confidential-intent.js'
 import { dropIfDisposed, dropSession, readSession } from './confidential-session.js'
 import { MS_PER_SECOND } from './constants.js'
@@ -92,12 +92,18 @@ function checkMsOption (value, name, max) {
  * @throws {ValueError} If 'nonceSalt' is not 8 hex characters.
  * @throws {ValueError} If 'maxIntentLifetimeMs' is not an integer from 1 to 345600000.
  * @throws {ValueError} If 'verifyingContracts' is empty.
- * @throws {ValueError} If 'nearRpcUrl' is not a valid https url.
- * @throws {ValueError} If 'nearRpcUrl' contains credentials.
+ * @throws {ValueError} If 'nearRpcUrl' is an empty list or lists more than 5 urls.
+ * @throws {ValueError} If 'nearRpcUrl' is, or lists, a url that is not a valid https url.
+ * @throws {ValueError} If 'nearRpcUrl' is, or lists, a url that contains credentials.
  */
 export function validateConfidentialBalanceConfig (settings = {}) {
   const { sessionDeadlineMs, nonceSalt, maxIntentLifetimeMs, verifyingContracts, nearRpcUrl } = settings
-  if (nearRpcUrl !== undefined) parseServiceUrl(nearRpcUrl, 'confidentialBalance.nearRpcUrl', true)
+  if (Array.isArray(nearRpcUrl) && (nearRpcUrl.length === 0 || nearRpcUrl.length > MAX_NEAR_RPC_URLS)) {
+    throw new ValueError(`The 'confidentialBalance.nearRpcUrl' option must be an https url or a list of 1 to ${MAX_NEAR_RPC_URLS} https urls.`)
+  }
+  if (nearRpcUrl !== undefined) {
+    for (const url of nearRpcUrlsOf(nearRpcUrl)) parseServiceUrl(url, 'confidentialBalance.nearRpcUrl', true)
+  }
   checkMsOption(sessionDeadlineMs, 'sessionDeadlineMs', MAX_SESSION_DEADLINE_MS)
   checkMsOption(maxIntentLifetimeMs, 'maxIntentLifetimeMs', MAX_INTENT_LIFETIME_MS)
   if (verifyingContracts?.length === 0) {
@@ -132,7 +138,7 @@ export async function getConfidentialOwner (account, method) {
  * User-Session access token. Stores nothing but the salt cache.
  *
  * The nonce salt is 'nonceSalt' if set; otherwise the current salt of intents.near, read from
- * the NEAR RPC ('nearRpcUrl') before anything is signed and cached for 5 minutes. A refused
+ * the NEAR RPCs ('nearRpcUrl', tried in order) before anything is signed and cached for 5 minutes. A refused
  * sign-in drops the cached salt, so the next sign-in reads it again.
  *
  * @internal
@@ -151,8 +157,8 @@ export async function openConfidentialSession ({ account, client, settings, salt
   }
 
   const owner = await getConfidentialOwner(signer, method)
-  const rpcUrl = settings.nearRpcUrl ?? DEFAULT_NEAR_RPC_URL
-  const salt = settings.nonceSalt ?? await getCurrentSalt(saltSource, rpcUrl)
+  const rpcUrls = nearRpcUrlsOf(settings.nearRpcUrl)
+  const salt = settings.nonceSalt ?? await getCurrentSalt(saltSource, rpcUrls)
   const startMs = Date.now()
   const payload = buildAuthPayload({
     signerId: owner.accountId,
@@ -168,7 +174,7 @@ export async function openConfidentialSession ({ account, client, settings, salt
     token = await client.authenticate(signedData)
   } catch (error) {
     const mapped = mapAuthRejection(error)
-    if (mapped !== error && settings.nonceSalt === undefined) forgetCurrentSalt(saltSource, rpcUrl)
+    if (mapped !== error && settings.nonceSalt === undefined) forgetCurrentSalt(saltSource, rpcUrls)
     throw mapped
   }
 
