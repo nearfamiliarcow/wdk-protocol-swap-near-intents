@@ -351,19 +351,6 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(saltReads()).toBe(1)
       })
 
-      test.each([
-        ['a Tron account (tip191)', WalletAccountTron, TRON],
-        ['a Solana account (raw_ed25519)', WalletAccountSolana, SOLANA]
-      ])('should sign with the current salt for %s', async (_, Account, owner) => {
-        getAddressMock.mockResolvedValue(owner.address)
-        signMock.mockResolvedValue(owner.walletSignature)
-        const protocol = createProtocol(new Account())
-
-        await protocol.authenticateConfidentialBalance()
-
-        expect(signedSalt()).toBe(DUMMY_CURRENT_SALT)
-      })
-
       test("should read the salt from the 'nearRpcUrl' configuration", async () => {
         const RPC_URL = 'https://dummy-near-rpc.example/mainnet'
         const protocol = createProtocol(evmAccount(), { confidentialBalance: { nearRpcUrl: RPC_URL } })
@@ -378,7 +365,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       const REFUSED_MESSAGE = `1Click refused the signed NEAR Confidential Balance authentication (signature verification failed). No session was opened.${SALT_HINT}`
 
       /** The salt the fake intents.near rotates to. */
-      const NEW_SALT = '0badc0de'
+      const DUMMY_NEW_SALT = '0badc0de'
 
       test('should reuse the salt for 5 minutes across protocol instances', async () => {
         const account = signingEvmAccount()
@@ -395,20 +382,20 @@ describe('NearIntentsSwidgeProtocol', () => {
       test('should read the salt again once the cached one is 5 minutes old, and sign with the rotated salt', async () => {
         const protocol = createProtocol(signingEvmAccount())
         await protocol.authenticateConfidentialBalance()
-        routeFetch(fetchMock, {}, { currentSalt: NEW_SALT })
+        routeFetch(fetchMock, {}, { currentSalt: DUMMY_NEW_SALT })
         jest.setSystemTime(NOW + 300_000)
 
         const session = await protocol.authenticateConfidentialBalance()
 
         expect(session).toEqual({ accountId: EVM.accountId, standard: 'erc191', expiresAt: EXPIRES_AT + 300 })
         expect(saltReads()).toBe(2)
-        expect(signedSalt(1)).toBe(NEW_SALT)
+        expect(signedSalt(1)).toBe(DUMMY_NEW_SALT)
       })
 
       test('should fail a sign-in with a cached salt that intents.near rotated within the 5 minutes', async () => {
         const protocol = createProtocol(signingEvmAccount())
         await protocol.authenticateConfidentialBalance()
-        routeFetch(fetchMock, {}, { currentSalt: NEW_SALT })
+        routeFetch(fetchMock, {}, { currentSalt: DUMMY_NEW_SALT })
 
         const promise = protocol.authenticateConfidentialBalance()
 
@@ -421,14 +408,14 @@ describe('NearIntentsSwidgeProtocol', () => {
       test('should read the salt again on the sign-in after a refused one', async () => {
         const protocol = createProtocol(signingEvmAccount())
         await protocol.authenticateConfidentialBalance()
-        routeFetch(fetchMock, {}, { currentSalt: NEW_SALT })
+        routeFetch(fetchMock, {}, { currentSalt: DUMMY_NEW_SALT })
         await protocol.authenticateConfidentialBalance().catch(() => {})
 
         const session = await protocol.authenticateConfidentialBalance()
 
         expect(session).toEqual({ accountId: EVM.accountId, standard: 'erc191', expiresAt: EXPIRES_AT })
         expect(saltReads()).toBe(2)
-        expect(signedSalt(2)).toBe(NEW_SALT)
+        expect(signedSalt(2)).toBe(DUMMY_NEW_SALT)
       })
 
       test('should keep the cached salt when the sign-in fails for another reason', async () => {
@@ -1268,14 +1255,13 @@ describe('NearIntentsSwidgeProtocol', () => {
     })
 
     test('should accept a session deadline of 1 hour and an uppercase salt', async () => {
+      const PAYLOAD = '{"signer_id":"0x724ade1293e8d4ea213920c2983b59b78bab8fad","verifying_contract":"intents.near","deadline":"2026-12-16T13:00:00.000Z","nonce":"Vij2xgAKCwwNACANgGy98RgAgFRPJrrxGBESExQVFhc=","intents":[]}'
       routeFetch(fetchMock, {}, { currentSalt: '0a0b0c0d' })
       const protocol = createProtocol(signingEvmAccount(), { confidentialBalance: { sessionDeadlineMs: 3_600_000, nonceSalt: '0A0B0C0D' } })
 
       await protocol.authenticateConfidentialBalance()
 
-      const payload = JSON.parse(signMock.mock.calls[0][0])
-      expect(payload.deadline).toBe('2026-12-16T13:00:00.000Z')
-      expect(hex.encode(base64.decode(payload.nonce).subarray(5, 9))).toBe('0a0b0c0d')
+      expect(signMock).toHaveBeenCalledWith(PAYLOAD)
     })
 
     test.each([

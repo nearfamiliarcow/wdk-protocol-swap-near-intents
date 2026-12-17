@@ -111,7 +111,7 @@ export function validateConfidentialBalanceConfig (settings = {}) {
 /**
  * Checks the 'nearRpcUrl' option of the 'confidentialBalance' configuration.
  *
- * @param {string} nearRpcUrl - The NEAR RPC url.
+ * @param {string} nearRpcUrl - The configured JSON-RPC endpoint the intents.near salt is read from.
  * @returns {void} Nothing; returns if the url is a valid https url without credentials.
  * @throws {ValueError} If the url is not a valid https url.
  * @throws {ValueError} If the url contains credentials.

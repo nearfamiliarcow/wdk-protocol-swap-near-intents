@@ -948,7 +948,7 @@ authenticateConfidentialBalance (): Promise<ConfidentialSession>
 
 Reads the current salt of `intents.near` for the payload nonce (unless `nonceSalt` is set; see below), signs a sign-in payload with `account.sign(payload)` and exchanges it at `POST /v0/auth/authenticate` for a User-Session access token. Never retried. With `cacheSession` (default) the token is kept for the account (11.5); with `cacheSession: false` it is dropped at once. Returns the owner id, the signing standard and the expiry; never the token.
 
-The salt read is one read-only NEAR RPC call through the configured `fetch`: `POST nearRpcUrl` with the JSON-RPC method `query`, `request_type: 'call_function'`, `finality: 'final'`, `account_id: 'intents.near'`, `method_name: 'current_salt'`, `args_base64: 'e30='`. The answer's `result.result` bytes must decode to a JSON string of 8 lowercase hex characters. It uses the `timeoutMs` of the instance and is never retried. The salt is cached in memory for 5 minutes per `fetch` function and `nearRpcUrl`, shared by every protocol instance with the same pair; a failed read is not cached; a refused sign-in (`CONFIDENTIAL_AUTH_REJECTED`) drops the cached salt so the next sign-in reads it again. There is no built-in fallback salt: the contract rotates its salt, and a stale one makes every sign-in fail.
+The salt read is one read-only NEAR RPC call through the configured `fetch`: `POST nearRpcUrl` (headers `Accept` and `Content-Type: application/json`) with the JSON-RPC id `'wdk-near-intents-salt'`, the method `query`, `request_type: 'call_function'`, `finality: 'final'`, `account_id: 'intents.near'`, `method_name: 'current_salt'`, `args_base64: 'e30='`. The answer's `result.result` bytes must decode to a JSON string of 8 lowercase hex characters. It uses the `timeoutMs` of the instance and is never retried. The salt is cached in memory for 5 minutes per `fetch` function and `nearRpcUrl`, shared by every protocol instance with the same pair; a failed read is not cached; a refused sign-in (`CONFIDENTIAL_AUTH_REJECTED`) drops the cached salt so the next sign-in reads it again. There is no built-in fallback salt: the contract rotates its salt, and a stale one makes every sign-in fail.
 
 | Error | When |
 |---|---|
@@ -1116,7 +1116,7 @@ The inherited `swap` and `bridge` map only base options into `swidge`; `toConfid
 
 | Request | Auth | Retry |
 |---|---|---|
-| NEAR RPC `POST nearRpcUrl` `{ jsonrpc: '2.0', method: 'query', params: { request_type: 'call_function', finality: 'final', account_id: 'intents.near', method_name: 'current_salt', args_base64: 'e30=' } }`, before a sign-in with no cached salt, unless `nonceSalt` is set | none; no API key, token or account data is sent | never |
+| NEAR RPC `POST nearRpcUrl` `{ jsonrpc: '2.0', id: 'wdk-near-intents-salt', method: 'query', params: { request_type: 'call_function', finality: 'final', account_id: 'intents.near', method_name: 'current_salt', args_base64: 'e30=' } }`, before a sign-in with no cached salt, unless `nonceSalt` is set | none; no API key, token or account data is sent | never |
 | `POST /v0/auth/authenticate` `{ signedData }` | none needed; `X-API-Key` is sent when `apiKey` is set | never |
 | `GET /v0/account/balances` | `Authorization: Bearer <access token>`; `X-API-Key` when `apiKey` is set | within `retries` |
 | `POST /v0/quote` (shield, spend preview) | `X-API-Key` when `apiKey` is set; `Authorization: Bearer <access token>` when the account has a valid session | never |

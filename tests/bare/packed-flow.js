@@ -69,10 +69,10 @@ const DUMMY_INTENT_HASH = 'dummy-intent-hash'
 const NEAR_RPC_URL = 'https://rpc.mainnet.near.org'
 
 /** The current salt of the fake intents.near (mainnet's on 2026-12-17). */
-const CURRENT_SALT = '252812b3'
+const DUMMY_CURRENT_SALT = '252812b3'
 
 /** The first bytes of a versioned intents nonce, as hex: magic 5628f6c6, version 0, the current salt. */
-const VERSIONED_NONCE_HEADER = `5628f6c600${CURRENT_SALT}`
+const VERSIONED_NONCE_HEADER = `5628f6c600${DUMMY_CURRENT_SALT}`
 
 /** The bytes of VERSIONED_NONCE_HEADER. */
 const NONCE_HEADER_BYTES = hex.decode(VERSIONED_NONCE_HEADER)
@@ -201,7 +201,7 @@ async function fakeFetch (url, init = {}) {
 
   let result = { message: 'dummy-not-found' }
   let status = 200
-  if (body?.jsonrpc === '2.0') result = { jsonrpc: '2.0', id: body.id, result: { result: Array.from(new TextEncoder().encode(JSON.stringify(CURRENT_SALT))), logs: [] } }
+  if (body?.jsonrpc === '2.0') result = { jsonrpc: '2.0', id: body.id, result: { result: Array.from(new TextEncoder().encode(JSON.stringify(DUMMY_CURRENT_SALT))), logs: [] } }
   else if (pathname.endsWith('/v0/auth/authenticate') && !signedByOwnerWithCurrentSalt(body.signedData)) {
     result = { message: 'signature verification failed' }
     status = 401

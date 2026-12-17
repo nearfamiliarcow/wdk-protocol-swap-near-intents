@@ -19,7 +19,7 @@ import { base64, hex } from '@scure/base'
 import { ProviderError } from '@tetherto/wdk-wallet/protocols'
 
 import { NearIntentsErrorReason } from './errors.js'
-import { createTimeoutSignal } from './one-click-client.js'
+import { createTimeoutSignal, fetchUntilAborted } from './one-click-client.js'
 import { asRecord } from './utils.js'
 
 /** @typedef {import('./token-registry.js').CacheScope} CacheScope */
@@ -103,12 +103,8 @@ export const DEFAULT_NEAR_RPC_URL = 'https://rpc.mainnet.near.org'
 
 // 5 minutes, as the SaltManager of intents-sdk.
 
-/**
- * How long a salt read from intents.near is reused, in ms (5 minutes).
- *
- * @internal
- */
-export const SALT_TTL_MS = 300_000
+/** How long a salt read from intents.near is reused, in ms (5 minutes). */
+const SALT_TTL_MS = 300_000
 
 // A JSON string of 8 hex characters is 10 bytes; anything far longer is not a salt.
 
@@ -199,14 +195,13 @@ function decodeSaltResult (body) {
  * Reads the current salt of intents.near: a read-only NEAR RPC 'call_function' of the view
  * 'current_salt' at final finality. Sends one request, never retried; signs nothing.
  *
- * @internal
  * @param {typeof fetch} fetch - The fetch function to call the NEAR RPC with.
- * @param {string} rpcUrl - The NEAR RPC url.
+ * @param {string} rpcUrl - The JSON-RPC endpoint the view call is posted to: 'nearRpcUrl', or the default NEAR RPC.
  * @param {number} timeoutMs - The timeout of the request, in ms.
  * @returns {Promise<string>} The salt, 8 lowercase hex characters.
  * @throws {ProviderError} If the NEAR RPC cannot be reached, times out, fails or returns no salt of 8 hex characters (reason NONCE_SALT_READ_FAILED).
  */
-export async function fetchCurrentSalt (fetch, rpcUrl, timeoutMs) {
+async function fetchCurrentSalt (fetch, rpcUrl, timeoutMs) {
   const init = {
     method: 'POST',
     headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
@@ -221,19 +216,9 @@ export async function fetchCurrentSalt (fetch, rpcUrl, timeoutMs) {
   const { signal, clear } = createTimeoutSignal(timeoutMs)
   let status, text
   try {
-    const aborted = new Promise((resolve, reject) => {
-      signal.addEventListener('abort', () => reject(signal.reason), { once: true })
-    })
-    const exchange = (async () => {
-      const response = await fetch(rpcUrl, { ...init, signal })
-      return { status: response.status, text: await response.text() }
-    })()
-    // The loser of the race settles later; keep its rejection from going unhandled.
-    aborted.catch(() => {})
-    exchange.catch(() => {})
-    const answer = /** @type {{ status: number, text: string }} */ (await Promise.race([exchange, aborted]))
-    status = answer.status
-    text = answer.text
+    const { response, responseText } = await fetchUntilAborted(fetch, rpcUrl, { ...init, signal })
+    status = response.status
+    text = responseText
   } catch (cause) {
     throw saltReadError(signal.aborted ? `timed out after ${timeoutMs} ms` : 'the request failed', cause)
   } finally {
@@ -260,18 +245,17 @@ export async function fetchCurrentSalt (fetch, rpcUrl, timeoutMs) {
  *
  * @internal
  * @param {SaltSource} source - The fetch, cache scope and timeout of the read.
- * @param {string} rpcUrl - The NEAR RPC url.
- * @param {() => number} [now] - The clock, in ms since epoch (default: Date.now).
+ * @param {string} rpcUrl - The JSON-RPC endpoint the view call is posted to, also the cache key within the scope.
  * @returns {Promise<string>} The salt, 8 lowercase hex characters.
  * @throws {ProviderError} If the salt is not cached and cannot be read (reason NONCE_SALT_READ_FAILED).
  */
-export async function getCurrentSalt ({ fetch, cacheScope, timeoutMs }, rpcUrl, now = Date.now) {
+export async function getCurrentSalt ({ fetch, cacheScope, timeoutMs }, rpcUrl) {
   const scope = saltCacheOf(cacheScope)
   const cached = scope.get(rpcUrl)
-  if (cached !== undefined && now() < cached.expiresAtMs) return cached.salt
+  if (cached !== undefined && Date.now() < cached.expiresAtMs) return cached.salt
 
   const salt = await fetchCurrentSalt(fetch, rpcUrl, timeoutMs)
-  scope.set(rpcUrl, { salt, expiresAtMs: now() + SALT_TTL_MS })
+  scope.set(rpcUrl, { salt, expiresAtMs: Date.now() + SALT_TTL_MS })
   return salt
 }
 
@@ -281,7 +265,7 @@ export async function getCurrentSalt ({ fetch, cacheScope, timeoutMs }, rpcUrl, 
  *
  * @internal
  * @param {SaltSource} source - The cache scope of the salt.
- * @param {string} rpcUrl - The NEAR RPC url.
+ * @param {string} rpcUrl - The JSON-RPC endpoint whose cached salt is dropped.
  * @returns {void} Nothing; the salt is no longer cached.
  */
 export function forgetCurrentSalt ({ cacheScope }, rpcUrl) {

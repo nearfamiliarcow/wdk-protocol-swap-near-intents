@@ -301,6 +301,37 @@ export function createTimeoutSignal (ms) {
 }
 
 /**
+ * Sends a request and reads its body as text. Settles as soon as the abort signal of `init`
+ * fires, even with a fetch implementation that ignores the signal.
+ *
+ * @internal
+ * @param {FetchFunction} fetch - The fetch implementation to send the request with.
+ * @param {string} url - The url of the request.
+ * @param {RequestInit} init - The request, with the abort signal that ends the wait.
+ * @returns {Promise<HttpExchange>} The response and its body, as text.
+ * @throws {unknown} The fetch error, or the signal's reason once it aborts.
+ */
+export async function fetchUntilAborted (fetch, url, init) {
+  const signal = /** @type {AbortSignal} */ (init.signal)
+  const aborted = new Promise((resolve, reject) => {
+    if (signal.aborted) reject(signal.reason)
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+  })
+
+  const exchange = (async () => {
+    const response = await fetch(url, init)
+    const responseText = await response.text()
+    return { response, responseText }
+  })()
+
+  // The loser of the race settles later; keep its rejection from going unhandled.
+  aborted.catch(() => {})
+  exchange.catch(() => {})
+
+  return /** @type {HttpExchange} */ (await Promise.race([exchange, aborted]))
+}
+
+/**
  * A fetch-based client for the NEAR Intents 1Click API. Handles the base url, the
  * 'X-API-Key' header, timeouts, bounded GET retries and typed errors. Requests without an API
  * key are keyless; POST requests are never retried.
@@ -661,22 +692,7 @@ export default class OneClickClient {
     let status, text, retryAfter
 
     try {
-      const aborted = new Promise((resolve, reject) => {
-        if (signal.aborted) reject(signal.reason)
-        signal.addEventListener('abort', () => reject(signal.reason), { once: true })
-      })
-
-      const exchange = (async () => {
-        const response = await this.#fetch(url, init)
-        const responseText = await response.text()
-        return { response, responseText }
-      })()
-
-      // The loser of the race settles later; keep its rejection from going unhandled.
-      aborted.catch(() => {})
-      exchange.catch(() => {})
-
-      const { response, responseText } = /** @type {HttpExchange} */ (await Promise.race([exchange, aborted]))
+      const { response, responseText } = await fetchUntilAborted(this.#fetch, url, init)
 
       status = response.status
       text = responseText
