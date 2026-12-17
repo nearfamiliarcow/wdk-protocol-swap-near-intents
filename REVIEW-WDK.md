@@ -311,6 +311,16 @@ What this means for the module: `getSwidgeStatus(id)` and `waitForCompletion(id)
 
 Status: README and API-SPEC wording still to be changed after the mainnet run finishes and we know whether spend status behaves the same. A question for 1Click about the 404 is open (Tyler sends it). The offline fake used to walk every status to success, which hid this; the harness fake now answers 404 forever.
 
+## Mainnet finding: spend intent deadline (2026-12-17, harness test T4)
+
+For reviewers. The first live spend (withdraw of 3 USDT from a Solana owner's NEAR Confidential Balance to USDC on Base) stopped before signing with `CONFIDENTIAL_INTENT_REJECTED`: the intent 1Click generated was due 2026-12-20T18:41:45.868Z, about 72 hours out, and the module's `maxIntentLifetimeMs` cap was 10 minutes (max 1 hour). Nothing was signed or sent. Correlation id 9fd2fcdd-e105-4173-93c7-782c3ccbfc0c; triage `../triage-T4-intent-deadline.md`.
+
+What 1Click returned: the quote deadline, the payload deadline and the deadline field of the nonce are the same time. The module requested a 30 minute deadline, and the returned quote deadline is that plus exactly 72 hours, to the millisecond. The 72 hours are inferred from these exact timestamps, not documented: the OpenAPI spec says nothing about extending the deadline for CONFIDENTIAL_INTENTS, `/v0/generate-intent` takes no deadline field, and the harness did not store `quoteRequest.deadline`. The NEAR Intents docs (Agent API sign-intent rules) say 1Click writes up to 96 hours into the payloads it generates.
+
+What the module does now (branch fix/nonce-salt, see "Intent deadline fix" in `PLAN-AUDIT.md`): `maxIntentLifetimeMs` defaults to and allows up to 345600000 (96 hours); the intent deadline still must not be after the quote deadline; the nonce deadline must not be after the payload deadline (red-team F8); `CONFIDENTIAL_SIGNATURE_REJECTED` and `INTENT_OUTCOME_UNKNOWN` carry `intentDeadline`. Price freshness stays with `maxQuoteAgeMs` (default 2 minutes), checked again after generate-intent and before the signature.
+
+Accepted risk (Tyler's decision): 1Click can execute a signed spend intent until its deadline, about 72 hours, bounded to the quoted swap: the quoted input to the one-time deposit address, the output to the quote's recipient, a refund to `refundTo`, and the quote's `minAmountOut` as price floor. The short retry window the 10-minute cap gave after an ambiguous submit (red-team F4) is now up to 72 hours; the errors name the deadline and tell the caller to check `getSwidgeStatus` before a new quote. Open: the live retest of T4, T8 (cannot run against a 72 hour deadline), the question to 1Click, and the optional "unresolved intent" guard.
+
 ## Cannot comply
 
 These rules cannot be met without breaking a hard safety rule. The safety rule is kept; each item goes to Tether as a question.

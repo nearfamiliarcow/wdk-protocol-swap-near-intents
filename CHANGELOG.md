@@ -87,7 +87,7 @@ Fixes of the pre-release security review of NEAR Confidential Balance. No versio
   - A payload that repeats a key in any object, at any depth (checked on the raw string, not with `JSON.parse`, which keeps the last copy).
   - A payload with any byte before its opening or after its closing brace, or a `\u` escape.
   - A deadline that is not strict RFC 3339 UTC (`YYYY-MM-DDTHH:MM:SS[.fraction]Z`): RFC 1123, offsets, local times and hour 24 are refused.
-  - A deadline more than `confidentialBalance.maxIntentLifetimeMs` after now (new setting, default 600000, an integer from 1 to 3600000; it still must not be after the quote deadline).
+  - A deadline more than `confidentialBalance.maxIntentLifetimeMs` after now (new setting; it still must not be after the quote deadline). Default and range changed after mainnet T4, see Fixed.
   - A nonce without the versioned nonce magic `5628f6c6` and version 0.
   - A transfer memo that is not empty.
 - New setting `confidentialBalance.verifyingContracts` (default `['intents.near', 'intents.far']`; set one to pin it; an empty list throws `ValueError`). The default is pinned after the first signed spend on mainnet (live test L4). New type `ConfidentialVerifyingContract`.
@@ -105,6 +105,10 @@ Fixes of the pre-release security review of NEAR Confidential Balance. No versio
 - `confidentialBalance.nonceSalt` no longer has a default: set, it is used as is and the NEAR RPC is not called. Migrate: if you set `nonceSalt: 'e110f317'`, remove it.
 - If the salt cannot be read, the sign-in throws `ProviderError` with the new reason `NONCE_SALT_READ_FAILED` before anything is signed. There is no fallback salt. Retry, set `nearRpcUrl` to another NEAR RPC, or set `nonceSalt`.
 - A sign-in refused as `signature verification failed` or `invalid salt` now says why it may have happened: a stale nonce salt, or a signer that `intents.near` does not know or has locked.
+- Every NEAR Confidential Balance spend failed before signing with `CONFIDENTIAL_INTENT_REJECTED` ("more than 600000 ms from now"): for a spend, 1Click sets the quote deadline to the requested deadline plus 72 hours and writes it into the intent it generates (mainnet T4, 2026-12-17). `confidentialBalance.maxIntentLifetimeMs` now defaults to 345600000 (96 hours, was 600000) and accepts up to 345600000 (was 3600000). The intent deadline still must not be after the quote deadline. Migrate: if you set `maxIntentLifetimeMs`, remove it or raise it above 1Click's deadline, or every spend stays refused.
+- The spend intent check also refuses a nonce whose deadline (bytes 9 to 16, nanoseconds) is after the payload deadline.
+- `CONFIDENTIAL_SIGNATURE_REJECTED` and `INTENT_OUTCOME_UNKNOWN` carry the new field `intentDeadline` (`IntentErrorDetails`), the payload deadline, and name it in the message: 1Click can still execute the signed intent until then.
+- `maxQuoteAgeMs` (default 120000, unchanged) is documented as the price freshness check of a spend: the module checks it again after generate-intent and signs nothing older. Set it lower for tighter pricing. `deadlineMs` documents the 72 hours 1Click adds for a spend.
 
 ### Documentation
 
