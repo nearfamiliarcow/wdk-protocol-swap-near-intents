@@ -25,6 +25,8 @@ Branch `shield/s3` (NEAR Confidential Balance slice 3, spend: withdraw and priva
 
 Branch `shield/s5` (NEAR Confidential Balance red-team fixes, 2026-12-16): the six skills were run on every file the branch changed until each showed 0 findings (ten passes); see "NEAR Confidential Balance red-team fixes" below. M18 stays Cannot comply.
 
+Branch `shield/s7` (docs match the code, 2026-12-16): the six skills were run over everything changed in s5, s6 and s7 by six independent reviewers, then rechecked twice; 9, then 1, then 0 findings; see "NEAR Confidential Balance s7" below. M18 stays Cannot comply.
+
 Known upstream issue, being fixed by 1Click: quotes with Bitcoin on either side fail the 1Click signature check. The module keeps the check fail-closed and has no Bitcoin exception. This is not counted as a module violation.
 
 ## wdk-review-module
@@ -254,6 +256,31 @@ Scope: a private send accepts a Tron `T...` address as the recipient (read as it
 Totals: pass 1 found 4, the recheck found 0; now 0 new (M18 stays Cannot comply).
 
 Coverage on shield/s6 (`npm run test:coverage`): 99.42% lines, 97.64% branches (thresholds 99 / 94). `npm test`: 1236 passed (1231 at shield/s5; 5 added; the "Tron base58 address" not-an-owner-id case now uses a `T...` address with a wrong checksum). `npm run lint`, `npm run check:types`, `npm run test:bare` and `npm run test:bare-packed` pass.
+
+## NEAR Confidential Balance s7 (branch shield/s7)
+
+Scope: everything changed in s5, s6 and s7, `git diff shield/s4..shield/s7` over `src`, `types`, `tests`, `index.js`, `bare.js`, `examples`, README, API-SPEC, CHANGELOG, AGENTS, `.env.example` and `package.json`. s7 itself changes docs to match the code (`../docs-vs-code.md`), two source comments or messages, and no behaviour. Method: each skill run by its own independent reviewer over the range (reading the skill in full), fixes, then one reviewer rechecking all six, more fixes, and a final pass of all six. The mainnet harness outside the repository was given to the tests and code-of-conduct reviewers as secondary scope (not counted; it is a test script, not a WDK module).
+
+| Skill | Pass 1 | Recheck (all six) | Final pass (all six) | Fixed in | Now |
+|---|---|---|---|---|---|
+| wdk-review-module | 0 | 0 | 0 | | 0 FAIL. M1, M3, M4, M7, M8, M14, M16, M17, M19, M22, M24, M25 PASS. M18 stays Cannot comply. |
+| wdk-review-errors | 0 | 0 | 0 | | 0. |
+| wdk-review-dts | 0 | 0 | 0 | | 0. |
+| wdk-review-jsdocs | 1 (R32 an internal review label in a source comment) | 1 (R32 internal review labels in the shipped CHANGELOG and in API-SPEC) | 0 | `fixes from the WDK skill run`, `fixes from the WDK skill recheck` | 0. |
+| wdk-review-tests | 7 (all in the new `tests/error-reasons.test.js`: R3 duplicate scenarios, R5 messages, R1, R2, R6, R8) | 0 | 0 | `fixes from the WDK skill run` (file removed; PLAN-AUDIT traces each reason to its existing test) | 0. |
+| code-of-conduct | 1 (C001 the nonce refusal message repeated the magic and version constants) | 0 | 0 | `nonce refusal message built from the nonce constants` | 0. P001 noted as before. |
+
+Totals: pass 1 found 9, the recheck 1, the final pass 0. Docs checked against the code by the recheck and final reviewers found 3 more doc defects, fixed: the README error table listed three of the four signature refusal messages; README "Disposal and state" called the spend mark per account and left out the session scopes (both process-wide); and the label removal in the CHANGELOG had lost its line breaks (fixed in `restore the CHANGELOG line breaks lost with the labels`).
+
+Reviewer disagreements and how they were settled:
+
+- R3 against the brief: the s7 brief asked for tests of the reasons the docs report could not trace. Every reason already had a public-API test asserting class, reason and message; a catalogue with one more scenario per reason was written, and the tests reviewer flagged it (R3: "merge test cases that cover the same scenario"). WDK rules win (2026-12-16 decision): the file was removed and `PLAN-AUDIT.md` ("NEAR Confidential Balance s7") traces each reason to its test.
+- R32 against the brief: the brief asks that the docs say the verifying contract pin waits for "live test L4". The label stays in AGENTS, PLAN-AUDIT, API-SPEC and the CHANGELOG, always explained as "the first signed spend on mainnet (live test L4)"; the red-team finding numbers and the internal file name were removed from the CHANGELOG (published) and API-SPEC (for Tether). AGENTS and PLAN-AUDIT keep them (internal, not published).
+- Not findings, recorded decisions restated by reviewers: no `Array.isArray` on `verifyingContracts` (C005); the spend lock is released in `finally` also after `INTENT_OUTCOME_UNKNOWN` (fail fast, F12; the error tells the caller to check the status first); a serialisation test lists private field names through `JSON.stringify` (no `_` member is read; an existing pattern).
+
+Secondary scope, the mainnet harness (not counted): the tests reviewer noted pattern and class-only assertions and bundled cases in `shield/selftest/shield.test.mjs` (R1, R5, R3 by analogy); the code-of-conduct reviewer noted bare decimal literals (C001, fixed: `USD_DECIMALS`, `USD_UNIT`, `usdToUnits`, `BTC_DECIMALS` in `shield/lib/gates.mjs`) and `any`/`object` types on `checkConfig` (C004, not changed). The harness self test passes 22 of 22 and `guard.test.js` 20 of 20.
+
+Coverage on shield/s7 (`npm run test:coverage`): 99.42% lines, 97.64% branches (thresholds 99 / 94). `npm test`: 1236 passed (as at shield/s6; s7 adds no repo test, see R3 above). `npm run lint`, `npm run check:types`, `npm run test:bare` and `npm run test:bare-packed` pass.
 
 ## Cannot comply
 
