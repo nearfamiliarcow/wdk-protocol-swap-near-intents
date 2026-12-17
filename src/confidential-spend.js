@@ -573,8 +573,9 @@ export async function generateSpendIntent (client, owner, response, depositAddre
  * message says so and that execution is unlikely but not documented as impossible. Both carry
  * the spend's 'id', 'depositAddress', 'intentDeadline', 'quoteResponse' and
  * 'confidentialBalanceBefore', and the original as 'cause', and both tell the caller to confirm
- * from the balance with waitForConfidentialSettlement(error) before a new quote (1Click has no
- * status for a spend): 1Click can execute the signed intent until its deadline.
+ * from the balance with waitForConfidentialSettlement(error) before a new quote (the 1Click
+ * status, shown only to the signed-in owner, is a second check): 1Click can execute the signed
+ * intent until its deadline.
  *
  * @internal
  * @param {OneClickApiError | OneClickRequestError} error - The error of POST /v0/submit-intent.
@@ -586,7 +587,7 @@ export function mapSubmitError (error, details) {
   const apiMessage = error.apiMessage ?? ''
   const { id, depositAddress, intentDeadline, quoteResponse, confidentialBalanceBefore } = details
   const spend = { id, depositAddress, intentDeadline, quoteResponse, confidentialBalanceBefore }
-  const confirm = `Confirm from the NEAR Confidential Balance with waitForConfidentialSettlement(error) (1Click has no status for the spend '${id}')`
+  const confirm = `Confirm from the NEAR Confidential Balance with waitForConfidentialSettlement(error) (getSwidgeStatus('${id}') with the owner signed in is a second check)`
 
   if (SIGNATURE_REJECTION_STATUSES.has(status) && SIGNATURE_REJECTIONS.has(apiMessage)) {
     const correlation = error.correlationId !== undefined ? ` (correlationId: ${error.correlationId})` : ''

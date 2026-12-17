@@ -14,11 +14,11 @@
 
 'use strict'
 
-// 1Click GET /v0/status answers HTTP 404 for the deposit address of every confidential quote
-// (live, mainnet, 2026-12-17: a shield that was credited and a spend that submit-intent took
-// with HTTP 201). The only signal the module has is the owner's NEAR Confidential Balance: these
-// helpers read what a shield or spend must change in it, from the verified quote of the result,
-// and compare two balance reads. They only read; nothing is quoted, signed or sent.
+// The owner's NEAR Confidential Balance confirms a shield or spend independently of the 1Click
+// status (which 1Click shows only with the owner's session, observed live on mainnet 2026-12-17
+// and not in the OpenAPI): these helpers read what a shield or spend must change in the balance,
+// from the verified quote of the result, and compare two balance reads. They only read; nothing
+// is quoted, signed or sent.
 
 import { ValueError } from '@tetherto/wdk-wallet/protocols'
 

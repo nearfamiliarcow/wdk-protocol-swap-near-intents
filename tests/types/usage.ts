@@ -96,9 +96,10 @@ export async function confidentialSettlement (shield: NearIntentsSwidgeResult, d
   try {
     await protocol.getSwidgeStatus(shield.id, statusOptions)
   } catch (error) {
-    if (error instanceof ConfidentialStatusUnavailableError) void error.id
+    if (error instanceof ConfidentialStatusUnavailableError) void (error.id + String(error.sessionSent satisfies boolean))
   }
   void new ConfidentialStatusUnavailableError('x', { id: 'x' })
+  void new ConfidentialStatusUnavailableError('x', { id: 'x', sessionSent: true })
   void (outcome.status === 'SETTLED' || outcome.status === 'TIMEOUT')
   void settled
   void operation
