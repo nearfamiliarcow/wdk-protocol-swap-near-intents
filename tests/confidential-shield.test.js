@@ -23,9 +23,11 @@ import { sha256 } from '@noble/hashes/sha2.js'
 import { base58check } from '@scure/base'
 
 import NearIntentsSwidgeProtocol, {
+  ConfidentialStatusUnavailableError,
   ConfidentialSwapError,
   DisposalError,
   InvalidTokenError,
+  NoSuchElementError,
   OneClickApiError,
   OneClickRequestError,
   QuoteAlreadyUsedError,
@@ -33,7 +35,8 @@ import NearIntentsSwidgeProtocol, {
   QuoteVerificationError,
   ReadOnlyAccountRequiredError,
   SwidgeError,
-  ValueError
+  ValueError,
+  WaitAbortedError
 } from '../index.js'
 
 import {
@@ -53,6 +56,7 @@ import {
   TEST_SIGNING_PUBLIC_KEY,
   TON_ADDRESS,
   TON_NATIVE_ASSET,
+  balanceReads,
   fetchInit,
   jsonResponse,
   loadFixture,
@@ -1112,6 +1116,228 @@ describe('NearIntentsSwidgeProtocol', () => {
       await expect(promise).rejects.toMatchObject({
         reason: 'QUOTE_MISMATCH',
         message: `Unusable 1Click quote: the quote's recipientType 'DESTINATION_CHAIN' is not the requested 'CONFIDENTIAL_INTENTS'. (correlationId: ${LIVE_QUOTE.correlationId}) Nothing was sent.`
+      })
+    })
+
+    // 1Click GET /v0/status answers 404 for every confidential deposit address (mainnet,
+    // 2026-12-17): the balance is the only confirmation of a shield.
+    describe('confirming the shield', () => {
+      const MIN_OUT = BigInt(LIVE_QUOTE.quote.minAmountOut)
+      const BEFORE = [{ token: TRON_USDT_ASSET, amount: 1_000_000n }]
+      const UNCHANGED = { [TRON_USDT_ASSET]: '1000000' }
+      const CREDITED = { [TRON_USDT_ASSET]: String(1_000_000n + MIN_OUT) }
+      const BALANCES_URL = `${DUMMY_PROXY_URL}/v0/account/balances`
+      const STATUS_404 = () => jsonResponse({ message: 'dummy-deposit-address-not-found' }, 404)
+
+      /** A signed-in owner, a shield deposit of 5 USDT on Tron, and the balance reads after it. */
+      async function shieldDeposit (...reads) {
+        const account = evmOwner()
+        await signIn(account)
+        const depositAddress = nextTronDepositAddress()
+        routeFetch(fetchMock, {
+          quote: (request) => quoteResponse(request, { depositAddress }),
+          balances: balanceReads(...reads),
+          status: STATUS_404
+        })
+        const protocol = createProtocol(account)
+        const deposit = await protocol.createShieldDeposit(OPTIONS)
+        fetchMock.mockClear()
+        signMock.mockClear()
+        return { protocol, deposit }
+      }
+
+      /** Asserts that the wait only read the balance: no quote, intent, deposit report or sign-in. */
+      function expectOnlyBalanceReads (count) {
+        expect(fetchMock.mock.calls.map(([url, init]) => `${init?.method ?? 'GET'} ${url}`)).toEqual(Array(count).fill(`GET ${BALANCES_URL}`))
+        expect(signMock).not.toHaveBeenCalled()
+        expectNothingSent()
+      }
+
+      test('should settle once the balance is credited with at least the quoted min. output', async () => {
+        const { protocol, deposit } = await shieldDeposit(UNCHANGED, UNCHANGED, CREDITED)
+
+        const outcome = await protocol.waitForConfidentialSettlement(deposit, { before: BEFORE, intervalMs: 0 })
+
+        expect(outcome).toEqual({
+          status: 'SETTLED',
+          operation: 'shield',
+          id: deposit.id,
+          debit: undefined,
+          credit: { token: TRON_USDT_ASSET, expected: MIN_OUT, observed: MIN_OUT },
+          balances: [{ token: TRON_USDT_ASSET, amount: 1_000_000n + MIN_OUT }],
+          reads: 3
+        })
+        expectOnlyBalanceReads(3)
+      })
+
+      test('should not settle on a credit below the quoted min. output, and return TIMEOUT with the last read', async () => {
+        const { protocol, deposit } = await shieldDeposit({ [TRON_USDT_ASSET]: String(1_000_000n + MIN_OUT - 1n) })
+
+        const outcome = await protocol.waitForConfidentialSettlement(deposit, { before: BEFORE, timeoutMs: 0 })
+
+        expect(outcome).toEqual({
+          status: 'TIMEOUT',
+          operation: 'shield',
+          id: deposit.id,
+          debit: undefined,
+          credit: { token: TRON_USDT_ASSET, expected: MIN_OUT, observed: MIN_OUT - 1n },
+          balances: [{ token: TRON_USDT_ASSET, amount: 1_000_000n + MIN_OUT - 1n }],
+          reads: 1
+        })
+        expectOnlyBalanceReads(1)
+      })
+
+      test('should time out after timeoutMs with the last read, without resending anything', async () => {
+        const { protocol, deposit } = await shieldDeposit(UNCHANGED)
+        const unchanged = balanceReads(UNCHANGED)
+        // The test clock is fixed: each read moves it 10 ms on.
+        routeFetch(fetchMock, { balances: () => { jest.setSystemTime(Date.now() + 10); return unchanged() } })
+
+        const outcome = await protocol.waitForConfidentialSettlement(deposit, { before: BEFORE, intervalMs: 1, timeoutMs: 25 })
+
+        expect(outcome).toEqual({
+          status: 'TIMEOUT',
+          operation: 'shield',
+          id: deposit.id,
+          debit: undefined,
+          credit: { token: TRON_USDT_ASSET, expected: MIN_OUT, observed: 0n },
+          balances: BEFORE,
+          reads: 3
+        })
+        expectOnlyBalanceReads(3)
+      })
+
+      test('should poll through a transient 1Click failure', async () => {
+        // Three answers 503: the client's request and its two GET retries.
+        const unavailable = jsonResponse({ message: 'dummy-unavailable' }, 503)
+        const { protocol, deposit } = await shieldDeposit(unavailable, unavailable, unavailable, CREDITED)
+
+        const outcome = await protocol.waitForConfidentialSettlement(deposit, { before: BEFORE, intervalMs: 0 })
+
+        expect(outcome.status).toBe('SETTLED')
+        expect(outcome.reads).toBe(1)
+        expectOnlyBalanceReads(4)
+      })
+
+      test('should throw the transient failure if no read succeeded before timeoutMs', async () => {
+        const { protocol, deposit } = await shieldDeposit(jsonResponse({ message: 'dummy-unavailable' }, 503))
+
+        const promise = protocol.waitForConfidentialSettlement(deposit, { before: BEFORE, timeoutMs: 0 })
+
+        await expect(promise).rejects.toBeInstanceOf(OneClickApiError)
+        await expect(promise).rejects.toMatchObject({ reason: 'INTERNAL_SERVER_ERROR', status: 503 })
+      })
+
+      test('should throw a ConfidentialSwapError CONFIDENTIAL_SESSION_EXPIRED at once if 1Click no longer accepts the session', async () => {
+        const { protocol, deposit } = await shieldDeposit(jsonResponse({ message: 'dummy-unauthorized' }, 401))
+
+        const promise = protocol.waitForConfidentialSettlement(deposit, { before: BEFORE, intervalMs: 0 })
+
+        await expect(promise).rejects.toBeInstanceOf(ConfidentialSwapError)
+        await expect(promise).rejects.toMatchObject({ reason: 'CONFIDENTIAL_SESSION_EXPIRED' })
+        expectOnlyBalanceReads(1)
+      })
+
+      test('should throw a WaitAbortedError when the signal aborts the wait, without resending anything', async () => {
+        const { protocol, deposit } = await shieldDeposit(UNCHANGED)
+        const controller = new AbortController()
+
+        const promise = protocol.waitForConfidentialSettlement(deposit, { before: BEFORE, intervalMs: 60_000, signal: controller.signal })
+        await new Promise(resolve => setTimeout(resolve, 10))
+        controller.abort('dummy-reason')
+
+        await expect(promise).rejects.toBeInstanceOf(WaitAbortedError)
+        await expect(promise).rejects.toMatchObject({ cause: 'dummy-reason', message: `Waiting for the NEAR Confidential Balance operation '${deposit.id}' was aborted.` })
+        expectOnlyBalanceReads(1)
+      })
+
+      test('should throw a WaitAbortedError before any read if the signal is already aborted', async () => {
+        const { protocol, deposit } = await shieldDeposit(UNCHANGED)
+
+        const promise = protocol.waitForConfidentialSettlement(deposit, { before: BEFORE, signal: AbortSignal.abort('dummy-reason') })
+
+        await expect(promise).rejects.toBeInstanceOf(WaitAbortedError)
+        expect(fetchMock).not.toHaveBeenCalled()
+      })
+
+      test('should throw a ValueError without the read from before the shield, before any request', async () => {
+        const { protocol, deposit } = await shieldDeposit(CREDITED)
+
+        const promise = protocol.waitForConfidentialSettlement(deposit)
+
+        await expectRefused(promise, ValueError, {
+          message: "waitForConfidentialSettlement() needs the balance from before the shield: read getConfidentialBalances() before swidge() or the payment of the shield deposit, and pass it as 'before'."
+        })
+      })
+
+      test('should throw a ValueError for a shield into another owner\'s balance, before any request', async () => {
+        const { protocol, deposit } = await shieldDeposit(CREDITED)
+        const other = { ...deposit, quoteResponse: { ...deposit.quoteResponse, quoteRequest: { ...deposit.quoteResponse.quoteRequest, recipient: TRON.accountId } } }
+
+        const promise = protocol.waitForConfidentialSettlement(other, { before: BEFORE })
+
+        await expectRefused(promise, ValueError, {
+          message: `The shield credits the NEAR Confidential Balance of '${TRON.accountId}', not of the bound account '${EVM.accountId}': only its owner can read it.`
+        })
+      })
+
+      test('should throw a ValueError for a swidge that is not a shield or a spend, before any request', async () => {
+        const { protocol, deposit } = await shieldDeposit(CREDITED)
+        const publicSwap = { ...deposit, quoteResponse: { ...deposit.quoteResponse, quoteRequest: { ...deposit.quoteResponse.quoteRequest, recipientType: 'DESTINATION_CHAIN' } } }
+
+        const promise = protocol.waitForConfidentialSettlement(publicSwap, { before: BEFORE })
+
+        await expectRefused(promise, ValueError, {
+          message: 'The result is not a shield or a spend of a NEAR Confidential Balance: follow it with waitForCompletion().'
+        })
+      })
+
+      test('should throw a ValueError for an interval that is not a non-negative integer, before any request', async () => {
+        const { protocol, deposit } = await shieldDeposit(CREDITED)
+
+        const promise = protocol.waitForConfidentialSettlement(deposit, { before: BEFORE, intervalMs: -1 })
+
+        await expectRefused(promise, ValueError, { message: "The 'intervalMs' option must be a non-negative integer (ms)." })
+      })
+
+      test('should throw a ReadOnlyAccountRequiredError without an account, before any request', async () => {
+        const { deposit } = await shieldDeposit(CREDITED)
+
+        const promise = createProtocol(undefined).waitForConfidentialSettlement(deposit, { before: BEFORE })
+
+        await expectRefused(promise, ReadOnlyAccountRequiredError, { message: 'waitForConfidentialSettlement() requires a wallet account.' })
+      })
+
+      test('should map the 1Click 404 on the status of the shield to a ConfidentialStatusUnavailableError', async () => {
+        const { protocol, deposit } = await shieldDeposit(CREDITED)
+
+        const promise = protocol.getSwidgeStatus(deposit.id)
+
+        await expect(promise).rejects.toBeInstanceOf(ConfidentialStatusUnavailableError)
+        await expect(promise).rejects.toBeInstanceOf(NoSuchElementError)
+        await expect(promise).rejects.toMatchObject({
+          id: deposit.id,
+          status: 404,
+          message: `1Click has no status for the NEAR Confidential Balance operation '${deposit.id}': GET /v0/status answers 404 for shields and spends. Confirm it with waitForConfidentialSettlement(), which reads the balance.`
+        })
+      })
+
+      test('should stop waitForCompletion at the first 404 of a shield, without the not-found grace', async () => {
+        const { protocol, deposit } = await shieldDeposit(CREDITED)
+
+        const promise = protocol.waitForCompletion(deposit.id, { intervalMs: 0, notFoundGraceMs: 60_000 })
+
+        await expect(promise).rejects.toBeInstanceOf(ConfidentialStatusUnavailableError)
+        expect(fetchMock).toHaveBeenCalledTimes(1)
+      })
+
+      test("should map a 404 to a ConfidentialStatusUnavailableError for an id this process did not quote, with 'confidential: true'", async () => {
+        routeFetch(fetchMock, { status: STATUS_404 })
+        const protocol = createProtocol(undefined)
+        const id = nextTronDepositAddress()
+
+        await expect(protocol.getSwidgeStatus(id)).rejects.not.toBeInstanceOf(ConfidentialStatusUnavailableError)
+        await expect(protocol.getSwidgeStatus(id, { confidential: true })).rejects.toBeInstanceOf(ConfidentialStatusUnavailableError)
       })
     })
   })

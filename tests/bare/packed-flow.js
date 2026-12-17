@@ -381,7 +381,8 @@ async function confidentialBalance () {
     estimatedDuration: 30,
     requoted: false,
     initialFromTokenAmount: undefined,
-    intentHash: DUMMY_INTENT_HASH
+    intentHash: DUMMY_INTENT_HASH,
+    confidentialBalanceBefore: [{ token: NEAR_USDT_ASSET, amount: 5_000_000n }, { token: spendQuote.quoteRequest.destinationAsset, amount: 0n }]
   }, 'spend result')
 
   const spendRequest = {
@@ -412,6 +413,13 @@ async function confidentialBalance () {
   const intentBytes = base58.decode(signed.signature.slice('secp256k1:'.length))
   const signer = secp256k1.recoverPublicKey(new Uint8Array([intentBytes[64], ...intentBytes.subarray(0, 64)]), personalMessageHash(signed.payload), { prehash: false })
   check(hex.encode(signer) === hex.encode(secp256k1.getPublicKey(OWNER_KEY)), 'intent signature does not recover to the owner')
+
+  // The fake balance never changes: the confirmation by balance reads once, then times out.
+  const beforeWait = calls.length
+  const settlement = await shielding.waitForConfidentialSettlement(spend, { timeoutMs: 0 })
+  checkEqual([settlement.status, settlement.operation, settlement.debit, settlement.reads],
+    ['TIMEOUT', 'withdraw', { token: NEAR_USDT_ASSET, expected: 2_000_000n, observed: 0n }, 1], 'spend settlement')
+  checkEqual(calls.slice(beforeWait).map(call => `${call.method} ${call.url}`), [`GET ${BASE_URL}/v0/account/balances`], 'spend settlement requests')
 
   // Private send: a dry quote of 1 USDT from the balance into another owner's (a Solana owner id).
   const OTHER_OWNER_ID = 'ab'.repeat(32)

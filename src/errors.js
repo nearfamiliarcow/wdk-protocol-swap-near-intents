@@ -14,7 +14,7 @@
 
 'use strict'
 
-import { ProviderError, ValueError, WdkError } from '@tetherto/wdk-wallet/protocols'
+import { NoSuchElementError, ProviderError, ValueError, WdkError } from '@tetherto/wdk-wallet/protocols'
 
 /** @typedef {import('@tetherto/wdk-wallet').ProviderErrorReason} ProviderErrorReason */
 
@@ -191,6 +191,14 @@ export const NearIntentsErrorReason = {
  *
  * @typedef {Object} WaitAbortedErrorOptions
  * @property {unknown} [cause] - The reason of the abort signal.
+ */
+
+/**
+ * The options of a {@link ConfidentialStatusUnavailableError}.
+ *
+ * @typedef {Object} ConfidentialStatusUnavailableErrorOptions
+ * @property {string} id - The swidge id of the shield or spend.
+ * @property {unknown} [cause] - The 1Click 404, if any.
  */
 
 /**
@@ -573,6 +581,33 @@ export class WaitAbortedError extends WdkError {
     super(message, options)
 
     this.name = 'WaitAbortedError'
+  }
+}
+
+/**
+ * An error that tells the caller that 1Click has no status for a NEAR Confidential Balance
+ * operation (a shield or a spend): GET /v0/status answers HTTP 404 for their deposit addresses
+ * (live, mainnet, 2026-12-17). Confirm the operation with waitForConfidentialSettlement instead.
+ * A {@link NoSuchElementError}, as the base status contract declares.
+ */
+export class ConfidentialStatusUnavailableError extends NoSuchElementError {
+  /**
+   * Creates a new confidential status unavailable error.
+   *
+   * @param {string} message - The human-readable description of the failure.
+   * @param {ConfidentialStatusUnavailableErrorOptions} options - The swidge id and the 1Click 404 as 'cause'.
+   */
+  constructor (message, options) {
+    super(message, { cause: options.cause })
+
+    this.name = 'ConfidentialStatusUnavailableError'
+
+    /**
+     * The swidge id of the shield or spend 1Click has no status for.
+     *
+     * @type {string}
+     */
+    this.id = options.id
   }
 }
 
