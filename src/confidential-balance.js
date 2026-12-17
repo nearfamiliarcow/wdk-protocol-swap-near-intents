@@ -21,9 +21,10 @@ import { ConfidentialSwapError, ConfidentialSwapErrorReason, OneClickApiError, c
 import { getOwner, getSigningStandard, hasSigningStandard, signPayload } from './confidential-signers.js'
 import { MAX_NEAR_RPC_URLS, buildAuthPayload, forgetCurrentSalt, getCurrentSalt, nearRpcUrlsOf } from './intents-nonce.js'
 import { DEFAULT_VERIFYING_CONTRACTS, MAX_INTENT_LIFETIME_MS } from './confidential-intent.js'
-import { dropIfDisposed, dropSession, readSession } from './confidential-session.js'
+import { dropIfDisposed, dropSession, readSession, sessionAccountOf } from './confidential-session.js'
 import { MS_PER_SECOND } from './constants.js'
 import { findOptional, parseServiceUrl } from './utils.js'
+import { describeOwner, notOwnerError, validateOwnerRef } from './confidential-owner.js'
 
 /** @typedef {import('@tetherto/wdk-wallet').IWalletAccount} IWalletAccount */
 /** @typedef {import('@tetherto/wdk-wallet').IWalletAccountReadOnly} IWalletAccountReadOnly */
@@ -35,6 +36,7 @@ import { findOptional, parseServiceUrl } from './utils.js'
 /** @typedef {import('./confidential-session.js').SessionGrant} SessionGrant */
 /** @typedef {import('./one-click-client.js').SessionScope} SessionScope */
 /** @typedef {import('./intents-nonce.js').SaltSource} SaltSource */
+/** @typedef {import('./confidential-owner.js').ConfidentialOwnerRef} ConfidentialOwnerRef */
 
 /**
  * The bound account, the 1Click client, the settings and the salt source of a NEAR Confidential
@@ -47,6 +49,7 @@ import { findOptional, parseServiceUrl } from './utils.js'
  * @property {NearIntentsConfidentialBalanceConfig} settings - The 'confidentialBalance' configuration.
  * @property {SaltSource} saltSource - The fetch, cache scope and timeout of the intents.near salt read.
  * @property {string} method - The calling public method, named in the errors.
+ * @property {ConfidentialOwnerRef} [foreignOwner] - The owner of 'confidentialBalance.owner' when the bound account is not it: the balance is read with the owner's session, and nothing is signed (default: the bound account is the owner).
  */
 
 /**
@@ -95,9 +98,11 @@ function checkMsOption (value, name, max) {
  * @throws {ValueError} If 'nearRpcUrl' is an empty list or lists more than 5 urls.
  * @throws {ValueError} If 'nearRpcUrl' is, or lists, a url that is not a valid https url.
  * @throws {ValueError} If 'nearRpcUrl' is, or lists, a url that contains credentials.
+ * @throws {ValueError} If 'owner' is not a valid owner reference (see validateOwnerRef).
  */
 export function validateConfidentialBalanceConfig (settings = {}) {
-  const { sessionDeadlineMs, nonceSalt, maxIntentLifetimeMs, verifyingContracts, nearRpcUrl } = settings
+  const { sessionDeadlineMs, nonceSalt, maxIntentLifetimeMs, verifyingContracts, nearRpcUrl, owner } = settings
+  if (owner !== undefined) validateOwnerRef(owner)
   if (Array.isArray(nearRpcUrl) && (nearRpcUrl.length === 0 || nearRpcUrl.length > MAX_NEAR_RPC_URLS)) {
     throw new ValueError(`The 'confidentialBalance.nearRpcUrl' option must be an https url or a list of 1 to ${MAX_NEAR_RPC_URLS} https urls.`)
   }
@@ -242,6 +247,32 @@ export function activeSessionToken (account, scope) {
 }
 
 /**
+ * Returns the account whose session reads the balance of an owner the bound account is not:
+ * the owner's account, if it opened a session in this process for the client's scope. The bound
+ * account cannot sign for the owner, so 'cacheSession' false is refused.
+ *
+ * @internal
+ * @param {ConfidentialOwnerRef} owner - The owner of 'confidentialBalance.owner'.
+ * @param {OneClickClient} client - The 1Click client; its session scope must match the owner's session.
+ * @param {NearIntentsConfidentialBalanceConfig} settings - The 'confidentialBalance' configuration.
+ * @returns {IWalletAccountReadOnly} The owner's account, with a session for the scope.
+ * @throws {ConfidentialSwapError} If 'cacheSession' is false (reason CONFIDENTIAL_NOT_OWNER).
+ * @throws {ConfidentialSwapError} If the owner account has no session for the scope, or has been disposed (reason CONFIDENTIAL_SESSION_REQUIRED).
+ */
+export function ownerSessionAccount (owner, client, settings) {
+  if (settings.cacheSession === false) throw notOwnerError(owner)
+
+  const scope = client.sessionScope()
+  const account = findOptional(() => sessionAccountOf(owner.accountId))
+  if (account === undefined || dropIfDisposed(account) || findOptional(() => readSession(account, scope)) === undefined) {
+    throw new ConfidentialSwapError(`The owner of this private balance, ${describeOwner(owner)}, has no NEAR Confidential Balance session for this base url and API key: call authenticateConfidentialBalance() on the protocol of that account first. Nothing was sent.`, {
+      reason: ConfidentialSwapErrorReason.SESSION_REQUIRED
+    })
+  }
+  return account
+}
+
+/**
  * Reads the NEAR Confidential Balance of the bound account with its session (or, with
  * 'cacheSession' false, a new one), and keeps the entries with source 'private'.
  *
@@ -262,7 +293,11 @@ export async function readConfidentialBalances (request) {
  * @param {ConfidentialRequest} request - The account, client, settings, salt source and calling method.
  * @returns {Promise<BalanceRead>} The private balance entries and the access token.
  */
-export async function readBalancesWithSession ({ account, client, settings, saltSource, method }) {
+export async function readBalancesWithSession ({ account, client, settings, saltSource, method, foreignOwner }) {
+  if (foreignOwner !== undefined) {
+    return readBalancesWithSession({ account: ownerSessionAccount(foreignOwner, client, settings), client, settings, saltSource, method })
+  }
+
   if (account !== undefined && !hasSigningStandard(account)) {
     throw new ConfidentialSwapError('This account has no NEAR Confidential Balance: only EVM, Solana and Tron accounts can own one. Nothing was sent.', {
       reason: ConfidentialSwapErrorReason.OWNER_UNSUPPORTED

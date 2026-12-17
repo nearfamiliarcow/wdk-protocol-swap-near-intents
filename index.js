@@ -88,6 +88,11 @@
 /** @typedef {import('./src/near-intents-swidge-protocol.js').ConfidentialSettlement} ConfidentialSettlement */
 /** @typedef {import('./src/near-intents-swidge-protocol.js').ConfidentialSettlementOptions} ConfidentialSettlementOptions */
 /** @typedef {import('./src/near-intents-swidge-protocol.js').ConfidentialSettlementTarget} ConfidentialSettlementTarget */
+/** @typedef {import('./src/confidential-owner.js').ConfidentialOwnerRef} ConfidentialOwnerRef */
+/** @typedef {import('./src/confidential-owner.js').ConfidentialOwnerFamily} ConfidentialOwnerFamily */
+/** @typedef {import('./src/confidential-owner.js').ConfidentialOwnerChoice} ConfidentialOwnerChoice */
+/** @typedef {import('./src/confidential-owner.js').ConfidentialOwnerWallet} ConfidentialOwnerWallet */
+/** @typedef {import('./src/confidential-owner.js').ResolveConfidentialOwnerOptions} ResolveConfidentialOwnerOptions */
 
 /** @typedef {import('./src/errors.js').DepositErrorDetails} DepositErrorDetails */
 /** @typedef {import('./src/errors.js').IntentErrorDetails} IntentErrorDetails */
@@ -144,3 +149,5 @@ export {
 export { DEFAULT_QUOTE_SIGNING_PUBLIC_KEY, verifyQuoteSignature } from './src/quote-signature.js'
 
 export { isValidAddress } from './src/addresses.js'
+
+export { resolveConfidentialOwner } from './src/confidential-owner.js'

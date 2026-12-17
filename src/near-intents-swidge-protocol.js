@@ -42,7 +42,8 @@ import {
   balanceErrorReason,
   copyApiDetails
 } from './errors.js'
-import { dropAllSessions, dropIfDisposed, dropSession, saveSession } from './confidential-session.js'
+import { dropAllSessions, dropIfDisposed, dropSession, saveSession, sessionAccountOf } from './confidential-session.js'
+import { isOwnerAccount, notOwnerError } from './confidential-owner.js'
 import {
   activeSessionToken,
   getConfidentialOwner,
@@ -54,6 +55,7 @@ import {
 import {
   CONFIDENTIAL_INTENTS_TYPE,
   checkShieldOptions,
+  checkShieldRecipient,
   checkShieldSetup,
   getBalanceOwner,
   getShieldRecipient,
@@ -263,7 +265,10 @@ import {
  * @property {boolean} [cacheSession] - True to keep the access token in memory per account until it expires; false to sign a new session for every balance read and keep no token (default: true).
  * @property {number} [maxIntentLifetimeMs] - The longest time from now to the deadline of a spend intent the account signs, in ms, an integer from 1 to 345600000; a later deadline is refused, and so is one after the quote deadline (default: 345600000, 96 hours).
  * @property {ConfidentialVerifyingContract[]} [verifyingContracts] - The verifying contracts a spend intent may name, a non-empty list; any other is refused (default: ['intents.near', 'intents.far']).
+ * @property {ConfidentialOwnerRef} [owner] - The one owner of the wallet's private balance, as resolveConfidentialOwner returns it; pass the same value to the protocol of every chain. The owner account's instance signs in and spends; every other instance shields into the owner's balance, reads it with the owner's session and refuses sign-ins and spends with CONFIDENTIAL_NOT_OWNER. Changing it hides the old owner's balance (default: none, the bound account is the owner).
  */
+
+/** @typedef {import('./confidential-owner.js').ConfidentialOwnerRef} ConfidentialOwnerRef */
 
 /**
  * The intents contract a NEAR Confidential Balance spend intent may name as its verifying
@@ -916,6 +921,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'confidentialBalance.nearRpcUrl' is an empty list or lists more than 5 urls.
    * @throws {ValueError} If 'confidentialBalance.nearRpcUrl' is, or lists, a url that is not a valid https url.
    * @throws {ValueError} If 'confidentialBalance.nearRpcUrl' is, or lists, a url that contains credentials.
+   * @throws {ValueError} If 'confidentialBalance.owner' has a 'family' other than 'evm', 'solana' or 'tron', an 'index' that is not an integer from 0 to 2147483647, an 'accountId' that is not a lowercase owner id of its family or is a burn id, or a blank 'blockchain'.
    */
 
   /**
@@ -947,6 +953,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'confidentialBalance.nearRpcUrl' is an empty list or lists more than 5 urls.
    * @throws {ValueError} If 'confidentialBalance.nearRpcUrl' is, or lists, a url that is not a valid https url.
    * @throws {ValueError} If 'confidentialBalance.nearRpcUrl' is, or lists, a url that contains credentials.
+   * @throws {ValueError} If 'confidentialBalance.owner' has a 'family' other than 'evm', 'solana' or 'tron', an 'index' that is not an integer from 0 to 2147483647, an 'accountId' that is not a lowercase owner id of its family or is a burn id, or a blank 'blockchain'.
    */
 
   /**
@@ -978,6 +985,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'confidentialBalance.nearRpcUrl' is an empty list or lists more than 5 urls.
    * @throws {ValueError} If 'confidentialBalance.nearRpcUrl' is, or lists, a url that is not a valid https url.
    * @throws {ValueError} If 'confidentialBalance.nearRpcUrl' is, or lists, a url that contains credentials.
+   * @throws {ValueError} If 'confidentialBalance.owner' has a 'family' other than 'evm', 'solana' or 'tron', an 'index' that is not an integer from 0 to 2147483647, an 'accountId' that is not a lowercase owner id of its family or is a burn id, or a blank 'blockchain'.
    */
   constructor (account, config = {}) {
     // The API key never reaches this._config: it lives only in the client's private field.
@@ -1148,7 +1156,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ConfidentialSwapError} If 1Click refuses a confidential quote.
    * @throws {ConfidentialSwapError} If 'toConfidentialBalance' or 'fromConfidentialBalance' is set with a 'quoteProvider' (reason CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED); nothing is requested.
    * @throws {ConfidentialSwapError} If 'toConfidentialBalance' or 'fromConfidentialBalance' is set without 'apiKey' or 'baseUrl' (reason CONFIDENTIAL_AUTHENTICATION_REQUIRED); nothing is requested.
-   * @throws {ConfidentialSwapError} If 'toConfidentialBalance' or 'fromConfidentialBalance' is set and the account cannot own a NEAR Confidential Balance (reason CONFIDENTIAL_OWNER_UNSUPPORTED).
+   * @throws {ConfidentialSwapError} If 'toConfidentialBalance' or 'fromConfidentialBalance' is set, 'confidentialBalance.owner' is not set, and the account cannot own a NEAR Confidential Balance (reason CONFIDENTIAL_OWNER_UNSUPPORTED).
+   * @throws {ConfidentialSwapError} If 'fromConfidentialBalance' is set, 'confidentialBalance.owner' is set and the bound account is not that owner (reason CONFIDENTIAL_NOT_OWNER); nothing is requested. Spend with the protocol of the owner account.
    * @throws {ConfidentialSwapError} If 'toConfidentialBalance' or 'fromConfidentialBalance' is set and 1Click requires a NEAR Confidential Balance session for the quote (reason CONFIDENTIAL_SESSION_REQUIRED); call authenticateConfidentialBalance first.
    * @throws {ProviderError} If the 1Click API (or the quote provider) fails.
    * @throws {ProviderError} If an EVM account's provider fails to return its chain id (reason CHAIN_ID_READ_FAILED).
@@ -1288,7 +1297,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ConfidentialSwapError} If 1Click refuses a confidential quote.
    * @throws {ConfidentialSwapError} If 'toConfidentialBalance' or 'fromConfidentialBalance' is set with a 'quoteProvider' (reason CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED); nothing is requested.
    * @throws {ConfidentialSwapError} If 'toConfidentialBalance' or 'fromConfidentialBalance' is set without 'apiKey' or 'baseUrl' (reason CONFIDENTIAL_AUTHENTICATION_REQUIRED); nothing is requested.
-   * @throws {ConfidentialSwapError} If 'toConfidentialBalance' or 'fromConfidentialBalance' is set and the account cannot own a NEAR Confidential Balance (reason CONFIDENTIAL_OWNER_UNSUPPORTED).
+   * @throws {ConfidentialSwapError} If 'toConfidentialBalance' or 'fromConfidentialBalance' is set, 'confidentialBalance.owner' is not set, and the account cannot own a NEAR Confidential Balance (reason CONFIDENTIAL_OWNER_UNSUPPORTED).
+   * @throws {ConfidentialSwapError} If 'fromConfidentialBalance' is set, 'confidentialBalance.owner' is set and the bound account is not that owner (reason CONFIDENTIAL_NOT_OWNER); nothing is requested. Spend with the protocol of the owner account.
    * @throws {ConfidentialSwapError} If 'toConfidentialBalance' is set and 1Click requires a NEAR Confidential Balance session for the quote (reason CONFIDENTIAL_SESSION_REQUIRED); call authenticateConfidentialBalance first.
    * @throws {ConfidentialSwapError} If 'fromConfidentialBalance' is set and the balance cannot be read: the account has no session for this 'baseUrl' and 'apiKey' (reason CONFIDENTIAL_SESSION_REQUIRED; call authenticateConfidentialBalance first), the session has expired or 1Click no longer accepts it (CONFIDENTIAL_SESSION_EXPIRED), or, with 'cacheSession' false, 1Click refuses the sign-in (CONFIDENTIAL_AUTH_REJECTED); nothing is quoted.
    * @throws {ConfidentialSwapError} If 'fromConfidentialBalance' is set and the intent 1Click generated is not exactly a transfer of the quoted input from the balance to the quote's deposit address, signed by the owner, for an allowed verifying contract ('confidentialBalance.verifyingContracts'), with a strict RFC 3339 UTC deadline after now, not after the quote deadline and at most 'confidentialBalance.maxIntentLifetimeMs' from now, a versioned nonce whose deadline is not after the payload deadline, and no memo (or an empty one), as exactly one JSON object with no repeated key and no '\u' escape (reason CONFIDENTIAL_INTENT_REJECTED); nothing is signed.
@@ -1713,16 +1723,16 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * Returns the owner id of the bound account's NEAR Confidential Balance: the id 1Click knows
    * the account by. Works with read-only accounts and sends no request.
    *
-   * Each protocol instance has one owner, its bound account: EVM accounts (erc191), Solana
-   * accounts (raw_ed25519) and Tron accounts (tip191).
+   * With 'confidentialBalance.owner', every instance answers with that owner's id, whatever
+   * account it is bound to (also none). Without it, the owner is the bound account: EVM accounts
+   * (erc191), Solana accounts (raw_ed25519) and Tron accounts (tip191).
    *
    * @returns {Promise<string>} The owner id: the lowercase 0x address for EVM accounts, the 64 hex characters of the public key for Solana accounts, '0x' and the 20 address bytes (without the 0x41 prefix) for Tron accounts.
-   * @throws {ReadOnlyAccountRequiredError} If no account is bound.
-   * @throws {UnsupportedOperationError} If the account has no NEAR Confidential Balance signing standard: ERC-4337 smart accounts and Bitcoin, TON, Aptos or unknown accounts.
+   * @throws {ReadOnlyAccountRequiredError} If 'confidentialBalance.owner' is not set and no account is bound.
+   * @throws {UnsupportedOperationError} If 'confidentialBalance.owner' is not set and the account has no NEAR Confidential Balance signing standard: ERC-4337 smart accounts and Bitcoin, TON, Aptos or unknown accounts.
    */
   async getConfidentialAccountId () {
-    const { accountId } = await getConfidentialOwner(this._account, 'getConfidentialAccountId')
-    return accountId
+    return this._ownerId('getConfidentialAccountId')
   }
 
   /**
@@ -1742,6 +1752,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * const session = await protocol.authenticateConfidentialBalance()
    * const balances = await protocol.getConfidentialBalances()
    * @returns {Promise<ConfidentialSession>} The owner id, signing standard and expiry of the session.
+   * @throws {ConfidentialSwapError} If 'confidentialBalance.owner' is set and the bound account is not that owner (reason CONFIDENTIAL_NOT_OWNER); nothing is signed. Sign in with the protocol of the owner account.
    * @throws {AccountRequiredError} If no account able to sign is bound.
    * @throws {DisposalError} If the account has been disposed: checked before signing when the account exposes 'disposed', otherwise the wallet's error is passed through unchanged.
    * @throws {UnsupportedOperationError} If the account has no NEAR Confidential Balance signing standard: ERC-4337 smart accounts and Bitcoin, TON, Aptos or unknown accounts.
@@ -1755,6 +1766,9 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @see https://docs.near-intents.org/integration/distribution-channels/1click-api/authentication
    */
   async authenticateConfidentialBalance () {
+    const foreignOwner = await this._foreignOwner()
+    if (foreignOwner !== undefined) throw notOwnerError(foreignOwner)
+
     const session = await openConfidentialSession(this._confidentialRequest('authenticateConfidentialBalance'))
     if (this._config.confidentialBalance?.cacheSession !== false) {
       saveSession(/** @type {IWalletAccount} */ (this._account), this._client.sessionScope(), session)
@@ -1775,7 +1789,12 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * 'baseUrl' and 'apiKey'. With 'cacheSession'
    * false, signs a new session for this call instead.
    *
+   * With 'confidentialBalance.owner' and a bound account that is not the owner, reads the
+   * owner's balance with the session the owner account opened in this process (same 'baseUrl'
+   * and 'apiKey'); nothing is signed.
+   *
    * @returns {Promise<ConfidentialBalanceEntry[]>} The tokens of the balance with their available amounts (empty if the balance holds nothing).
+   * @throws {ConfidentialSwapError} If 'confidentialBalance.owner' is set, the bound account is not the owner, and the owner account has no session for this 'baseUrl' and 'apiKey' (reason CONFIDENTIAL_SESSION_REQUIRED; the message names the owner account), or 'cacheSession' is false (CONFIDENTIAL_NOT_OWNER: only the owner signs).
    * @throws {ConfidentialSwapError} If the balance cannot be read with a valid session: the account has no NEAR Confidential Balance signing standard (reason CONFIDENTIAL_OWNER_UNSUPPORTED), no account is bound or the account has no session for this 'baseUrl' and 'apiKey' (CONFIDENTIAL_SESSION_REQUIRED; call authenticateConfidentialBalance first), the session has expired or 1Click no longer accepts its token (CONFIDENTIAL_SESSION_EXPIRED; call authenticateConfidentialBalance again), or, with 'cacheSession' false, 1Click refuses the signed payload (CONFIDENTIAL_AUTH_REJECTED).
    * @throws {DisposalError} If the account has been disposed; its session is dropped.
    * @throws {OneClickApiError} If the 1Click API fails, or returns a malformed balance list.
@@ -1785,7 +1804,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ProviderError} Only with 'cacheSession' false: if 'nonceSalt' is not set and the current salt of intents.near cannot be read from the NEAR RPC (reason NONCE_SALT_READ_FAILED); nothing is signed.
    */
   async getConfidentialBalances () {
-    return readConfidentialBalances(this._confidentialRequest('getConfidentialBalances'))
+    return readConfidentialBalances(await this._balanceRequest('getConfidentialBalances'))
   }
 
   /**
@@ -1813,10 +1832,10 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @returns {Promise<ConfidentialSettlement>} 'SETTLED' with the observed changes once the balance shows them, else 'TIMEOUT' with the last read after 'timeoutMs'.
    * @throws {ValueError} If 'intervalMs' or 'timeoutMs' is not a non-negative integer.
    * @throws {ValueError} If the result is not a shield or spend of a NEAR Confidential Balance.
-   * @throws {ValueError} If the result is a shield into, or a spend from, the balance of another owner than the bound account.
+   * @throws {ValueError} If the result is a shield into, or a spend from, the balance of another owner than 'confidentialBalance.owner', or the bound account if it is not set.
    * @throws {ValueError} If 'before' is not set and the result has no 'confidentialBalanceBefore' (a shield): read getConfidentialBalances before the shield and pass it.
-   * @throws {ReadOnlyAccountRequiredError} If no account is bound.
-   * @throws {UnsupportedOperationError} If the account has no NEAR Confidential Balance signing standard.
+   * @throws {ReadOnlyAccountRequiredError} If 'confidentialBalance.owner' is not set and no account is bound.
+   * @throws {UnsupportedOperationError} If 'confidentialBalance.owner' is not set and the account has no NEAR Confidential Balance signing standard.
    * @throws {ConfidentialSwapError} If the balance cannot be read with a valid session (reasons as for getConfidentialBalances); call authenticateConfidentialBalance and wait again with the same result.
    * @throws {DisposalError} If the account has been disposed.
    * @throws {OneClickApiError} If the 1Click API fails with a non-transient error, or with a transient one and no read succeeded before 'timeoutMs'.
@@ -1830,7 +1849,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     toIntegerOption(intervalMs, 'intervalMs', { unit: ' (ms)' })
     toIntegerOption(timeoutMs, 'timeoutMs', { unit: ' (ms)' })
 
-    const { accountId } = await getConfidentialOwner(this._account, 'waitForConfidentialSettlement')
+    const accountId = await this._ownerId('waitForConfidentialSettlement')
     const plan = planSettlement(result.quoteResponse, accountId)
     const before = options.before ?? /** @type {NearIntentsSwidgeResultExtras} */ (result).confidentialBalanceBefore
     if (before === undefined) {
@@ -1844,12 +1863,13 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     let last
     /** @type {unknown} */
     let lastError
+    const request = await this._balanceRequest('waitForConfidentialSettlement')
 
     for (;;) {
       if (signal?.aborted) throw aborted()
 
       try {
-        const balances = await readConfidentialBalances(this._confidentialRequest('waitForConfidentialSettlement'))
+        const balances = await readConfidentialBalances(request)
         reads++
         const seen = observeSettlement(plan, before, balances)
         last = { operation: plan.operation, id: result.id, debit: seen.debit, credit: seen.credit, balances, reads }
@@ -1883,6 +1903,9 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * The deposit address is marked used in this process: pay it once. The quote request is never
    * retried.
    *
+   * With 'confidentialBalance.owner', the deposit goes into that owner's balance whatever account
+   * is bound (also none), and the owner's session token is sent if the owner account opened one.
+   *
    * @example
    * const deposit = await protocol.createShieldDeposit({
    *   fromChain: 'tron',
@@ -1894,7 +1917,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * await tronAccount.transfer({ token: deposit.fromTokenAddress, recipient: deposit.depositAddress, amount: deposit.amountIn })
    * @param {ShieldDepositOptions} options - The chain, token and exact amount of the payment, the token the balance receives, and the refund address on the paying chain.
    * @returns {Promise<ShieldDeposit>} The deposit address, memo, token and exact amount to pay, the expected output, the fees, the expiry and the verified quote.
-   * @throws {ReadOnlyAccountRequiredError} If no account is bound.
+   * @throws {ReadOnlyAccountRequiredError} If 'confidentialBalance.owner' is not set and no account is bound.
    * @throws {DisposalError} If the account has been disposed.
    * @throws {ValueError} If 'refundAddress' is blank.
    * @throws {ValueError} If 'fromTokenAmount' is not a positive integer amount.
@@ -1904,7 +1927,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If the refund address is not valid on 'fromChain'.
    * @throws {ConfidentialSwapError} If a 'quoteProvider' is configured (reason CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED); nothing is requested.
    * @throws {ConfidentialSwapError} If neither 'apiKey' nor 'baseUrl' is configured (reason CONFIDENTIAL_AUTHENTICATION_REQUIRED); nothing is requested.
-   * @throws {ConfidentialSwapError} If the account cannot own a NEAR Confidential Balance (reason CONFIDENTIAL_OWNER_UNSUPPORTED).
+   * @throws {ConfidentialSwapError} If 'confidentialBalance.owner' is not set and the account cannot own a NEAR Confidential Balance (reason CONFIDENTIAL_OWNER_UNSUPPORTED).
    * @throws {ConfidentialSwapError} If 1Click requires a NEAR Confidential Balance session for the quote (reason CONFIDENTIAL_SESSION_REQUIRED); call authenticateConfidentialBalance first.
    * @throws {OneClickRequestError} If 1Click rejects the request (unsupported pair, amount too low).
    * @throws {InvalidTokenError} If a token is not supported by 1Click on its chain.
@@ -1925,7 +1948,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       throw new DisposalError('The account has been disposed. Nothing was quoted.')
     }
 
-    const recipient = await getShieldRecipient(this._account, undefined, 'createShieldDeposit')
+    const recipient = await this._shieldRecipient(undefined, 'createShieldDeposit')
     const { fromChain, fromToken, toToken, toChain, fromTokenAmount, refundAddress, slippage } = options
     const { request, context } = await this._buildQuoteRequest(
       { fromChain, fromToken, toToken, toChain, fromTokenAmount, refundAddress, slippage }, false, { recipient, external: true })
@@ -1999,7 +2022,74 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     checkShieldOptions(options)
     checkShieldSetup({ authenticated: this._authenticated, quoteProvider: this._config.quoteProvider }, method, 'shield into')
 
-    return { recipient: await getShieldRecipient(this._account, options.recipient, method), external: false }
+    return { recipient: await this._shieldRecipient(options.recipient, method), external: false }
+  }
+
+  /**
+   * Returns the owner id a shield delivers into: the id of 'confidentialBalance.owner' if set,
+   * else the bound account's.
+   *
+   * @private
+   * @param {string | undefined} recipient - The 'recipient' option, if set; it must be the owner id.
+   * @param {string} method - The calling public method, named in the errors.
+   * @returns {Promise<string>} The owner id.
+   */
+  async _shieldRecipient (recipient, method) {
+    const owner = this._config.confidentialBalance?.owner
+    if (owner !== undefined) return checkShieldRecipient(owner.accountId, recipient)
+    return getShieldRecipient(this._account, recipient, method)
+  }
+
+  /**
+   * Returns the owner id of the instance: the id of 'confidentialBalance.owner' if set, else the
+   * bound account's. Sends no request.
+   *
+   * @private
+   * @param {string} method - The calling public method, named in the errors.
+   * @returns {Promise<string>} The owner id.
+   */
+  async _ownerId (method) {
+    const owner = this._config.confidentialBalance?.owner
+    if (owner !== undefined) return owner.accountId
+    return (await getConfidentialOwner(this._account, method)).accountId
+  }
+
+  /**
+   * Returns 'confidentialBalance.owner' if it is set and the bound account is not that owner.
+   *
+   * @private
+   * @returns {Promise<ConfidentialOwnerRef | undefined>} The configured owner, or undefined if none is set or the bound account is the owner.
+   */
+  async _foreignOwner () {
+    const owner = this._config.confidentialBalance?.owner
+    if (owner === undefined || await isOwnerAccount(this._account, owner)) return undefined
+    return owner
+  }
+
+  /**
+   * Returns the request of a balance read: with the owner's session if the bound account is not
+   * the configured owner.
+   *
+   * @private
+   * @param {string} method - The calling public method, named in the errors.
+   * @returns {Promise<ConfidentialRequest>} The request context.
+   */
+  async _balanceRequest (method) {
+    return { ...this._confidentialRequest(method), foreignOwner: await this._foreignOwner() }
+  }
+
+  /**
+   * Returns the account whose session a shield or spend quote may carry: the bound account, or the
+   * account of the configured owner if the bound account is not it (undefined if that owner has
+   * opened no session in this process).
+   *
+   * @private
+   * @returns {Promise<IWalletAccountReadOnly | undefined>} The account, if any.
+   */
+  async _sessionAccount () {
+    const foreignOwner = await this._foreignOwner()
+    if (foreignOwner === undefined) return this._account
+    return findOptional(() => sessionAccountOf(foreignOwner.accountId))
   }
 
   /**
@@ -2013,6 +2103,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If the options do not fit a spend (see checkSpendOptions).
    * @throws {ConfidentialSwapError} If a 'quoteProvider' is configured (reason CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED).
    * @throws {ConfidentialSwapError} If neither 'apiKey' nor 'baseUrl' is configured (reason CONFIDENTIAL_AUTHENTICATION_REQUIRED).
+   * @throws {ConfidentialSwapError} If 'confidentialBalance.owner' is set and the bound account is not that owner (reason CONFIDENTIAL_NOT_OWNER).
    * @throws {ReadOnlyAccountRequiredError} If no account is bound.
    * @throws {ConfidentialSwapError} If the account cannot own a NEAR Confidential Balance (reason CONFIDENTIAL_OWNER_UNSUPPORTED).
    * @throws {ValueError} If a spend into a NEAR Confidential Balance has a 'recipient' that is not an owner id.
@@ -2022,6 +2113,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
   async _spendOwner (options, method) {
     checkSpendOptions(options)
     checkShieldSetup({ authenticated: this._authenticated, quoteProvider: this._config.quoteProvider }, method, 'spend from')
+    const foreignOwner = await this._foreignOwner()
+    if (foreignOwner !== undefined) throw notOwnerError(foreignOwner)
     const owner = await getBalanceOwner(this._account, method, 'spend from')
     checkSendRecipient(options, owner)
     return owner
@@ -2514,14 +2607,15 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       // The session is optional for a shield quote and a spend preview: without a valid one, the
       // quote has no Bearer.
       const scope = this._client.sessionScope()
-      const accessToken = sessionToken ?? findOptional(() => activeSessionToken(this._account, scope))
+      const sessionAccount = sessionToken === undefined ? await this._sessionAccount() : this._account
+      const accessToken = sessionToken ?? findOptional(() => activeSessionToken(sessionAccount, scope))
       try {
         response = await this._client.getQuote(request, accessToken)
       } catch (error) {
         const sessionError = mapShieldRejection(error, accessToken !== undefined)
         if (sessionError) {
           // 1Click did not accept the token: drop it, so the account signs in again.
-          if (accessToken !== undefined) dropSession(/** @type {IWalletAccountReadOnly} */ (this._account), scope)
+          if (accessToken !== undefined) dropSession(/** @type {IWalletAccountReadOnly} */ (sessionAccount), scope)
           throw sessionError
         }
         if (error instanceof OneClickRequestError) throw mapQuoteRejection(error, request, context)

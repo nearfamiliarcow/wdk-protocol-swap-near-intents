@@ -86,7 +86,9 @@ export const NearIntentsErrorReason = {
   /** Another spend from the same NEAR Confidential Balance is in progress in this process; nothing was requested (SwidgeError). */
   SPEND_IN_PROGRESS: 'SPEND_IN_PROGRESS',
   /** The current salt of intents.near could not be read from the NEAR RPC for a sign-in; nothing was signed (ProviderError). */
-  NONCE_SALT_READ_FAILED: 'NONCE_SALT_READ_FAILED'
+  NONCE_SALT_READ_FAILED: 'NONCE_SALT_READ_FAILED',
+  /** The wallet failed to return the address of the account resolveConfidentialOwner chose as the owner (ProviderError). */
+  OWNER_READ_FAILED: 'OWNER_READ_FAILED'
 }
 
 /**
@@ -495,6 +497,8 @@ export const ConfidentialSwapErrorReason = {
   AUTH_REJECTED: 'CONFIDENTIAL_AUTH_REJECTED',
   /** The account's wallet family has no signing standard for a NEAR Confidential Balance. */
   OWNER_UNSUPPORTED: 'CONFIDENTIAL_OWNER_UNSUPPORTED',
+  /** The bound account is not the owner set in 'confidentialBalance.owner': it can shield into the owner's balance and read it, but only the owner account signs in and spends. */
+  NOT_OWNER: 'CONFIDENTIAL_NOT_OWNER',
   /** A NEAR Confidential Balance flow was requested with a 'quoteProvider', which cannot carry the session token. */
   QUOTE_PROVIDER_UNSUPPORTED: 'CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED',
   /** The intent 1Click generated for a spend from a NEAR Confidential Balance is not exactly the expected transfer: the module refused to sign it. */

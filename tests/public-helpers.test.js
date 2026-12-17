@@ -276,6 +276,7 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
       'WdkError',
       'default',
       'isValidAddress',
+      'resolveConfidentialOwner',
       'verifyQuoteSignature'
     ])
   })
@@ -287,7 +288,8 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
       BALANCE_READ_FAILED: 'BALANCE_READ_FAILED',
       NETWORK_FEE_ESTIMATE_FAILED: 'NETWORK_FEE_ESTIMATE_FAILED',
       INTENT_OUTCOME_UNKNOWN: 'INTENT_OUTCOME_UNKNOWN',
-      NONCE_SALT_READ_FAILED: 'NONCE_SALT_READ_FAILED'
+      NONCE_SALT_READ_FAILED: 'NONCE_SALT_READ_FAILED',
+      OWNER_READ_FAILED: 'OWNER_READ_FAILED'
     })
   })
 
@@ -351,6 +353,7 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
       SESSION_EXPIRED: 'CONFIDENTIAL_SESSION_EXPIRED',
       AUTH_REJECTED: 'CONFIDENTIAL_AUTH_REJECTED',
       OWNER_UNSUPPORTED: 'CONFIDENTIAL_OWNER_UNSUPPORTED',
+      NOT_OWNER: 'CONFIDENTIAL_NOT_OWNER',
       QUOTE_PROVIDER_UNSUPPORTED: 'CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED',
       INTENT_REJECTED: 'CONFIDENTIAL_INTENT_REJECTED',
       SIGNATURE_REJECTED: 'CONFIDENTIAL_SIGNATURE_REJECTED'

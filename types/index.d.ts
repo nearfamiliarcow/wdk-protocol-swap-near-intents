@@ -147,3 +147,13 @@ export {
 export { DEFAULT_QUOTE_SIGNING_PUBLIC_KEY, verifyQuoteSignature } from './src/quote-signature.js'
 
 export { isValidAddress } from './src/addresses.js'
+
+export { resolveConfidentialOwner } from './src/confidential-owner.js'
+
+export type {
+  ConfidentialOwnerChoice,
+  ConfidentialOwnerFamily,
+  ConfidentialOwnerRef,
+  ConfidentialOwnerWallet,
+  ResolveConfidentialOwnerOptions
+} from './src/confidential-owner.js'

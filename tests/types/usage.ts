@@ -26,7 +26,11 @@ import NearIntentsSwidgeProtocol, {
   SwidgeError,
   WaitAbortedError,
   isValidAddress,
+  resolveConfidentialOwner,
   verifyQuoteSignature,
+  type ConfidentialOwnerFamily,
+  type ConfidentialOwnerRef,
+  type ResolveConfidentialOwnerOptions,
   type IntentErrorDetails,
   type IWalletAccount,
   type NearIntentsSwidgeOptions,
@@ -49,10 +53,12 @@ import NearIntentsSwidgeProtocol, {
   type NearIntentsSwidgeStatusOptions
 } from '../../types/index.js'
 
+import type WDK from '@tetherto/wdk'
 import type { IWalletAccountWithProtocols } from '@tetherto/wdk'
 
 declare const account: IWalletAccount
 declare const coreAccount: IWalletAccountWithProtocols
+declare const wdk: WDK
 declare const response: OneClickQuoteResponse
 
 // WDK core types getSwidgeProtocol as ISwidgeProtocol; the NEAR Confidential Balance methods
@@ -79,6 +85,20 @@ export async function confidentialBalance (): Promise<void> {
   })
   void ConfidentialSwapErrorReason.SESSION_REQUIRED
   void new UnsupportedOperationError('getConfidentialAccountId')
+}
+
+// One owner for every chain of the wallet: resolved once through WDK core, passed to each chain.
+export async function canonicalOwner (): Promise<void> {
+  const owner: ConfidentialOwnerRef = await resolveConfidentialOwner(wdk, { blockchains: ['ethereum', 'solana', 'bitcoin'] })
+  const pinned: ConfidentialOwnerRef = await resolveConfidentialOwner(wdk, { blockchains: ['ethereum', 'solana'], owner: { family: 'solana', index: 0, blockchain: 'solana' } })
+  const family: ConfidentialOwnerFamily = pinned.family
+  const options: ResolveConfidentialOwnerOptions = { blockchains: ['tron'] }
+  wdk.registerProtocol('solana', 'near-intents', NearIntentsSwidgeProtocol, { apiKey: 'x', confidentialBalance: { owner } })
+  void new NearIntentsSwidgeProtocol(undefined, { confidentialBalance: { owner: { accountId: '0x0000000000000000000000000000000000000001', family: 'evm', index: 0 } } })
+  void ConfidentialSwapErrorReason.NOT_OWNER
+  void NearIntentsErrorReason.OWNER_READ_FAILED
+  void family
+  void options
 }
 
 // 1Click has no status for shields and spends: confirm them by the balance.

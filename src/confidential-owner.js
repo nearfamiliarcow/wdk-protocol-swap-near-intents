@@ -1,0 +1,356 @@
+// Copyright 2026 Defuse Labs
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+'use strict'
+
+// The canonical owner of a wallet's NEAR Confidential Balance (DESIGN-OWNER.md). WDK core builds
+// every protocol with its own account only, and a protocol must not hold a second signer, so the
+// owner is chosen once, outside the protocol, by resolveConfidentialOwner (it reads addresses
+// through WDK's public getAccount and signs nothing), and handed to every protocol instance as
+// the public reference 'confidentialBalance.owner'.
+
+import { ProviderError, ValueError, WdkError } from '@tetherto/wdk-wallet/protocols'
+
+import { ConfidentialSwapError, ConfidentialSwapErrorReason, NearIntentsErrorReason } from './errors.js'
+import { getOwner, getSigningStandard, isBurnOwnerId } from './confidential-signers.js'
+import { getAccountFeeProfile } from './account-types.js'
+import { detectAccountFamily } from './chains.js'
+import { errorMessage } from './utils.js'
+
+/** @typedef {import('@tetherto/wdk-wallet').IWalletAccountReadOnly} IWalletAccountReadOnly */
+
+/** @typedef {import('./near-intents-swidge-protocol.js').ConfidentialSigningStandard} ConfidentialSigningStandard */
+/** @typedef {import('./confidential-signers.js').ConfidentialOwner} ConfidentialOwner */
+
+/**
+ * The wallet family of a NEAR Confidential Balance owner: 'evm', 'solana' or 'tron'.
+ *
+ * @typedef {'evm' | 'solana' | 'tron'} ConfidentialOwnerFamily
+ */
+
+/**
+ * The owner of a wallet's NEAR Confidential Balance, as resolveConfidentialOwner returns it and
+ * 'confidentialBalance.owner' takes it. Public data: store it with the app's settings.
+ *
+ * @typedef {Object} ConfidentialOwnerRef
+ * @property {string} accountId - The owner id, as getConfidentialAccountId returns it: the lowercase 0x address of an EVM account, '0x' and the 20 address bytes of a Tron account, the 64 hex characters of a Solana public key.
+ * @property {ConfidentialOwnerFamily} family - The wallet family of the owner account.
+ * @property {number} index - The account index of the owner account in its wallet.
+ * @property {string} [blockchain] - The WDK blockchain name the owner account was read from, e.g. 'ethereum' (named in errors only).
+ */
+
+/**
+ * The owner chosen by the app instead of the default rule.
+ *
+ * @typedef {Object} ConfidentialOwnerChoice
+ * @property {ConfidentialOwnerFamily} family - The wallet family of the owner.
+ * @property {number} [index] - The account index, an integer from 0 to 2147483647 (default: 0).
+ * @property {string} [blockchain] - The WDK blockchain to read the owner account from, one of 'blockchains' (default: every listed blockchain of the family, which must agree on the owner id).
+ */
+
+/**
+ * The options of resolveConfidentialOwner.
+ *
+ * @typedef {Object} ResolveConfidentialOwnerOptions
+ * @property {string[]} blockchains - The blockchain names the app registered its wallets under, as passed to the WDK's registerWallet.
+ * @property {ConfidentialOwnerChoice} [owner] - The owner chosen by the app (default: EVM account 0 if the wallet has an EVM wallet, else Solana account 0, else Tron account 0).
+ */
+
+/**
+ * The part of a WDK instance resolveConfidentialOwner uses: its public getAccount.
+ *
+ * @typedef {Object} ConfidentialOwnerWallet
+ * @property {(blockchain: string, index?: number) => Promise<IWalletAccountReadOnly>} getAccount - Returns the account of a blockchain at an index (WDK getAccount).
+ */
+
+/**
+ * A wallet account of the candidates of resolveConfidentialOwner.
+ *
+ * @typedef {Object} Candidate
+ * @property {string} blockchain - The blockchain name.
+ * @property {IWalletAccountReadOnly} account - The account.
+ * @property {ConfidentialOwnerFamily | undefined} family - The owner family of the account, if any.
+ */
+
+/** The owner families, in the order of the default rule. */
+const FAMILIES = /** @type {const} */ (['evm', 'solana', 'tron'])
+
+/** The owner family of each account family detectAccountFamily returns. */
+const FAMILY_OF = Object.freeze({ evm: 'evm', sol: 'solana', tron: 'tron' })
+
+/** The name of each owner family in messages. */
+const FAMILY_NAMES = Object.freeze({ evm: 'EVM', solana: 'Solana', tron: 'Tron' })
+
+/** The article of each owner family name in messages. */
+const FAMILY_ARTICLES = Object.freeze({ evm: 'an', solana: 'a', tron: 'a' })
+
+/** The signing standard of each owner family. */
+const FAMILY_STANDARDS = Object.freeze({ evm: 'erc191', solana: 'raw_ed25519', tron: 'tip191' })
+
+/** The format of the owner id of each family. */
+const OWNER_ID_FORMATS = Object.freeze({ evm: /^0x[0-9a-f]{40}$/, solana: /^[0-9a-f]{64}$/, tron: /^0x[0-9a-f]{40}$/ })
+
+/** The largest account index (BIP-32 non-hardened range). */
+const MAX_ACCOUNT_INDEX = 2_147_483_647
+
+/**
+ * Checks an account index option.
+ *
+ * @param {unknown} index - The index, if set.
+ * @param {string} name - The option name, for the error.
+ * @returns {void} Nothing; returns if the index is unset or an integer from 0 to 2147483647.
+ * @throws {ValueError} If the index is not an integer from 0 to 2147483647.
+ */
+function checkIndex (index, name) {
+  if (index !== undefined && !(Number.isSafeInteger(index) && /** @type {number} */ (index) >= 0 && /** @type {number} */ (index) <= MAX_ACCOUNT_INDEX)) {
+    throw new ValueError(`The '${name}' option must be an integer from 0 to ${MAX_ACCOUNT_INDEX}.`)
+  }
+}
+
+/**
+ * Checks a family option.
+ *
+ * @param {unknown} family - The family.
+ * @param {string} name - The option name, for the error.
+ * @returns {void} Nothing; returns if the family is 'evm', 'solana' or 'tron'.
+ * @throws {ValueError} If the family is not 'evm', 'solana' or 'tron'.
+ */
+function checkFamily (family, name) {
+  if (!FAMILIES.includes(/** @type {ConfidentialOwnerFamily} */ (family))) {
+    throw new ValueError(`The '${name}' option must be 'evm', 'solana' or 'tron', not '${family}'.`)
+  }
+}
+
+/**
+ * Validates the 'confidentialBalance.owner' option: the family, the index, an owner id of the
+ * family's format that is not a burn id, and a non-blank blockchain name if set.
+ *
+ * @internal
+ * @param {ConfidentialOwnerRef} owner - The owner reference.
+ * @returns {void} Nothing; returns if the reference is valid.
+ * @throws {ValueError} If 'family' is not 'evm', 'solana' or 'tron'.
+ * @throws {ValueError} If 'index' is not an integer from 0 to 2147483647.
+ * @throws {ValueError} If 'accountId' is not an owner id of the family (lowercase, as resolveConfidentialOwner returns it).
+ * @throws {ValueError} If 'accountId' is an id nobody can sign for (see isBurnOwnerId).
+ * @throws {ValueError} If 'blockchain' is blank.
+ */
+export function validateOwnerRef (owner) {
+  const name = 'confidentialBalance.owner'
+  checkFamily(owner.family, `${name}.family`)
+  checkIndex(owner.index, `${name}.index`)
+  if (!OWNER_ID_FORMATS[owner.family].test(owner.accountId)) {
+    throw new ValueError(`The '${name}.accountId' option '${owner.accountId}' is not ${FAMILY_ARTICLES[owner.family]} ${FAMILY_NAMES[owner.family]} owner id: pass the owner resolveConfidentialOwner returned.`)
+  }
+  if (isBurnOwnerId(owner.accountId)) {
+    throw new ValueError(`The '${name}.accountId' option '${owner.accountId}' is an id nobody can sign for.`)
+  }
+  if (owner.blockchain !== undefined && owner.blockchain.trim() === '') {
+    throw new ValueError(`The '${name}.blockchain' option must not be blank.`)
+  }
+}
+
+/**
+ * Describes an owner for messages, e.g. "EVM account 0 on 'ethereum' (0x...)".
+ *
+ * @internal
+ * @param {ConfidentialOwnerRef} owner - The owner reference.
+ * @returns {string} The description.
+ */
+export function describeOwner (owner) {
+  const on = owner.blockchain !== undefined ? ` on '${owner.blockchain}'` : ''
+  return `${FAMILY_NAMES[owner.family]} account ${owner.index}${on} (${owner.accountId})`
+}
+
+/**
+ * Builds the error of a NEAR Confidential Balance operation only the owner account may do.
+ *
+ * @internal
+ * @param {ConfidentialOwnerRef} owner - The owner reference.
+ * @returns {ConfidentialSwapError} A ConfidentialSwapError with reason CONFIDENTIAL_NOT_OWNER.
+ */
+export function notOwnerError (owner) {
+  return new ConfidentialSwapError(`This private balance is owned by ${describeOwner(owner)}: use the protocol of that account to sign in, spend, swap, withdraw or send privately. Nothing was sent.`, {
+    reason: ConfidentialSwapErrorReason.NOT_OWNER
+  })
+}
+
+/**
+ * Tells whether an account can own a NEAR Confidential Balance under the owner rule: a plain EVM,
+ * Solana or Tron account. Smart, gasless and gas-free accounts cannot.
+ *
+ * @param {IWalletAccountReadOnly} account - The account.
+ * @returns {boolean} True for a plain account of an owner family.
+ */
+function isPlainAccount (account) {
+  return getAccountFeeProfile(account).kind === 'standard'
+}
+
+/**
+ * Returns the owner family of an account, if it has one.
+ *
+ * @param {IWalletAccountReadOnly} account - The account.
+ * @returns {ConfidentialOwnerFamily | undefined} The family, or undefined for Bitcoin, TON, Aptos and unknown accounts.
+ */
+function ownerFamilyOf (account) {
+  const family = detectAccountFamily(account)
+  return family !== undefined && Object.hasOwn(FAMILY_OF, family) ? FAMILY_OF[/** @type {keyof typeof FAMILY_OF} */ (family)] : undefined
+}
+
+/**
+ * Tells whether the bound account is the owner of a reference: a plain account of the owner's
+ * family whose owner id is the reference's.
+ *
+ * @internal
+ * @param {IWalletAccountReadOnly | undefined} account - The bound account, if any.
+ * @param {ConfidentialOwnerRef} owner - The owner reference.
+ * @returns {Promise<boolean>} True if the account is the owner.
+ */
+export async function isOwnerAccount (account, owner) {
+  if (account === undefined || !isPlainAccount(account) || ownerFamilyOf(account) !== owner.family) return false
+  const own = await getOwner(account, FAMILY_STANDARDS[owner.family])
+  return own.accountId === owner.accountId
+}
+
+/**
+ * Checks the options of resolveConfidentialOwner.
+ *
+ * @param {ResolveConfidentialOwnerOptions} options - The options.
+ * @returns {void} Nothing; returns if the options are valid.
+ */
+function checkResolveOptions ({ blockchains, owner }) {
+  if (blockchains.length === 0 || blockchains.some(blockchain => blockchain.trim() === '')) {
+    throw new ValueError("The 'blockchains' option must list the wallets of the WDK, e.g. ['ethereum', 'solana'].")
+  }
+  const duplicate = blockchains.find((blockchain, index) => blockchains.indexOf(blockchain) !== index)
+  if (duplicate !== undefined) throw new ValueError(`The 'blockchains' option lists '${duplicate}' twice.`)
+
+  if (owner === undefined) return
+  checkFamily(owner.family, 'owner.family')
+  checkIndex(owner.index, 'owner.index')
+  if (owner.blockchain !== undefined && !blockchains.includes(owner.blockchain)) {
+    throw new ValueError(`The 'owner.blockchain' option '${owner.blockchain}' is not one of the 'blockchains'.`)
+  }
+}
+
+/**
+ * Returns the owner id of a candidate account.
+ *
+ * @param {Candidate} candidate - The candidate, of an owner family.
+ * @param {number} index - The account index.
+ * @returns {Promise<string>} The owner id.
+ */
+async function ownerIdOf ({ blockchain, account, family }, index) {
+  const name = FAMILY_NAMES[/** @type {ConfidentialOwnerFamily} */ (family)]
+  try {
+    return (await getOwner(account, getSigningStandard(account, 'resolveConfidentialOwner'))).accountId
+  } catch (error) {
+    if (error instanceof WdkError) throw error
+    throw new ProviderError(`The wallet failed to return the address of ${name} account ${index} on '${blockchain}': ${errorMessage(error)}`, {
+      reason: NearIntentsErrorReason.OWNER_READ_FAILED, cause: error
+    })
+  }
+}
+
+/**
+ * Lists blockchain names for messages: 'a', 'a' and 'b', 'a', 'b' and 'c'.
+ *
+ * @param {string[]} names - The names.
+ * @returns {string} The list.
+ */
+function listNames (names) {
+  const quoted = names.map(name => `'${name}'`)
+  return quoted.length === 1 ? quoted[0] : `${quoted.slice(0, -1).join(', ')} and ${quoted[quoted.length - 1]}`
+}
+
+/**
+ * Chooses the owner of a wallet's NEAR Confidential Balance: one owner for every chain of the
+ * wallet, so that shields from any chain land in one private balance. Call it once, after the
+ * wallets are registered, and pass the result to every protocol instance as
+ * 'confidentialBalance.owner' (store it: it is public data).
+ *
+ * The default rule is fixed: EVM account 0 if the wallet has an EVM wallet, else Solana account 0,
+ * else Tron account 0. 'owner' picks another family, account index or blockchain. A smart, gasless
+ * or gas-free account cannot own a private balance: it is refused, and the rule never moves on to
+ * another family by itself (set 'owner'). The same seed and the same wallets give the same owner.
+ * Changing the owner later hides the funds of the old owner's balance from the app until they are
+ * moved with a private send from the old owner.
+ *
+ * Reads the accounts through the WDK's public getAccount and their addresses only: nothing is
+ * signed, no key is read and no request is sent.
+ *
+ * @example
+ * const owner = await resolveConfidentialOwner(wdk, { blockchains: ['ethereum', 'solana', 'bitcoin'] })
+ * wdk.registerProtocol('ethereum', 'near-intents', NearIntentsSwidgeProtocol, { apiKey, confidentialBalance: { owner } })
+ * @param {ConfidentialOwnerWallet} wallet - The WDK instance (or anything with its getAccount).
+ * @param {ResolveConfidentialOwnerOptions} options - The registered blockchains and the owner chosen by the app, if any.
+ * @returns {Promise<ConfidentialOwnerRef>} The owner: owner id, family, account index and blockchain.
+ * @throws {ValueError} If 'blockchains' is empty, lists a blank name or lists a name twice.
+ * @throws {ValueError} If 'owner.family' is not 'evm', 'solana' or 'tron'.
+ * @throws {ValueError} If 'owner.index' is not an integer from 0 to 2147483647.
+ * @throws {ValueError} If 'owner.blockchain' is not one of 'blockchains'.
+ * @throws {ValueError} If the WDK does not return the account of a listed blockchain (e.g. no wallet is registered for it).
+ * @throws {ValueError} If 'owner' is set and none of the blockchains is a wallet of its family.
+ * @throws {ValueError} If two plain accounts of the owner family have different owner ids (custom derivation paths): set 'owner.blockchain'.
+ * @throws {ConfidentialSwapError} If the chosen account is a smart, gasless or gas-free account (reason CONFIDENTIAL_OWNER_UNSUPPORTED).
+ * @throws {ConfidentialSwapError} If 'owner' is not set and no blockchain is an EVM, Solana or Tron wallet, e.g. a Bitcoin-only wallet (reason CONFIDENTIAL_OWNER_UNSUPPORTED).
+ * @throws {DisposalError} If the owner account has been disposed (the wallet's error, passed through unchanged, like every WDK error of the wallet).
+ * @throws {ProviderError} If the wallet fails to return the address of the owner account with an error that is not a WDK error (reason OWNER_READ_FAILED).
+ */
+export async function resolveConfidentialOwner (wallet, options) {
+  checkResolveOptions(options)
+  const { blockchains, owner } = options
+  const index = owner?.index ?? 0
+  const chains = owner?.blockchain !== undefined ? [owner.blockchain] : blockchains
+
+  /** @type {Candidate[]} */
+  const candidates = []
+  for (const blockchain of chains) {
+    let account
+    try {
+      account = await wallet.getAccount(blockchain, index)
+    } catch (error) {
+      throw new ValueError(`The WDK did not return account ${index} of '${blockchain}' (${errorMessage(error)}).`, { cause: error })
+    }
+    candidates.push({ blockchain, account, family: ownerFamilyOf(account) })
+  }
+
+  const families = owner !== undefined ? [owner.family] : FAMILIES
+  for (const family of families) {
+    const matches = candidates.filter(candidate => candidate.family === family)
+    if (matches.length === 0) continue
+
+    const unsupported = matches.find(({ account }) => !isPlainAccount(account))
+    if (unsupported !== undefined) {
+      throw new ConfidentialSwapError(`${FAMILY_NAMES[family]} account ${index} on '${unsupported.blockchain}' is a smart or gasless account (${getAccountFeeProfile(unsupported.account).kind}): it cannot own a private balance, and the owner is not moved to another family on its own. Set 'owner' to a plain EVM, Solana or Tron account.`, {
+        reason: ConfidentialSwapErrorReason.OWNER_UNSUPPORTED
+      })
+    }
+
+    const ids = []
+    for (const match of matches) ids.push(await ownerIdOf(match, index))
+    const distinct = [...new Set(ids)]
+    if (distinct.length > 1) {
+      throw new ValueError(`The ${FAMILY_NAMES[family]} accounts ${index} of ${listNames(matches.map(match => match.blockchain))} have different owner ids (${distinct.join(', ')}): set 'owner.blockchain' to the one that owns the private balance.`)
+    }
+
+    return { accountId: distinct[0], family, index, blockchain: matches[0].blockchain }
+  }
+
+  if (owner !== undefined) {
+    throw new ValueError(`None of the wallets ${listNames(chains)} is ${FAMILY_ARTICLES[owner.family]} ${FAMILY_NAMES[owner.family]} wallet: register one, or choose another 'owner.family'.`)
+  }
+  throw new ConfidentialSwapError(`None of the wallets ${listNames(chains)} is an EVM, Solana or Tron wallet: a private balance needs one of them as its owner. Shield from the other chains into a balance owned by an EVM, Solana or Tron account.`, {
+    reason: ConfidentialSwapErrorReason.OWNER_UNSUPPORTED
+  })
+}
