@@ -168,8 +168,11 @@ export function jsonResponse (body, status = 200, headers = {}) {
 
 // --- NEAR RPC and the intents.near sign-in check -------------------------------------------
 
-/** The default NEAR RPC of the module. */
-export const NEAR_RPC_URL = 'https://rpc.mainnet.near.org'
+/** The first default NEAR RPC of the module. */
+export const NEAR_RPC_URL = 'https://rpc.fastnear.com'
+
+/** The second default NEAR RPC of the module, tried when the first fails for a reason that may pass. */
+export const NEAR_RPC_FALLBACK_URL = 'https://rpc.mainnet.near.org'
 
 /**
  * The current salt of the fake intents.near: the salt mainnet answered on 2026-12-17, which
@@ -298,7 +301,7 @@ export function contractAuth ({ signedData }, currentSalt = DUMMY_CURRENT_SALT) 
  * Stubs a fetch mock with a 1Click router: GET /v0/tokens, POST /v0/quote, GET /v0/status,
  * POST /v0/deposit/submit, POST /v0/auth/authenticate, GET /v0/account/balances, POST
  * /v0/generate-intent and POST /v0/submit-intent call the matching handler with the parsed body
- * (POST) or query (GET) and answer with what it returns: a Response, or a JSON body (status 200).
+ * (POST) or query (GET), and the url, and answer with what it returns: a Response, or a JSON body (status 200).
  * A JSON-RPC POST to any url is the NEAR RPC ('nearRpc').
  * Default handlers: the recorded token list, quoteResponse(request), the recorded status and
  * deposit submit, contractAuth (the sign-in checked like intents.near, with 'currentSalt'), the
@@ -335,7 +338,7 @@ export function routeFetch (fetchMock, handlers = {}, { currentSalt = DUMMY_CURR
     else if (method === 'POST' && typeof init.body === 'string' && init.body.startsWith('{"jsonrpc":')) route = 'nearRpc'
     if (!route) return jsonResponse({ message: 'dummy-not-found' }, 404)
 
-    const result = await routes[route](init.body ? JSON.parse(init.body) : Object.fromEntries(searchParams))
+    const result = await routes[route](init.body ? JSON.parse(init.body) : Object.fromEntries(searchParams), url)
     return result instanceof Response ? result : jsonResponse(result)
   })
 }

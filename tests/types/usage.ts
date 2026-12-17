@@ -74,6 +74,9 @@ export async function confidentialBalance (): Promise<void> {
     apiKey: 'x',
     confidentialBalance: { sessionDeadlineMs: 60_000, nonceSalt: '252812b3', nearRpcUrl: 'https://rpc.mainnet.near.org', cacheSession: false, maxIntentLifetimeMs: 300_000, verifyingContracts: ['intents.near'] }
   })
+  void new NearIntentsSwidgeProtocol(account, {
+    confidentialBalance: { nearRpcUrl: ['https://rpc.fastnear.com', 'https://rpc.mainnet.near.org'] }
+  })
   void ConfidentialSwapErrorReason.SESSION_REQUIRED
   void new UnsupportedOperationError('getConfidentialAccountId')
 }

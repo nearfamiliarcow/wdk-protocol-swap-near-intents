@@ -52,6 +52,7 @@ import {
   DUMMY_API_KEY,
   DUMMY_PROXY_URL,
   EVM_ADDRESS,
+  NEAR_RPC_FALLBACK_URL,
   NEAR_RPC_URL,
   NOW,
   PolicyViolationError,
@@ -1235,10 +1236,11 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         await expectRejection(protocol.swidge(WITHDRAW), ProviderError, {
           reason: 'NONCE_SALT_READ_FAILED',
-          message: 'Could not read the current nonce salt of intents.near from the NEAR RPC (HTTP 503). Nothing was signed. ' +
+          message: 'Could not read the current nonce salt of intents.near from the NEAR RPC ' +
+            '(https://rpc.fastnear.com: HTTP 503, then HTTP 503; https://rpc.mainnet.near.org: HTTP 503, then HTTP 503). Nothing was signed. ' +
             "Retry later, set 'confidentialBalance.nearRpcUrl' to another NEAR RPC, or set 'confidentialBalance.nonceSalt'."
         })
-        expect(fetchedUrls()).toEqual([URL_OF.tokens, NEAR_RPC_URL])
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, NEAR_RPC_URL, NEAR_RPC_URL, NEAR_RPC_FALLBACK_URL, NEAR_RPC_FALLBACK_URL])
         expect(signMock).not.toHaveBeenCalled()
         expectNoChainActivity()
       })
