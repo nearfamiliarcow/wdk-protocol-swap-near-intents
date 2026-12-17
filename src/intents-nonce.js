@@ -144,7 +144,7 @@ const SALT_PATTERN = /^[0-9a-f]{8}$/
  * @property {FetchFunction} fetch - The fetch function the NEAR RPC is called with.
  * @property {CacheScope} cacheScope - The cache scope: the configured fetch function, or a shared scope for the global fetch.
  * @property {number} timeoutMs - The time budget of the whole read, all urls and retries included, in ms.
- * @property {number} retryDelayMs - The wait before the one retry of a url, in ms (capped at 1 second).
+ * @property {number} retryDelayMs - The wait before the one retry of a url, in ms (capped at 1 second; 0 retries at once).
  */
 
 /**
@@ -318,7 +318,7 @@ async function fetchCurrentSalt ({ fetch, timeoutMs, retryDelayMs }, rpcUrls) {
     let failed
     try {
       for (let attempt = 1; attempt <= 2; attempt++) {
-        if (attempt === 2 && await sleep(retryDelay, signal)) break
+        if (attempt === 2 && retryDelay > 0 && await sleep(retryDelay, signal)) break
         const result = await attemptSaltRead(fetch, rpcUrl, signal, sliceMs)
         if (result.salt !== undefined) return result.salt
         problems.push(/** @type {string} */ (result.problem))

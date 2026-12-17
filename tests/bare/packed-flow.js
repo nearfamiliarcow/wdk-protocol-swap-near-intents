@@ -65,8 +65,11 @@ const TREASURY = '51e8f94d77b5e90dc9852ca6113771e11e8382ce69473a75e313e41665de7c
 
 const DUMMY_INTENT_HASH = 'dummy-intent-hash'
 
-/** The NEAR RPC the module reads the intents.near salt from by default. */
-const NEAR_RPC_URL = 'https://rpc.mainnet.near.org'
+/** The first NEAR RPC the module reads the intents.near salt from by default. */
+const NEAR_RPC_URL = 'https://rpc.fastnear.com'
+
+/** The second default NEAR RPC, read when the first fails for a reason that may pass. */
+const NEAR_RPC_FALLBACK_URL = 'https://rpc.mainnet.near.org'
 
 /** The current salt of the fake intents.near (mainnet's on 2026-12-17). */
 const DUMMY_CURRENT_SALT = '252812b3'
@@ -213,7 +216,11 @@ async function fakeFetch (url, init = {}) {
 
   let result = { message: 'dummy-not-found' }
   let status = 200
-  if (body?.jsonrpc === '2.0') result = { jsonrpc: '2.0', id: body.id, result: { result: Array.from(new TextEncoder().encode(JSON.stringify(DUMMY_CURRENT_SALT))), logs: [] } }
+  if (body?.jsonrpc === '2.0' && url === NEAR_RPC_URL) {
+    // The first default NEAR RPC is rate limited: the module retries it once, then reads the second.
+    result = { message: 'dummy-rate-limited' }
+    status = 429
+  } else if (body?.jsonrpc === '2.0') result = { jsonrpc: '2.0', id: body.id, result: { result: Array.from(new TextEncoder().encode(JSON.stringify(DUMMY_CURRENT_SALT))), logs: [] } }
   else if (pathname.endsWith('/v0/auth/authenticate') && !signedByOwnerWithCurrentSalt(body.signedData)) {
     result = { message: 'signature verification failed' }
     status = 401
@@ -283,7 +290,9 @@ class WalletAccountEvmOwner extends WalletAccountEvm {
 /** Authenticates the owner, reads its NEAR Confidential Balance, quotes a shield into it and withdraws from it, from the packed entry. */
 async function confidentialBalance () {
   const owner = new WalletAccountEvmOwner()
-  const protocol = new NearIntentsSwidgeProtocol(owner, { fetch: fakeFetch })
+  // retryDelayMs 0: bare-timers expire by Date.now(), which FixedDate freezes, so a timed wait
+  // before the retry of the rate limited NEAR RPC would never end here.
+  const protocol = new NearIntentsSwidgeProtocol(owner, { fetch: fakeFetch, retryDelayMs: 0 })
   const first = calls.length
 
   const session = await protocol.authenticateConfidentialBalance()
@@ -292,10 +301,11 @@ async function confidentialBalance () {
   const balances = await protocol.getConfidentialBalances()
   checkEqual(balances, [{ token: 'nep141:usdt.tether-token.near', amount: 5_000_000n }], 'balances')
 
-  const [saltRead, auth, read] = calls.slice(first)
+  const [limited, limitedRetry, saltRead, auth, read] = calls.slice(first)
+  checkEqual([limited.url, limitedRetry.url], [NEAR_RPC_URL, NEAR_RPC_URL], 'rate limited salt read and its one retry')
   checkEqual(saltRead, {
     method: 'POST',
-    url: NEAR_RPC_URL,
+    url: NEAR_RPC_FALLBACK_URL,
     headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
     body: {
       jsonrpc: '2.0',
@@ -319,7 +329,7 @@ async function confidentialBalance () {
 
   // Shield: a dry quote into the owner's NEAR Confidential Balance, with the session as Bearer.
   // A shield needs a partner key path: the base url counts as one.
-  const shielding = new NearIntentsSwidgeProtocol(owner, { fetch: fakeFetch, baseUrl: BASE_URL, quoteSigningPublicKey: PUBLIC_KEY })
+  const shielding = new NearIntentsSwidgeProtocol(owner, { fetch: fakeFetch, baseUrl: BASE_URL, quoteSigningPublicKey: PUBLIC_KEY, retryDelayMs: 0 })
   const shield = await shielding.quoteSwidge({ fromToken: ETH_USDT, toToken: ETH_USDT, fromTokenAmount: 5_000_000n, toConfidentialBalance: true })
   checkEqual(shield, {
     fromTokenAmount: 5_000_000n,
