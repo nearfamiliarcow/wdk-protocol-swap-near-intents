@@ -15,16 +15,14 @@
 // NEAR Confidential Balance, slice 1: owner id, authentication and balance read. 1Click is the
 // fetch router of support.js; the wallets are dummy accounts whose signatures were made offline
 // with throwaway keys (sha256 of 'dummy-evm-key', 'dummy-tron-key', 'dummy-solana-key'). Every
-// signature the module submits is checked here with @noble/curves, independently of src/. The
+// signature the module submits is checked with @noble/curves, independently of src/: here, and
+// by the fake 1Click sign-in of support.js, which checks like intents.near. The
 // random bytes of the nonce come from a mocked randomBytes; the clock is fixed. No network.
 
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals'
 
 import * as nobleUtils from '@noble/hashes/utils.js'
-import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { ed25519 } from '@noble/curves/ed25519.js'
-import { keccak_256 as keccak256 } from '@noble/hashes/sha3.js'
-import { sha256 } from '@noble/hashes/sha2.js'
 import { base58, base64, hex } from '@scure/base'
 
 import {
@@ -33,7 +31,6 @@ import {
   DUMMY_CURRENT_SALT,
   NEAR_RPC_URL,
   STALE_SALT,
-  contractAuth,
   saltRpcInit,
   viewCallResponse,
   OTHER_API_KEY,
@@ -45,7 +42,9 @@ import {
   jsonResponse,
   loadFixture,
   postedBodies,
+  recoverSigner,
   routeFetch,
+  signAsEvmWallet,
   useFixedClock
 } from './support.js'
 
@@ -144,19 +143,6 @@ const EVM_SIGNED_DATA = { standard: 'erc191', payload: EVM.payload, signature: E
 
 const utf8 = (text) => new TextEncoder().encode(text)
 
-/**
- * Recovers the 0x address that made a 'secp256k1:' MultiPayload signature over an EIP-191 style
- * message ('Ethereum' or 'TRON' prefix), with @noble/curves.
- */
-function recoverSigner (prefix, payload, signature) {
-  const bytes = base58.decode(signature.slice('secp256k1:'.length))
-  const message = utf8(payload)
-  const hash = keccak256(new Uint8Array([...utf8(`\x19${prefix} Signed Message:\n${message.length}`), ...message]))
-  const recovered = new Uint8Array([bytes[64], ...bytes.subarray(0, 64)])
-  const publicKey = secp256k1.Point.fromBytes(secp256k1.recoverPublicKey(recovered, hash, { prehash: false })).toBytes(false)
-  return `0x${hex.encode(keccak256(publicKey.subarray(1)).subarray(12))}`
-}
-
 /** The hint of a sign-in refused as 'signature verification failed' or 'invalid salt'. */
 const SALT_HINT = " The nonce salt may be stale (a wrong 'confidentialBalance.nonceSalt', or intents.near rotated its salt: sign in again to read it anew), or intents.near does not know the signer's public key or has locked the account."
 
@@ -196,18 +182,10 @@ function evmAccount () {
   return new WalletAccountEvm()
 }
 
-/** The throwaway key of the EVM owner. */
-const EVM_KEY = sha256(utf8('dummy-evm-key'))
-
 /** An EVM account whose wallet signs any payload with the throwaway key, like wdk-wallet-evm (0x r s v). */
 function signingEvmAccount () {
   getAddressMock.mockResolvedValue(EVM.address)
-  signMock.mockImplementation(async (text) => {
-    const message = utf8(text)
-    const hash = keccak256(new Uint8Array([...utf8(`\x19Ethereum Signed Message:\n${message.length}`), ...message]))
-    const recovered = secp256k1.sign(hash, EVM_KEY, { prehash: false, format: 'recovered' })
-    return `0x${hex.encode(recovered.subarray(1))}${(recovered[0] + 27).toString(16)}`
-  })
+  signMock.mockImplementation(async (text) => signAsEvmWallet(text))
   return new WalletAccountEvm()
 }
 
@@ -396,81 +374,83 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(signedSalt()).toBe(DUMMY_CURRENT_SALT)
       })
 
-      test('should reuse the salt for 5 minutes across protocol instances, then read it again', async () => {
-        const account = signingEvmAccount()
+      /** The message of a sign-in the fake intents.near refuses. */
+      const REFUSED_MESSAGE = `1Click refused the signed NEAR Confidential Balance authentication (signature verification failed). No session was opened.${SALT_HINT}`
 
+      /** The salt the fake intents.near rotates to. */
+      const NEW_SALT = '0badc0de'
+
+      test('should reuse the salt for 5 minutes across protocol instances', async () => {
+        const account = signingEvmAccount()
         await createProtocol(account).authenticateConfidentialBalance()
         jest.setSystemTime(NOW + 299_999)
+
         await createProtocol(account).authenticateConfidentialBalance()
 
         expect(saltReads()).toBe(1)
-
-        jest.setSystemTime(NOW + 300_000)
-        await createProtocol(account).authenticateConfidentialBalance()
-
-        expect(saltReads()).toBe(2)
-        expect(postedBodies(fetchMock, '/v0/auth/authenticate')).toHaveLength(3)
+        expect(postedBodies(fetchMock, '/v0/auth/authenticate')).toHaveLength(2)
+        expect(signedSalt(1)).toBe(DUMMY_CURRENT_SALT)
       })
 
-      test('should sign with the new salt once the cached one expires, after intents.near rotated it', async () => {
-        const NEW_SALT = '0badc0de'
+      test('should read the salt again once the cached one is 5 minutes old, and sign with the rotated salt', async () => {
         const protocol = createProtocol(signingEvmAccount())
         await protocol.authenticateConfidentialBalance()
-
         routeFetch(fetchMock, {}, { currentSalt: NEW_SALT })
         jest.setSystemTime(NOW + 300_000)
+
         const session = await protocol.authenticateConfidentialBalance()
 
-        expect(session.accountId).toBe(EVM.accountId)
-        expect(signedSalt(0)).toBe(DUMMY_CURRENT_SALT)
+        expect(session).toEqual({ accountId: EVM.accountId, standard: 'erc191', expiresAt: EXPIRES_AT + 300 })
+        expect(saltReads()).toBe(2)
         expect(signedSalt(1)).toBe(NEW_SALT)
       })
 
-      test('should fail a sign-in with a cached salt intents.near rotated within the 5 minutes, and read it again on the next one', async () => {
-        const NEW_SALT = '0badc0de'
+      test('should fail a sign-in with a cached salt that intents.near rotated within the 5 minutes', async () => {
         const protocol = createProtocol(signingEvmAccount())
         await protocol.authenticateConfidentialBalance()
         routeFetch(fetchMock, {}, { currentSalt: NEW_SALT })
 
-        await expect(protocol.authenticateConfidentialBalance()).rejects.toMatchObject({ reason: 'CONFIDENTIAL_AUTH_REJECTED', status: 401 })
-        await protocol.authenticateConfidentialBalance()
+        const promise = protocol.authenticateConfidentialBalance()
 
-        expect(saltReads()).toBe(2)
-        expect([signedSalt(0), signedSalt(1), signedSalt(2)]).toEqual([DUMMY_CURRENT_SALT, DUMMY_CURRENT_SALT, NEW_SALT])
-      })
-
-      test('should keep the salt cache per NEAR RPC url', async () => {
-        const account = evmAccount()
-
-        await createProtocol(account).authenticateConfidentialBalance()
-        await createProtocol(account, { confidentialBalance: { nearRpcUrl: 'https://dummy-near-rpc.example' } }).authenticateConfidentialBalance()
-
-        expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([NEAR_RPC_URL, AUTH_URL, 'https://dummy-near-rpc.example', AUTH_URL])
-      })
-
-      test('should drop the cached salt when 1Click refuses the sign-in, so the next sign-in reads it again', async () => {
-        const protocol = createProtocol(evmAccount())
-        await protocol.authenticateConfidentialBalance()
-        routeFetch(fetchMock, { auth: () => jsonResponse({ message: 'signature verification failed' }, 401) })
-
-        await expect(protocol.authenticateConfidentialBalance()).rejects.toMatchObject({ reason: 'CONFIDENTIAL_AUTH_REJECTED' })
+        await expect(promise).rejects.toBeInstanceOf(ConfidentialSwapError)
+        await expect(promise).rejects.toMatchObject({ reason: 'CONFIDENTIAL_AUTH_REJECTED', message: REFUSED_MESSAGE, status: 401 })
         expect(saltReads()).toBe(1)
+        expect(signedSalt(1)).toBe(DUMMY_CURRENT_SALT)
+      })
 
-        routeFetch(fetchMock)
+      test('should read the salt again on the sign-in after a refused one', async () => {
+        const protocol = createProtocol(signingEvmAccount())
         await protocol.authenticateConfidentialBalance()
+        routeFetch(fetchMock, {}, { currentSalt: NEW_SALT })
+        await protocol.authenticateConfidentialBalance().catch(() => {})
+
+        const session = await protocol.authenticateConfidentialBalance()
+
+        expect(session).toEqual({ accountId: EVM.accountId, standard: 'erc191', expiresAt: EXPIRES_AT })
         expect(saltReads()).toBe(2)
+        expect(signedSalt(2)).toBe(NEW_SALT)
       })
 
       test('should keep the cached salt when the sign-in fails for another reason', async () => {
         const protocol = createProtocol(evmAccount())
         await protocol.authenticateConfidentialBalance()
         routeFetch(fetchMock, { auth: () => jsonResponse({ message: 'dummy-server-error' }, 500) })
-
-        await expect(protocol.authenticateConfidentialBalance()).rejects.toBeInstanceOf(OneClickApiError)
-
+        await protocol.authenticateConfidentialBalance().catch(() => {})
         routeFetch(fetchMock)
+
         await protocol.authenticateConfidentialBalance()
+
         expect(saltReads()).toBe(1)
+        expect(postedBodies(fetchMock, '/v0/auth/authenticate')).toHaveLength(3)
+      })
+
+      test('should keep the salt cache per NEAR RPC url', async () => {
+        const account = evmAccount()
+        await createProtocol(account).authenticateConfidentialBalance()
+
+        await createProtocol(account, { confidentialBalance: { nearRpcUrl: 'https://dummy-near-rpc.example' } }).authenticateConfidentialBalance()
+
+        expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([NEAR_RPC_URL, AUTH_URL, 'https://dummy-near-rpc.example', AUTH_URL])
       })
 
       test('should fail a sign-in with the stale salt e110f317, as intents.near does, with a valid signature', async () => {
@@ -479,28 +459,25 @@ describe('NearIntentsSwidgeProtocol', () => {
         const promise = protocol.authenticateConfidentialBalance()
 
         await expect(promise).rejects.toBeInstanceOf(ConfidentialSwapError)
-        await expect(promise).rejects.toMatchObject({ reason: 'CONFIDENTIAL_AUTH_REJECTED', status: 401, apiMessage: 'signature verification failed' })
+        await expect(promise).rejects.toMatchObject({ reason: 'CONFIDENTIAL_AUTH_REJECTED', message: REFUSED_MESSAGE, status: 401, apiMessage: 'signature verification failed' })
         const [{ signedData }] = postedBodies(fetchMock, '/v0/auth/authenticate')
         expect(recoverSigner('Ethereum', signedData.payload, signedData.signature)).toBe(EVM.accountId)
         expect(signedSalt()).toBe(STALE_SALT)
         expect(saltReads()).toBe(0)
       })
 
-      test.each([
-        ['a signature by another key', (signedData) => ({ ...signedData, signature: TRON.signature })],
-        ['a payload changed after the signature', (signedData) => ({ ...signedData, payload: signedData.payload.replace('intents.near', 'intents.far') })]
-      ])('should have the fake intents.near refuse %s', async (_, tamper) => {
-        const protocol = createProtocol(signingEvmAccount())
-        routeFetch(fetchMock, { auth: (body) => contractAuth({ signedData: tamper(body.signedData) }) })
-
-        await expect(protocol.authenticateConfidentialBalance()).rejects.toMatchObject({ reason: 'CONFIDENTIAL_AUTH_REJECTED', status: 401 })
-      })
-
-      test('should keep no salt cache for an override that 1Click refuses', async () => {
+      test('should read no salt for a refused sign-in with a configured salt, nor for the next one', async () => {
         routeFetch(fetchMock, { auth: () => jsonResponse({ message: 'invalid salt' }, 401) })
         const protocol = createProtocol(evmAccount(), { confidentialBalance: { nonceSalt: STALE_SALT } })
+        await protocol.authenticateConfidentialBalance().catch(() => {})
 
-        await expect(protocol.authenticateConfidentialBalance()).rejects.toMatchObject({ reason: 'CONFIDENTIAL_AUTH_REJECTED' })
+        const promise = protocol.authenticateConfidentialBalance()
+
+        await expect(promise).rejects.toBeInstanceOf(ConfidentialSwapError)
+        await expect(promise).rejects.toMatchObject({
+          reason: 'CONFIDENTIAL_AUTH_REJECTED',
+          message: `1Click refused the signed NEAR Confidential Balance authentication (invalid salt). No session was opened.${SALT_HINT}`
+        })
         expect(saltReads()).toBe(0)
       })
 
@@ -518,8 +495,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         ['bytes that are not UTF-8', () => ({ result: { result: [0x22, 0xff, 0x22] } }), 'the answer holds no salt of 8 hex characters'],
         ['a value that is not a byte', () => ({ result: { result: [0x22, 256, 0x22] } }), 'the answer holds no salt of 8 hex characters'],
         ['a result that is not a list', () => ({ result: { result: '"252812b3"' } }), 'the answer holds no salt of 8 hex characters'],
-        ['a result of more than 64 bytes', () => viewCallResponse('a'.repeat(63)), 'the answer holds no salt of 8 hex characters'],
-        ['a network error', () => { throw new TypeError('fetch failed') }, 'the request failed']
+        ['a result of more than 64 bytes', () => viewCallResponse('a'.repeat(63)), 'the answer holds no salt of 8 hex characters']
       ])('should throw a ProviderError NONCE_SALT_READ_FAILED for %s, before anything is signed', async (_, answer, problem) => {
         routeFetch(fetchMock, { nearRpc: answer })
         const protocol = createProtocol(evmAccount())
@@ -536,15 +512,29 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(saltReads()).toBe(1)
       })
 
-      test('should keep the network error as the cause of NONCE_SALT_READ_FAILED, and not cache the failure', async () => {
+      test('should keep the network error as the cause of NONCE_SALT_READ_FAILED', async () => {
         const DUMMY_ERROR = new TypeError('fetch failed')
         routeFetch(fetchMock, { nearRpc: () => { throw DUMMY_ERROR } })
         const protocol = createProtocol(evmAccount())
 
-        await expect(protocol.authenticateConfidentialBalance()).rejects.toMatchObject({ reason: 'NONCE_SALT_READ_FAILED', cause: DUMMY_ERROR })
+        const promise = protocol.authenticateConfidentialBalance()
 
+        await expect(promise).rejects.toBeInstanceOf(ProviderError)
+        await expect(promise).rejects.toMatchObject({
+          reason: 'NONCE_SALT_READ_FAILED',
+          message: `Could not read the current nonce salt of intents.near from the NEAR RPC (the request failed). ${SALT_ERROR_ADVICE}`,
+          cause: DUMMY_ERROR
+        })
+      })
+
+      test('should not cache a failed salt read: the next sign-in reads the salt again', async () => {
+        routeFetch(fetchMock, { nearRpc: () => jsonResponse({}, 503) })
+        const protocol = createProtocol(evmAccount())
+        await protocol.authenticateConfidentialBalance().catch(() => {})
         routeFetch(fetchMock)
+
         await protocol.authenticateConfidentialBalance()
+
         expect(saltReads()).toBe(2)
         expect(signedSalt()).toBe(DUMMY_CURRENT_SALT)
       })
@@ -567,7 +557,13 @@ describe('NearIntentsSwidgeProtocol', () => {
         routeFetch(fetchMock, { nearRpc: () => jsonResponse({}, 502) })
         const protocol = createProtocol(evmAccount(), { confidentialBalance: { cacheSession: false } })
 
-        await expect(protocol.getConfidentialBalances()).rejects.toMatchObject({ reason: 'NONCE_SALT_READ_FAILED' })
+        const promise = protocol.getConfidentialBalances()
+
+        await expect(promise).rejects.toBeInstanceOf(ProviderError)
+        await expect(promise).rejects.toMatchObject({
+          reason: 'NONCE_SALT_READ_FAILED',
+          message: `Could not read the current nonce salt of intents.near from the NEAR RPC (HTTP 502). ${SALT_ERROR_ADVICE}`
+        })
         expect(signMock).not.toHaveBeenCalled()
         expect(fetchMock).toHaveBeenCalledTimes(1)
       })

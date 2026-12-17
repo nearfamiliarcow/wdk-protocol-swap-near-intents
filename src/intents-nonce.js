@@ -22,6 +22,8 @@ import { NearIntentsErrorReason } from './errors.js'
 import { createTimeoutSignal } from './one-click-client.js'
 import { asRecord } from './utils.js'
 
+/** @typedef {import('./token-registry.js').CacheScope} CacheScope */
+
 /**
  * A source of random bytes, with the signature of `randomBytes` of `@noble/hashes`.
  *
@@ -99,15 +101,18 @@ const AUTH_VERIFYING_CONTRACT = 'intents.near'
  */
 export const DEFAULT_NEAR_RPC_URL = 'https://rpc.mainnet.near.org'
 
+// 5 minutes, as the SaltManager of intents-sdk.
+
 /**
- * How long a salt read from intents.near is reused, in ms: 5 minutes, as the intents-sdk
- * SaltManager.
+ * How long a salt read from intents.near is reused, in ms (5 minutes).
  *
  * @internal
  */
 export const SALT_TTL_MS = 300_000
 
-/** The longest 'current_salt' answer read, in bytes: a JSON string of 8 hex characters is 10. */
+// A JSON string of 8 hex characters is 10 bytes; anything far longer is not a salt.
+
+/** The longest 'current_salt' answer read, in bytes. */
 const MAX_SALT_RESULT_LENGTH = 64
 
 /** The arguments of the 'current_salt' view: '{}', as base64. */
@@ -122,7 +127,7 @@ const SALT_PATTERN = /^[0-9a-f]{8}$/
  * @internal
  * @typedef {Object} SaltSource
  * @property {typeof fetch} fetch - The fetch function the NEAR RPC is called with.
- * @property {object} cacheScope - The cache scope: the configured fetch function, or a shared scope for the global fetch.
+ * @property {CacheScope} cacheScope - The cache scope: the configured fetch function, or a shared scope for the global fetch.
  * @property {number} timeoutMs - The timeout of the NEAR RPC request, in ms.
  */
 
@@ -138,14 +143,14 @@ const SALT_PATTERN = /^[0-9a-f]{8}$/
  * The salts read from intents.near, by cache scope (the fetch function in use), then by NEAR
  * RPC url. They hold salts only, which are public.
  *
- * @type {WeakMap<object, Map<string, SaltCacheEntry>>}
+ * @type {WeakMap<CacheScope, Map<string, SaltCacheEntry>>}
  */
 const SALT_CACHE = new WeakMap()
 
 /**
  * Returns the salt cache of a cache scope, created empty if missing.
  *
- * @param {object} cacheScope - The cache scope: the fetch function in use, or the shared scope of the global fetch.
+ * @param {CacheScope} cacheScope - The cache scope: the fetch function in use, or the shared scope of the global fetch.
  * @returns {Map<string, SaltCacheEntry>} The salts of the scope, by NEAR RPC url.
  */
 function saltCacheOf (cacheScope) {

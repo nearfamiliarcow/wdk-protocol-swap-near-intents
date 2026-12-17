@@ -1149,7 +1149,11 @@ describe('NearIntentsSwidgeProtocol', () => {
         routeSpend({ nearRpc: () => jsonResponse({ message: 'dummy-unavailable' }, 503) })
         const protocol = createProtocol(ownerAccount(), { confidentialBalance: { cacheSession: false } })
 
-        await expectRejection(protocol.swidge(WITHDRAW), ProviderError, { reason: 'NONCE_SALT_READ_FAILED' })
+        await expectRejection(protocol.swidge(WITHDRAW), ProviderError, {
+          reason: 'NONCE_SALT_READ_FAILED',
+          message: 'Could not read the current nonce salt of intents.near from the NEAR RPC (HTTP 503). Nothing was signed. ' +
+            "Retry later, set 'confidentialBalance.nearRpcUrl' to another NEAR RPC, or set 'confidentialBalance.nonceSalt'."
+        })
         expect(fetchedUrls()).toEqual([URL_OF.tokens, NEAR_RPC_URL])
         expect(signMock).not.toHaveBeenCalled()
         expectNoChainActivity()
