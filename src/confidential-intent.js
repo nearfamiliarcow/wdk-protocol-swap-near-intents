@@ -23,7 +23,7 @@
 // ('confidentialBalance.maxIntentLifetimeMs'). Anything else is refused and nothing is
 // signed. The payload string is returned unchanged: it is signed as is, never re-serialised.
 
-import { base64 } from '@scure/base'
+import { base64, hex } from '@scure/base'
 
 import { ConfidentialSwapError, ConfidentialSwapErrorReason } from './errors.js'
 import { NONCE_LENGTH, NONCE_MAGIC, NONCE_OFFSET, NONCE_VERSION } from './intents-nonce.js'
@@ -351,7 +351,7 @@ export function verifyConfidentialIntent (intent, expected) {
 
   const nonce = decodeNonce(payload.nonce)
   if (nonce === undefined) throw rejected('the nonce is not 32 bytes as base64', correlationId)
-  if (!isVersionedNonce(nonce)) throw rejected('the nonce is not a versioned intents nonce (magic 5628f6c6, version 0)', correlationId)
+  if (!isVersionedNonce(nonce)) throw rejected(`the nonce is not a versioned intents nonce (magic ${hex.encode(NONCE_MAGIC)}, version ${NONCE_VERSION})`, correlationId)
 
   const intents = payload.intents
   if (!Array.isArray(intents) || intents.length !== 1) {
