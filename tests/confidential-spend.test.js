@@ -1215,6 +1215,44 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(signMock).toHaveBeenCalledTimes(1)
       })
 
+      describe('with the token lifetimes measured on mainnet (2026-12-18: access 900 s, refresh 604800 s)', () => {
+        const DUMMY_LIVE_AUTH = { ...loadFixture('confidential/auth-response.json'), expiresIn: 900, refreshExpiresIn: 604_800 }
+
+        test('should spend with a fresh 15-minute token, with no renewal', async () => {
+          routeSpend({ auth: () => jsonResponse(DUMMY_LIVE_AUTH, 201) })
+          const protocol = createProtocol(await signedInOwner(), { fetch: (url, init) => fetchMock(url, init) })
+
+          await protocol.swidge(WITHDRAW)
+
+          expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate, URL_OF.submit])
+          expect(signMock).toHaveBeenCalledTimes(1)
+        })
+
+        test('should renew a 15-minute token with under 10 minutes left before the balance read, and spend without a sign-in', async () => {
+          routeSpend({ auth: () => jsonResponse(DUMMY_LIVE_AUTH, 201) })
+          const protocol = createProtocol(await signedInOwner(), { fetch: (url, init) => fetchMock(url, init) })
+          jest.setSystemTime(NOW + 300_001)
+
+          await protocol.swidge(WITHDRAW)
+
+          expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.refresh, URL_OF.balances, URL_OF.quote, URL_OF.generate, URL_OF.submit])
+          expect(fetchMock).toHaveBeenNthCalledWith(3, URL_OF.balances, fetchInit('GET', { bearer: REFRESHED_ACCESS_TOKEN }))
+          expect(signMock).toHaveBeenCalledTimes(1)
+        })
+      })
+
+      test('should use renewed tokens shorter than the spend window as they are, renewing before the balance read, the live quote and generate-intent, and never sign in', async () => {
+        routeSpend({ refresh: () => jsonResponse({ accessToken: REFRESHED_ACCESS_TOKEN, expiresIn: 120 }, 201) })
+        const protocol = createProtocol(await signedInOwner(), { fetch: (url, init) => fetchMock(url, init) })
+        jest.setSystemTime(NOW + 3_000_001)
+
+        await protocol.swidge(WITHDRAW)
+
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.refresh, URL_OF.balances, URL_OF.refresh, URL_OF.quote, URL_OF.refresh, URL_OF.generate, URL_OF.submit])
+        // The one signature is the spend's: a short server lifetime never asks for a sign-in.
+        expect(signMock).toHaveBeenCalledTimes(1)
+      })
+
       test("should throw a ConfidentialSwapError 'CONFIDENTIAL_SESSION_EXPIRED' with reauth before the balance read if the session cannot be renewed, with nothing quoted or signed", async () => {
         routeSpend({ refresh: () => jsonResponse({ message: 'Invalid or expired refresh token' }, 401) })
         const protocol = createProtocol(await signedInOwner(), { fetch: (url, init) => fetchMock(url, init) })

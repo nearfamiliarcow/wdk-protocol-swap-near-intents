@@ -14,7 +14,9 @@
 
 // When the private balance or history screen opens (a moment the app controls),
 // make sure of the session: no request while it is valid, a silent renewal near its expiry, and
-// a wallet signature only when it cannot be renewed (signed out, or at most 30 days after the sign-in).
+// a wallet signature only when it cannot be renewed (signed out, or the refresh token expired:
+// 7 days after the sign-in, measured on mainnet 2026-12-18). 600_000 (10 minutes) is the largest
+// minValidityMs: access tokens last 15 minutes.
 export async function openPrivateBalance (ownerProtocol) {
   const { obtained } = await ownerProtocol.ensureConfidentialSession({ minValidityMs: 600_000 })
   console.log('NEAR Confidential Balance session:', obtained) // 'cached', 'refreshed' or 'signed'

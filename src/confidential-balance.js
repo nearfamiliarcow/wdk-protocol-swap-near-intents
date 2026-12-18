@@ -84,12 +84,24 @@ const SESSION_EXPIRY_MARGIN_MS = 30_000
 export const SESSION_RENEW_MARGIN_MS = 300_000
 
 /**
- * The longest 'minValidityMs' ensureConfidentialSession accepts: 30 minutes. 1Click access
- * tokens last about 1 hour.
+ * How long the session must stay valid when a spend reads the balance before its live quote: 10
+ * minutes, so it covers the quote, generate-intent, the signature and submit-intent. It fits a
+ * 1Click access token of 15 minutes (expiresIn 900, measured on mainnet 2026-12-18).
  *
  * @internal
  */
-export const MAX_MIN_VALIDITY_MS = 1_800_000
+export const SPEND_SESSION_MS = 600_000
+
+/**
+ * The longest 'minValidityMs' ensureConfidentialSession accepts: the spend window, 10 minutes.
+ * 1Click access tokens last 15 minutes and refresh tokens 7 days (measured on mainnet
+ * 2026-12-18); the module uses the expiresIn 1Click returns, never a fixed lifetime. A renewed
+ * token shorter than 'minValidityMs' is used as it is (see liveSession): a short server lifetime
+ * never asks for a signature.
+ *
+ * @internal
+ */
+export const MAX_MIN_VALIDITY_MS = SPEND_SESSION_MS
 
 /** The wallet family of each signing standard. */
 const FAMILY_OF_STANDARD = Object.freeze({ erc191: 'evm', raw_ed25519: 'solana', tip191: 'tron' })
@@ -187,6 +199,10 @@ export function isSessionRefused (error) {
  * refresh token (POST /v0/auth/refresh; one renewal in flight per session, shared by concurrent
  * callers). With 'after', the access token of that session was refused (HTTP 401): a session a
  * concurrent caller renewed since is used, else the session is renewed once.
+ *
+ * A renewed token is used whatever lifetime 1Click gives it ('expiresIn', at least 60 seconds),
+ * even one shorter than 'minValidityMs', also when 'strict': the expiry it reports is the real
+ * one, and a short server lifetime never ends the session or asks for a signature.
  *
  * A refused renewal (any HTTP 4xx, 401 for an invalid or expired refresh token) or a refresh
  * token past its expiry ends the session: it is dropped, and the error asks for a new sign-in.

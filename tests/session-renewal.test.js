@@ -28,6 +28,7 @@ import {
   NOW,
   OTHER_PROXY_URL,
   REFRESHED_ACCESS_TOKEN,
+  REFRESHED_EXPIRES_IN,
   contractRefresh,
   fetchInit,
   jsonResponse,
@@ -163,6 +164,21 @@ describe('the sign-in response', () => {
     await expect(protocol.getConfidentialBalances()).rejects.toMatchObject({ reason: 'CONFIDENTIAL_SESSION_REQUIRED' })
   })
 
+  test.each([
+    ['HTTP 200', 200],
+    ['HTTP 201 (as 1Click answers on mainnet)', 201]
+  ])('should keep the session of a sign-in answered with %s', async (_, status) => {
+    routeFetch(fetchMock, { auth: () => jsonResponse(AUTH_RESPONSE, status) })
+    const protocol = createProtocol(ownerAccount())
+
+    const session = await protocol.authenticateConfidentialBalance()
+
+    expect(session).toEqual({ accountId: OWNER_ID, standard: 'erc191', expiresAt: EXPIRES_AT })
+    fetchMock.mockClear()
+    await protocol.getConfidentialBalances()
+    expect(fetchMock).toHaveBeenCalledWith(BALANCES_URL, fetchInit('GET', { bearer: DUMMY_ACCESS_TOKEN }))
+  })
+
   test('should keep the refresh token for at most 30 days, whatever lifetime 1Click gives it', async () => {
     routeFetch(fetchMock, { auth: () => ({ ...AUTH_RESPONSE, refreshExpiresIn: 10 * 2_592_000 }) })
     const protocol = createProtocol(ownerAccount())
@@ -190,6 +206,21 @@ describe('silent renewal', () => {
     expect(ownerSignMock).not.toHaveBeenCalled()
   })
 
+  test.each([
+    ['HTTP 200', 200],
+    ['HTTP 201 (as 1Click answers on mainnet)', 201]
+  ])('should use the token of a renewal answered with %s', async (_, status) => {
+    const account = await signedIn()
+    routeFetch(fetchMock, { refresh: () => jsonResponse({ accessToken: REFRESHED_ACCESS_TOKEN, expiresIn: 900 }, status) })
+    jest.setSystemTime(RENEW_AT)
+
+    const session = await createProtocol(account).ensureConfidentialSession()
+
+    expect(session).toEqual({ accountId: OWNER_ID, expiresAt: Math.floor(RENEW_AT / 1000) + 900, obtained: 'refreshed' })
+    expect(fetchMock).toHaveBeenCalledWith(REFRESH_URL, fetchInit('POST', { body: { refreshToken: DUMMY_REFRESH_TOKEN } }))
+    expect(ownerSignMock).not.toHaveBeenCalled()
+  })
+
   test('should share one renewal among concurrent callers (one refresh in flight per session)', async () => {
     const account = await signedIn()
     let release
@@ -203,7 +234,7 @@ describe('silent renewal', () => {
     release()
 
     await Promise.all(reads)
-    await expect(ensured).resolves.toEqual({ accountId: OWNER_ID, expiresAt: EXPIRES_AT + 3300, obtained: 'refreshed' })
+    await expect(ensured).resolves.toEqual({ accountId: OWNER_ID, expiresAt: Math.floor(RENEW_AT / 1000) + REFRESHED_EXPIRES_IN, obtained: 'refreshed' })
     expect(postedBodies(fetchMock, '/v0/auth/refresh')).toEqual([{ refreshToken: DUMMY_REFRESH_TOKEN }])
     expect(ownerSignMock).not.toHaveBeenCalled()
   })
@@ -425,13 +456,84 @@ describe('ensureConfidentialSession', () => {
 
   test('should renew the session, without a signature, when it does not stay valid for minValidityMs', async () => {
     const protocol = createProtocol(await signedIn())
-    jest.setSystemTime(NOW + 1_800_001)
+    jest.setSystemTime(NOW + 3_000_001)
 
-    const session = await protocol.ensureConfidentialSession({ minValidityMs: 1_800_000 })
+    const session = await protocol.ensureConfidentialSession({ minValidityMs: 600_000 })
 
-    expect(session).toEqual({ accountId: OWNER_ID, expiresAt: Math.floor((NOW + 1_800_001) / 1000) + 3600, obtained: 'refreshed' })
+    expect(session).toEqual({ accountId: OWNER_ID, expiresAt: Math.floor((NOW + 3_000_001) / 1000) + REFRESHED_EXPIRES_IN, obtained: 'refreshed' })
     expect(oneClickCalls()).toEqual([`POST ${REFRESH_URL}`])
     expect(ownerSignMock).not.toHaveBeenCalled()
+  })
+
+  test('should use a renewed token shorter than minValidityMs as it is, report its real expiry, and never sign', async () => {
+    const protocol = createProtocol(await signedIn())
+    routeFetch(fetchMock, { refresh: () => jsonResponse({ accessToken: REFRESHED_ACCESS_TOKEN, expiresIn: 300 }, 201) })
+    jest.setSystemTime(NOW + 3_000_001)
+
+    const first = await protocol.ensureConfidentialSession({ minValidityMs: 600_000 })
+    const second = await protocol.ensureConfidentialSession({ minValidityMs: 600_000 })
+
+    const expiresAt = Math.floor((NOW + 3_000_001) / 1000) + 300
+    expect(first).toEqual({ accountId: OWNER_ID, expiresAt, obtained: 'refreshed' })
+    expect(second).toEqual({ accountId: OWNER_ID, expiresAt, obtained: 'refreshed' })
+    expect(oneClickCalls()).toEqual([`POST ${REFRESH_URL}`, `POST ${REFRESH_URL}`])
+    expect(ownerSignMock).not.toHaveBeenCalled()
+  })
+
+  describe('with the token lifetimes measured on mainnet (2026-12-18: access 900 s, refresh 604800 s)', () => {
+    const DUMMY_LIVE_AUTH = { ...AUTH_RESPONSE, expiresIn: 900, refreshExpiresIn: 604_800 }
+
+    /** Signs the owner in with the live lifetimes (HTTP 201), then forgets the requests and the signature. */
+    async function liveSignedIn () {
+      routeFetch(fetchMock, { auth: () => jsonResponse(DUMMY_LIVE_AUTH, 201) })
+      const protocol = createProtocol(await signedIn())
+      routeFetch(fetchMock)
+      return protocol
+    }
+
+    test('should keep a fresh 15-minute token for the largest minValidityMs (10 minutes), with no request', async () => {
+      const protocol = await liveSignedIn()
+
+      const session = await protocol.ensureConfidentialSession({ minValidityMs: 600_000 })
+
+      expect(session).toEqual({ accountId: OWNER_ID, expiresAt: Math.floor(NOW / 1000) + 900, obtained: 'cached' })
+      expect(fetchMock).not.toHaveBeenCalled()
+    })
+
+    test('should renew a 15-minute token with under 10 minutes left, without a signature', async () => {
+      const protocol = await liveSignedIn()
+      jest.setSystemTime(NOW + 300_001)
+
+      const session = await protocol.ensureConfidentialSession({ minValidityMs: 600_000 })
+
+      expect(session).toEqual({ accountId: OWNER_ID, expiresAt: Math.floor((NOW + 300_001) / 1000) + REFRESHED_EXPIRES_IN, obtained: 'refreshed' })
+      expect(oneClickCalls()).toEqual([`POST ${REFRESH_URL}`])
+      expect(ownerSignMock).not.toHaveBeenCalled()
+    })
+
+    test('should still renew without a signature just before the 7-day refresh token expires', async () => {
+      const protocol = await liveSignedIn()
+      const at = NOW + 604_800_000 - 30_001
+      jest.setSystemTime(at)
+
+      const session = await protocol.ensureConfidentialSession()
+
+      expect(session).toEqual({ accountId: OWNER_ID, expiresAt: Math.floor(at / 1000) + REFRESHED_EXPIRES_IN, obtained: 'refreshed' })
+      expect(oneClickCalls()).toEqual([`POST ${REFRESH_URL}`])
+      expect(ownerSignMock).not.toHaveBeenCalled()
+    })
+
+    test('should sign in once, with no refresh request, when the 7-day refresh token expires', async () => {
+      const protocol = await liveSignedIn()
+      const at = NOW + 604_800_000 - 30_000
+      jest.setSystemTime(at)
+
+      const session = await protocol.ensureConfidentialSession()
+
+      expect(session).toEqual({ accountId: OWNER_ID, expiresAt: Math.floor(at / 1000) + 3600, obtained: 'signed' })
+      expect(oneClickCalls()).toEqual([`POST ${AUTH_URL}`])
+      expect(ownerSignMock).toHaveBeenCalledTimes(1)
+    })
   })
 
   test('should sign in once (one wallet signature) when there is no session', async () => {
@@ -491,12 +593,16 @@ describe('ensureConfidentialSession', () => {
 
   test.each([
     ['a negative minValidityMs', -1],
-    ['a minValidityMs over 30 minutes', 1_800_001],
+    ['a minValidityMs over 10 minutes (the spend window)', 600_001],
+    ['the former largest minValidityMs, 30 minutes, longer than a 15-minute token', 1_800_000],
     ['a fractional minValidityMs', 1.5]
   ])('should throw a ValueError for %s, with zero requests', async (_, minValidityMs) => {
     const protocol = createProtocol(ownerAccount())
 
-    await expect(protocol.ensureConfidentialSession({ minValidityMs })).rejects.toBeInstanceOf(ValueError)
+    const promise = protocol.ensureConfidentialSession({ minValidityMs })
+
+    await expect(promise).rejects.toBeInstanceOf(ValueError)
+    await expect(promise).rejects.toMatchObject({ message: "The 'minValidityMs' option must be an integer from 0 to 600000 (ms)." })
     expect(fetchMock).not.toHaveBeenCalled()
   })
 

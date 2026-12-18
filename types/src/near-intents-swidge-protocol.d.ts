@@ -251,7 +251,7 @@ export type ConfidentialSession = {
 
 /** The options of ensureConfidentialSession. */
 export type EnsureConfidentialSessionOptions = {
-  /** How long the access token must stay valid, in ms, an integer from 0 to 1800000; a token closer to its expiry is renewed (default: 300000, 5 minutes). */
+  /** How long the access token must stay valid, in ms, an integer from 0 to 600000 (10 minutes, the spend window; 1Click access tokens last 15 minutes); a token closer to its expiry is renewed. A renewed token is used even if 1Click gives it a shorter lifetime, and 'expiresAt' reports its real expiry; that never asks for a signature (default: 300000, 5 minutes). */
   minValidityMs?: number
 }
 
@@ -1066,9 +1066,11 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    *
    * The access token and the refresh token are kept in memory per account, never on the protocol
    * instance, never returned and never in errors; every protocol instance of the same account
-   * with the same 'baseUrl' and 'apiKey' uses them. The access token (about 1 hour) is renewed
-   * with the refresh token (POST /v0/auth/refresh, no signature) within 5 minutes of its expiry
-   * and once after 1Click refuses it, until the refresh token expires (at most 30 days), 1Click
+   * with the same 'baseUrl' and 'apiKey' uses them. The access token (15 minutes; the refresh
+   * token 7 days; measured on mainnet 2026-12-18; the module uses the expiresIn 1Click returns,
+   * never a fixed lifetime) is renewed with the refresh token (POST /v0/auth/refresh, no
+   * signature) within 5 minutes of its expiry and once after 1Click refuses it, until the
+   * refresh token expires (as 1Click sets it, kept at most 30 days), 1Click
    * refuses it, the account is disposed, or {@link clearConfidentialSession} is called. An
    * instance with another 'baseUrl' or 'apiKey' never receives them and needs its own sign-in.
    * With 'cacheSession' false, both are dropped at once. The request is never retried. Prefer
@@ -1104,6 +1106,9 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    *   /v0/auth/refresh, one renewal in flight per session).
    * - Otherwise: one sign-in, one wallet signature ('signed'), as authenticateConfidentialBalance.
    *
+   * A renewed token is used even if 1Click gives it a lifetime shorter than 'minValidityMs';
+   * 'expiresAt' then reports its real expiry. A short server lifetime never asks for a signature.
+   *
    * An instance bound to another account than 'confidentialBalance.owner' never signs: it uses
    * or renews the owner account's session of this process (same 'baseUrl' and 'apiKey'), else
    * throws CONFIDENTIAL_NOT_OWNER naming the owner account, whose protocol must call this method.
@@ -1115,7 +1120,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * const balances = await protocol.getConfidentialBalances()
    * @param options - How long the session must stay valid (default: 5 minutes).
    * @returns The owner id, the expiry of the access token and how the session was had.
-   * @throws {ValueError} If 'minValidityMs' is not an integer from 0 to 1800000.
+   * @throws {ValueError} If 'minValidityMs' is not an integer from 0 to 600000.
    * @throws {ValueError} If 'confidentialBalance.cacheSession' is false: no session is kept to make sure of.
    * @throws {ConfidentialSwapError} If 'confidentialBalance.owner' is set, the bound account is not that owner, and the owner account has no session of this process that can be renewed without a signature (reason CONFIDENTIAL_NOT_OWNER, naming the owner account; with 'reauth'). Nothing is signed.
    * @throws {OneClickApiError} If the renewal fails with a 5xx, a timeout or a network error (retried once) or a malformed answer; the session is kept, nothing is signed. Try again later.

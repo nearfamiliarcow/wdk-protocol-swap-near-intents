@@ -1395,6 +1395,24 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(signMock).not.toHaveBeenCalled()
       })
 
+      test('should keep waiting on renewed tokens shorter than the renewal margin (2 minutes), renewing before each read, and never sign', async () => {
+        const { protocol, deposit } = await shieldDeposit(UNCHANGED)
+        const reads = balanceReads(UNCHANGED, UNCHANGED, CREDITED)
+        routeFetch(fetchMock, {
+          balances: () => { jest.setSystemTime(Date.now() + 3_600_000); return reads() },
+          refresh: () => jsonResponse({ accessToken: REFRESHED_ACCESS_TOKEN, expiresIn: 120 }, 201)
+        })
+
+        const outcome = await protocol.waitForConfidentialSettlement(deposit, { before: BEFORE, intervalMs: 0, timeoutMs: 14_400_000 })
+
+        expect(outcome.status).toBe('SETTLED')
+        const refresh = `POST ${DUMMY_PROXY_URL}/v0/auth/refresh`
+        expect(fetchMock.mock.calls.map(([url, init]) => `${init?.method ?? 'GET'} ${url}`)).toEqual([
+          `GET ${BALANCES_URL}`, refresh, `GET ${BALANCES_URL}`, refresh, `GET ${BALANCES_URL}`
+        ])
+        expect(signMock).not.toHaveBeenCalled()
+      })
+
       test('should stop with CONFIDENTIAL_SESSION_EXPIRED, reauth, the progress so far and the call that resumes when the session cannot be renewed mid-wait, without asking for a signature', async () => {
         const { protocol, deposit } = await shieldDeposit(UNCHANGED)
         const unchanged = balanceReads(UNCHANGED)
