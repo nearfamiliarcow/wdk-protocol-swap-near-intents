@@ -75,11 +75,13 @@ import {
 import { SOLANA_ADDRESS, quoteTransferMock as solanaQuoteTransferMock, signMock as solanaSignMock } from './readme/wallet-solana.js'
 import { signMock as tronSignMock } from './readme/wallet-tron.js'
 
-// The entropy of the sign-in nonce, like the clock: fixed, so the signed payloads are exact. The
-// module and the examples are imported after this mock.
+// The entropy of the sign-in nonce, like the clock: fixed (in beforeEach), so the signed payloads
+// are exact. The module and the examples are imported after this mock.
+const randomBytesMock = jest.fn()
+
 jest.unstable_mockModule('@noble/hashes/utils.js', () => ({
   ...nobleUtils,
-  randomBytes: (length) => DUMMY_RANDOM_BYTES.slice(0, length)
+  randomBytes: randomBytesMock
 }))
 
 const { ConfidentialSwapError, OneClickApiError, QuoteExpiredError, QuoteVerificationError } = await import('../index.js')
@@ -294,6 +296,8 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
       for (const mock of [getNetworkMock, getAddressMock, getBalanceMock, getTokenBalanceMock, quoteSendTransactionMock, quoteTransferMock, sendTransactionMock, transferMock, signMock, tronTransferMock]) {
         mock.mockReset()
       }
+      randomBytesMock.mockReset()
+      randomBytesMock.mockImplementation((length) => DUMMY_RANDOM_BYTES.slice(0, length))
       console.log = logMock
       useFixedClock()
       delete process.env.APP_NAME
@@ -891,6 +895,8 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
         expect(second).toEqual(BALANCES)
         expect(signMock).toHaveBeenCalledTimes(1)
         expect(signMock).toHaveBeenCalledWith(OWNER_SIGN_IN_PAYLOAD)
+        expect(randomBytesMock).toHaveBeenCalledTimes(1)
+        expect(randomBytesMock).toHaveBeenCalledWith(7) // the random bytes of the nonce
         expect(postedBodies(fetchMock, '/v0/auth/authenticate')).toEqual([{ signedData: evmSignedData(OWNER_SIGN_IN_PAYLOAD) }])
         expect(fetchMock.mock.calls.map(([url, init]) => [url, init.headers])).toEqual([
           [NEAR_RPC_URL, { Accept: 'application/json', 'Content-Type': 'application/json' }],

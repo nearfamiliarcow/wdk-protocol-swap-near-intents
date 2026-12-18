@@ -61,10 +61,12 @@ import {
   useFixedClock
 } from './support.js'
 
-// The entropy of the sign-in nonce, like the clock: fixed, so the signed payloads are exact.
+// The entropy of the sign-in nonce, like the clock: fixed (in beforeEach), so the signed payloads are exact.
+const randomBytesMock = jest.fn()
+
 jest.unstable_mockModule('@noble/hashes/utils.js', () => ({
   ...nobleUtils,
-  randomBytes: (length) => DUMMY_RANDOM_BYTES.slice(0, length)
+  randomBytes: randomBytesMock
 }))
 
 const {
@@ -385,6 +387,8 @@ beforeEach(() => {
   fetchMock.mockReset()
   testFetch = (url, init) => fetchMock(url, init)
   for (const mock of WALLET_MOCKS) mock.mockReset()
+  randomBytesMock.mockReset()
+  randomBytesMock.mockImplementation((length) => DUMMY_RANDOM_BYTES.slice(0, length))
   liveQuote = undefined
   owner = EVM
   routeSpend()
@@ -1366,6 +1370,8 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(fetchedUrls()).toEqual([URL_OF.tokens, NEAR_RPC_URL, `${DUMMY_PROXY_URL}/v0/auth/authenticate`, URL_OF.balances, URL_OF.quote, URL_OF.generate, URL_OF.submit])
         expect(fetchMock).toHaveBeenNthCalledWith(5, URL_OF.quote, fetchInit('POST', { body: withdrawRequest({ dry: false }), bearer: DUMMY_ACCESS_TOKEN }))
         expect(signMock.mock.calls).toEqual([[signInPayload(EVM.accountId)], [generatedPayload()]])
+        expect(randomBytesMock).toHaveBeenCalledTimes(1)
+        expect(randomBytesMock).toHaveBeenCalledWith(7) // the random bytes of the sign-in nonce
         expect(result).toEqual(spendResult(liveQuote))
       })
     })

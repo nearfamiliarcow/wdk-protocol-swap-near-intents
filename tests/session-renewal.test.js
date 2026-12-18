@@ -40,17 +40,23 @@ import {
   loadFixture,
   postedBodies,
   routeFetch,
+  saltRpcInit,
   signAsEvmWallet,
   signInPayload,
   statusResponse,
   useFixedClock
 } from './support.js'
 
-// The entropy source of the sign-in nonce returns fixed bytes, so every signed payload is known.
+// The entropy source of the sign-in nonce: stubbed with fixed bytes, so every signed payload is known.
+const randomBytesMock = jest.fn()
+
 jest.unstable_mockModule('@noble/hashes/utils.js', () => ({
   ...nobleUtils,
-  randomBytes: (length) => DUMMY_RANDOM_BYTES.slice(0, length)
+  randomBytes: randomBytesMock
 }))
+
+/** The number of random bytes at the end of a sign-in nonce. */
+const NONCE_RANDOM_LENGTH = 7
 
 const {
   default: NearIntentsSwidgeProtocol,
@@ -173,6 +179,7 @@ async function signedIn (config = {}) {
   await createProtocol(account, config).authenticateConfidentialBalance()
   fetchMock.mockClear()
   ownerSignMock.mockClear()
+  randomBytesMock.mockClear()
   return account
 }
 
@@ -182,6 +189,8 @@ beforeEach(() => {
   ownerSignMock.mockReset()
   ownerSignMock.mockImplementation(async (text) => signAsEvmWallet(text))
   otherSignMock.mockReset()
+  randomBytesMock.mockReset()
+  randomBytesMock.mockImplementation((length) => DUMMY_RANDOM_BYTES.slice(0, length))
   routeFetch(fetchMock)
   useFixedClock()
 })
@@ -220,8 +229,12 @@ describe('NearIntentsSwidgeProtocol', () => {
         body: undefined
       })
       expect(JSON.stringify(error)).not.toContain(DUMMY_ACCESS_TOKEN)
-      expect(oneClickCalls()).toEqual([`POST ${AUTH_URL}`])
-      expect(fetchMock).toHaveBeenLastCalledWith(AUTH_URL, fetchInit('POST', { body: { signedData: evmSignedData(PAYLOAD_AT_NOW) } }))
+      expect(fetchMock.mock.calls).toEqual([
+        [NEAR_RPC_URL, saltRpcInit()],
+        [AUTH_URL, fetchInit('POST', { body: { signedData: evmSignedData(PAYLOAD_AT_NOW) } })]
+      ])
+      expect(randomBytesMock).toHaveBeenCalledTimes(1)
+      expect(randomBytesMock).toHaveBeenCalledWith(NONCE_RANDOM_LENGTH)
       expect(ownerSignMock).toHaveBeenCalledTimes(1)
       expect(ownerSignMock).toHaveBeenCalledWith(PAYLOAD_AT_NOW)
     })
@@ -250,6 +263,8 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       expect(session).toEqual({ accountId: OWNER_ID, standard: 'erc191', expiresAt: EXPIRES_AT })
       expect(oneClickCalls()).toEqual([`POST ${AUTH_URL}`])
+      expect(randomBytesMock).toHaveBeenCalledTimes(1)
+      expect(randomBytesMock).toHaveBeenCalledWith(NONCE_RANDOM_LENGTH)
       expect(ownerSignMock).toHaveBeenCalledTimes(1)
       expect(ownerSignMock).toHaveBeenCalledWith(PAYLOAD_AT_NOW)
     })
@@ -548,6 +563,8 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expect(promise).rejects.toMatchObject({ reason: 'INTERNAL_SERVER_ERROR', message: REFRESH_UNAVAILABLE_MESSAGE, path: '/v0/auth/refresh' })
         expect(oneClickCalls()).toEqual([`GET ${STATUS_URL}`, `POST ${REFRESH_URL}`, `POST ${REFRESH_URL}`])
         expect(fetchMock).toHaveBeenNthCalledWith(1, STATUS_URL, fetchInit('GET', { bearer: DUMMY_ACCESS_TOKEN }))
+        expect(fetchMock).toHaveBeenNthCalledWith(2, REFRESH_URL, fetchInit('POST', { body: { refreshToken: DUMMY_REFRESH_TOKEN } }))
+        expect(fetchMock).toHaveBeenNthCalledWith(3, REFRESH_URL, fetchInit('POST', { body: { refreshToken: DUMMY_REFRESH_TOKEN } }))
         expect(ownerSignMock).not.toHaveBeenCalled()
       })
 
@@ -656,6 +673,9 @@ describe('NearIntentsSwidgeProtocol', () => {
       expect(first).toEqual(BALANCES)
       expect(second).toEqual(BALANCES)
       expect(oneClickCalls()).toEqual([`POST ${AUTH_URL}`, `GET ${BALANCES_URL}`, `POST ${AUTH_URL}`, `GET ${BALANCES_URL}`])
+      expect(randomBytesMock).toHaveBeenCalledTimes(2)
+      expect(randomBytesMock).toHaveBeenNthCalledWith(1, NONCE_RANDOM_LENGTH)
+      expect(randomBytesMock).toHaveBeenNthCalledWith(2, NONCE_RANDOM_LENGTH)
       expect(ownerSignMock).toHaveBeenCalledTimes(2)
       expect(ownerSignMock).toHaveBeenNthCalledWith(1, PAYLOAD_AT_NOW)
       expect(ownerSignMock).toHaveBeenNthCalledWith(2, PAYLOAD_AT_RENEW)
@@ -810,6 +830,8 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         expect(session).toEqual({ accountId: OWNER_ID, expiresAt: Math.floor(LIVE_REFRESH_END_AT / 1000) + DUMMY_AUTH_RESPONSE.expiresIn, obtained: 'signed' })
         expect(oneClickCalls()).toEqual([`POST ${AUTH_URL}`])
+        expect(randomBytesMock).toHaveBeenCalledTimes(1)
+        expect(randomBytesMock).toHaveBeenCalledWith(NONCE_RANDOM_LENGTH)
         expect(ownerSignMock).toHaveBeenCalledTimes(1)
         expect(ownerSignMock).toHaveBeenCalledWith(signInPayload(OWNER_ID, { at: LIVE_REFRESH_END_AT }))
       })
@@ -821,6 +843,8 @@ describe('NearIntentsSwidgeProtocol', () => {
       const session = await protocol.ensureConfidentialSession()
 
       expect(session).toEqual({ accountId: OWNER_ID, expiresAt: EXPIRES_AT, obtained: 'signed' })
+      expect(randomBytesMock).toHaveBeenCalledTimes(1)
+      expect(randomBytesMock).toHaveBeenCalledWith(NONCE_RANDOM_LENGTH)
       expect(ownerSignMock).toHaveBeenCalledTimes(1)
       expect(ownerSignMock).toHaveBeenCalledWith(PAYLOAD_AT_NOW)
       expect(oneClickCalls()).toEqual([`POST ${AUTH_URL}`])
@@ -839,8 +863,12 @@ describe('NearIntentsSwidgeProtocol', () => {
         body: undefined
       })
       expect(JSON.stringify(error)).not.toContain(DUMMY_ACCESS_TOKEN)
-      expect(oneClickCalls()).toEqual([`POST ${AUTH_URL}`])
-      expect(fetchMock).toHaveBeenLastCalledWith(AUTH_URL, fetchInit('POST', { body: { signedData: evmSignedData(PAYLOAD_AT_NOW) } }))
+      expect(fetchMock.mock.calls).toEqual([
+        [NEAR_RPC_URL, saltRpcInit()],
+        [AUTH_URL, fetchInit('POST', { body: { signedData: evmSignedData(PAYLOAD_AT_NOW) } })]
+      ])
+      expect(randomBytesMock).toHaveBeenCalledTimes(1)
+      expect(randomBytesMock).toHaveBeenCalledWith(NONCE_RANDOM_LENGTH)
       expect(ownerSignMock).toHaveBeenCalledTimes(1)
       expect(ownerSignMock).toHaveBeenCalledWith(PAYLOAD_AT_NOW)
     })
@@ -857,8 +885,12 @@ describe('NearIntentsSwidgeProtocol', () => {
         message: '1Click API POST /v0/auth/authenticate failed with HTTP 500: dummy-unavailable.',
         status: 500
       })
-      expect(oneClickCalls()).toEqual([`POST ${AUTH_URL}`])
-      expect(fetchMock).toHaveBeenLastCalledWith(AUTH_URL, fetchInit('POST', { body: { signedData: evmSignedData(PAYLOAD_AT_NOW) } }))
+      expect(fetchMock.mock.calls).toEqual([
+        [NEAR_RPC_URL, saltRpcInit()],
+        [AUTH_URL, fetchInit('POST', { body: { signedData: evmSignedData(PAYLOAD_AT_NOW) } })]
+      ])
+      expect(randomBytesMock).toHaveBeenCalledTimes(1)
+      expect(randomBytesMock).toHaveBeenCalledWith(NONCE_RANDOM_LENGTH)
       expect(ownerSignMock).toHaveBeenCalledTimes(1)
       expect(ownerSignMock).toHaveBeenCalledWith(PAYLOAD_AT_NOW)
     })
@@ -885,6 +917,8 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       expect(session).toEqual({ accountId: OWNER_ID, expiresAt: Math.floor(RENEW_AT / 1000) + DUMMY_AUTH_RESPONSE.expiresIn, obtained: 'signed' })
       expect(oneClickCalls()).toEqual([`POST ${REFRESH_URL}`, `POST ${AUTH_URL}`])
+      expect(randomBytesMock).toHaveBeenCalledTimes(1)
+      expect(randomBytesMock).toHaveBeenCalledWith(NONCE_RANDOM_LENGTH)
       expect(ownerSignMock).toHaveBeenCalledTimes(1)
       expect(ownerSignMock).toHaveBeenCalledWith(PAYLOAD_AT_RENEW)
     })
@@ -897,6 +931,8 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       expect(session).toEqual({ accountId: OWNER_ID, expiresAt: Math.floor(REFRESH_EXPIRES_AT / 1000) + DUMMY_AUTH_RESPONSE.expiresIn, obtained: 'signed' })
       expect(oneClickCalls()).toEqual([`POST ${AUTH_URL}`])
+      expect(randomBytesMock).toHaveBeenCalledTimes(1)
+      expect(randomBytesMock).toHaveBeenCalledWith(NONCE_RANDOM_LENGTH)
       expect(ownerSignMock).toHaveBeenCalledTimes(1)
       expect(ownerSignMock).toHaveBeenCalledWith(signInPayload(OWNER_ID, { at: REFRESH_EXPIRES_AT }))
     })
@@ -908,6 +944,8 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       const SESSION = { accountId: OWNER_ID, expiresAt: EXPIRES_AT, obtained: 'signed' }
       expect(sessions).toEqual([SESSION, SESSION, SESSION])
+      expect(randomBytesMock).toHaveBeenCalledTimes(1)
+      expect(randomBytesMock).toHaveBeenCalledWith(NONCE_RANDOM_LENGTH)
       expect(ownerSignMock).toHaveBeenCalledTimes(1)
       expect(ownerSignMock).toHaveBeenCalledWith(PAYLOAD_AT_NOW)
       expect(oneClickCalls()).toEqual([`POST ${AUTH_URL}`])
