@@ -15,10 +15,10 @@
 const BALANCE_USDT = 'nep141:usdt.tether-token.near' // USDT on NEAR
 const BALANCE_USDC = 'nep141:17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6ad2011e36133a1' // USDC on NEAR
 
-// Experimental. Swaps USDT to USDC inside the NEAR Confidential Balance: one signed intent, no
+// Swaps USDT to USDC inside the NEAR Confidential Balance: one signed intent, no
 // transaction, nothing leaves the balance. Refunds also go back into the balance.
 export async function swapPrivately (nearIntents, amount) {
-  await nearIntents.authenticateConfidentialBalance()
+  await nearIntents.ensureConfidentialSession()
 
   const result = await nearIntents.swidge({
     fromConfidentialBalance: true,

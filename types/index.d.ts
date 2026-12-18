@@ -53,10 +53,13 @@ export type {
   ConfidentialSession,
   ConfidentialSettlement,
   ConfidentialSettlementOptions,
+  ConfidentialSettlementState,
   ConfidentialSettlementTarget,
   ConfidentialSigningStandard,
   ConfidentialVerifyingContract,
   DepositHashType,
+  EnsureConfidentialSessionOptions,
+  EnsuredConfidentialSession,
   MaxSwidgeAmountOptions,
   NearIntentsActionRequired,
   NearIntentsConfidentialBalanceConfig,
@@ -93,10 +96,13 @@ export type {
 } from './src/near-intents-swidge-protocol.js'
 
 export type {
+  ConfidentialReauth,
   ConfidentialStatusUnavailableErrorOptions,
   ConfidentialSwapErrorOptions,
   DepositErrorDetails,
   IntentErrorDetails,
+  SubmitOutcome,
+  SubmitRejectedBy,
   OneClickApiErrorOptions,
   OneClickApiPath,
   OneClickErrorDetails,
@@ -104,7 +110,8 @@ export type {
   QuoteAlreadyUsedErrorOptions,
   QuoteExpiredErrorOptions,
   QuoteVerificationErrorOptions,
-  WaitAbortedErrorOptions
+  WaitAbortedErrorOptions,
+  WaitResume
 } from './src/errors.js'
 
 export {
@@ -147,6 +154,10 @@ export {
 export { DEFAULT_QUOTE_SIGNING_PUBLIC_KEY, verifyQuoteSignature } from './src/quote-signature.js'
 
 export { isValidAddress } from './src/addresses.js'
+
+export { NEAR_INTENTS_SUPPORT_URL } from './src/support.js'
+
+export type { SupportDetails, SupportIds, SupportInfo } from './src/support.js'
 
 export { resolveConfidentialOwner } from './src/confidential-owner.js'
 

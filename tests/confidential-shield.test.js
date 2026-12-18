@@ -52,6 +52,7 @@ import {
   DUMMY_PROXY_URL,
   EVM_ADDRESS,
   NOW,
+  REFRESHED_ACCESS_TOKEN,
   REQUEST_DEADLINE,
   TEST_SIGNING_PUBLIC_KEY,
   TON_ADDRESS,
@@ -61,6 +62,7 @@ import {
   jsonResponse,
   loadFixture,
   nextDepositAddress,
+  postedBodies,
   quoteRequestBody,
   quoteResponse,
   routeFetch,
@@ -123,6 +125,13 @@ const TRON = { address: 'TYMwLWunNTpkJVrqmezAqo8y532H1ntbtT', accountId: '0xf59f
 const SOLANA = { address: 'DRbjaXa5TakWeswRReorQsYRGqVCqYY4bdsG3jvwarnm', accountId: 'b89974dde84f7be5b7866e9194918464fea5465ed0cb47f76bf4d9dc5c58f76a' }
 
 const DUMMY_ACCESS_TOKEN = loadFixture('confidential/auth-response.json').accessToken
+const DUMMY_REFRESH_TOKEN = loadFixture('confidential/auth-response.json').refreshToken
+
+/** What a sign-in error of the bound account says to do. */
+const ENSURE_HINT = ' Call ensureConfidentialSession() on the protocol of this account (one wallet signature, at a moment the app chooses) and try again.'
+
+/** What a live quote refused for its session did not do. */
+const LIVE_OUTCOME = 'Nothing was signed or sent, and the live quote was not asked again (each one opens a deposit address).'
 
 const TRON_USDT = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t'
 const TRON_USDT_ASSET = 'nep141:tron-d28a265909efecdcee7c5028585214ea0b96f015.omft.near'
@@ -192,7 +201,8 @@ async function expectNoSession (protocol) {
   await expect(promise).rejects.toBeInstanceOf(ConfidentialSwapError)
   await expect(promise).rejects.toMatchObject({
     reason: 'CONFIDENTIAL_SESSION_REQUIRED',
-    message: 'This account has no NEAR Confidential Balance session: call authenticateConfidentialBalance() first. Nothing was sent.'
+    message: `There is no NEAR Confidential Balance session for this base url and API key.${ENSURE_HINT} Nothing was sent.`,
+    reauth: { ownerId: EVM.accountId, family: 'evm' }
   })
 }
 
@@ -382,9 +392,10 @@ describe('NearIntentsSwidgeProtocol', () => {
       expect(quoteTransferMock).toHaveBeenNthCalledWith(2, { token: BASE_USDC, recipient: EVM.address, amount: 5_000_000n })
     })
 
-    test('should not send a session that expires within 30 seconds, and drop it', async () => {
+    test('should renew a session that expires within 5 minutes with its refresh token, without a signature, and send the new token', async () => {
       const account = evmOwner()
       await signIn(account)
+      signMock.mockClear()
       jest.setSystemTime(NOW + 3_570_000)
       quoteTransferMock.mockResolvedValue({ fee: DUMMY_FEE })
       // Its own fetch function, so the token list cached at this later time stays out of the other tests.
@@ -393,7 +404,23 @@ describe('NearIntentsSwidgeProtocol', () => {
       await protocol.quoteSwidge(SHIELD)
 
       const request = { ...SHIELD_REQUEST, deadline: '2026-12-16T13:29:30.000Z' }
-      expect(fetchMock).toHaveBeenNthCalledWith(2, QUOTE_URL, fetchInit('POST', { body: request }))
+      expect(fetchMock).toHaveBeenNthCalledWith(2, `${DUMMY_PROXY_URL}/v0/auth/refresh`, fetchInit('POST', { body: { refreshToken: DUMMY_REFRESH_TOKEN } }))
+      expect(fetchMock).toHaveBeenNthCalledWith(3, QUOTE_URL, fetchInit('POST', { body: request, bearer: REFRESHED_ACCESS_TOKEN }))
+      expect(signMock).not.toHaveBeenCalled()
+    })
+
+    test('should send no session, and drop it, if 1Click refuses to renew it (HTTP 401): the session is optional for a shield quote', async () => {
+      const account = evmOwner()
+      await signIn(account)
+      routeFetch(fetchMock, { refresh: () => jsonResponse({ message: 'Invalid or expired refresh token' }, 401) })
+      jest.setSystemTime(NOW + 3_570_000)
+      quoteTransferMock.mockResolvedValue({ fee: DUMMY_FEE })
+      const protocol = createProtocol(account, { fetch: (url, init) => fetchMock(url, init) })
+
+      await protocol.quoteSwidge(SHIELD)
+
+      const request = { ...SHIELD_REQUEST, deadline: '2026-12-16T13:29:30.000Z' }
+      expect(fetchMock).toHaveBeenNthCalledWith(3, QUOTE_URL, fetchInit('POST', { body: request }))
       await expectNoSession(protocol)
     })
 
@@ -486,7 +513,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       await expect(promise).rejects.toBeInstanceOf(ConfidentialSwapError)
       await expect(promise).rejects.toMatchObject({
         reason: 'CONFIDENTIAL_SESSION_REQUIRED',
-        message: '1Click requires a session for this account: call authenticateConfidentialBalance() first, then quote again (User authentication is required for confidential intent quotes). Nothing was sent.',
+        message: `1Click requires a NEAR Confidential Balance session for this quote (User authentication is required for confidential intent quotes).${ENSURE_HINT} Nothing was sent.`,
         method: 'POST',
         path: '/v0/quote',
         status: 401,
@@ -497,24 +524,60 @@ describe('NearIntentsSwidgeProtocol', () => {
       expect(fetchMock).toHaveBeenCalledTimes(2)
     })
 
-    test('should throw a ConfidentialSwapError CONFIDENTIAL_SESSION_REQUIRED without the token if 1Click refuses the session, and drop it', async () => {
-      const DUMMY_BODY = { message: `Confidential quotes need user authentication, got ${DUMMY_ACCESS_TOKEN}`, correlationId: 'dummy-correlation-id' }
+    test('should renew a session 1Click refuses once (no signature), ask the dry quote once more, and if refused again throw CONFIDENTIAL_SESSION_EXPIRED with reauth, without the tokens, and drop it', async () => {
+      // Each refusal echoes the token it got.
+      const DUMMY_BODY = { message: `Confidential quotes need user authentication, got ${REFRESHED_ACCESS_TOKEN}`, correlationId: 'dummy-correlation-id' }
       routeFetch(fetchMock, { quote: () => jsonResponse(DUMMY_BODY, 403) })
       const account = evmOwner()
       await signIn(account)
+      signMock.mockClear()
       const protocol = createProtocol(account)
 
       const promise = protocol.quoteSwidge(SHIELD)
 
       await expect(promise).rejects.toBeInstanceOf(ConfidentialSwapError)
       await expect(promise).rejects.toMatchObject({
-        reason: 'CONFIDENTIAL_SESSION_REQUIRED',
-        message: '1Click did not accept the session of this account: call authenticateConfidentialBalance() again, then quote again (Confidential quotes need user authentication, got [redacted]) (correlationId: dummy-correlation-id). Nothing was sent.',
+        reason: 'CONFIDENTIAL_SESSION_EXPIRED',
+        message: `1Click did not accept the NEAR Confidential Balance session for this quote (Confidential quotes need user authentication, got [redacted]) (correlationId: dummy-correlation-id).${ENSURE_HINT} Nothing was sent.`,
+        reauth: { ownerId: EVM.accountId, family: 'evm' },
         status: 403,
         correlationId: 'dummy-correlation-id',
         body: '{"message":"Confidential quotes need user authentication, got [redacted]","correlationId":"dummy-correlation-id"}'
       })
+      expectFetchCalls(
+        [TOKENS_URL, fetchInit('GET')],
+        [QUOTE_URL, fetchInit('POST', { body: SHIELD_REQUEST, bearer: DUMMY_ACCESS_TOKEN })],
+        [`${DUMMY_PROXY_URL}/v0/auth/refresh`, fetchInit('POST', { body: { refreshToken: DUMMY_REFRESH_TOKEN } })],
+        [QUOTE_URL, fetchInit('POST', { body: SHIELD_REQUEST, bearer: REFRESHED_ACCESS_TOKEN })]
+      )
+      expect(signMock).not.toHaveBeenCalled()
       await expectNoSession(protocol)
+    })
+
+    test('should never ask a live shield quote again after 1Click refuses its session: renew the session for the next attempt and throw CONFIDENTIAL_SESSION_EXPIRED', async () => {
+      const DUMMY_BODY = { message: 'Confidential quotes need user authentication' }
+      routeFetch(fetchMock, { quote: () => jsonResponse(DUMMY_BODY, 401) })
+      const account = evmOwner()
+      await signIn(account)
+      signMock.mockClear()
+      getBalanceMock.mockResolvedValue(10n ** 18n)
+      getTokenBalanceMock.mockResolvedValue(100_000_000n)
+      quoteTransferMock.mockResolvedValue({ fee: DUMMY_FEE })
+      const protocol = createProtocol(account)
+
+      const promise = protocol.swidge(SHIELD)
+
+      await expect(promise).rejects.toBeInstanceOf(ConfidentialSwapError)
+      await expect(promise).rejects.toMatchObject({
+        reason: 'CONFIDENTIAL_SESSION_EXPIRED',
+        message: `1Click did not accept the NEAR Confidential Balance session for this quote (Confidential quotes need user authentication).${ENSURE_HINT} ${LIVE_OUTCOME}`,
+        reauth: { ownerId: EVM.accountId, family: 'evm' }
+      })
+      const quotes = fetchMock.mock.calls.filter(([url]) => url === QUOTE_URL)
+      expect(quotes).toHaveLength(1)
+      expect(fetchMock).toHaveBeenLastCalledWith(`${DUMMY_PROXY_URL}/v0/auth/refresh`, fetchInit('POST', { body: { refreshToken: DUMMY_REFRESH_TOKEN } }))
+      expect(signMock).not.toHaveBeenCalled()
+      expectNothingSent()
     })
 
     test('should throw a ConfidentialSwapError CONFIDENTIAL_SESSION_REQUIRED for an HTTP 400 that asks for user authentication', async () => {
@@ -526,7 +589,8 @@ describe('NearIntentsSwidgeProtocol', () => {
       await expect(promise).rejects.toBeInstanceOf(ConfidentialSwapError)
       await expect(promise).rejects.toMatchObject({
         reason: 'CONFIDENTIAL_SESSION_REQUIRED',
-        message: '1Click requires a session for this account: call authenticateConfidentialBalance() first, then quote again (User authentication is required for confidential intent quotes). Nothing was sent.',
+        message: `1Click requires a NEAR Confidential Balance session for this quote (User authentication is required for confidential intent quotes).${ENSURE_HINT} Nothing was sent.`,
+        reauth: { ownerId: EVM.accountId, family: 'evm' },
         status: 400
       })
     })
@@ -754,7 +818,8 @@ describe('NearIntentsSwidgeProtocol', () => {
       await expect(promise).rejects.toBeInstanceOf(ConfidentialSwapError)
       await expect(promise).rejects.toMatchObject({
         reason: 'CONFIDENTIAL_SESSION_REQUIRED',
-        message: '1Click requires a session for this account: call authenticateConfidentialBalance() first, then quote again (User authentication is required for confidential intent quotes). Nothing was sent.'
+        message: `1Click requires a NEAR Confidential Balance session for this quote (User authentication is required for confidential intent quotes).${ENSURE_HINT} ${LIVE_OUTCOME}`,
+        reauth: { ownerId: EVM.accountId, family: 'evm' }
       })
       expectNothingSent()
     })
@@ -1074,7 +1139,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       await expect(promise).rejects.toBeInstanceOf(ConfidentialSwapError)
       await expect(promise).rejects.toMatchObject({
         reason: 'CONFIDENTIAL_SESSION_REQUIRED',
-        message: '1Click requires a session for this account: call authenticateConfidentialBalance() first, then quote again (User authentication is required for confidential intent quotes). Nothing was sent.'
+        message: `1Click requires a NEAR Confidential Balance session for this quote (User authentication is required for confidential intent quotes).${ENSURE_HINT} ${LIVE_OUTCOME}`
       })
     })
 
@@ -1175,6 +1240,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         expect(outcome).toEqual({
           status: 'TIMEOUT',
+          support: expect.objectContaining({ url: 'https://near.com/support', ids: expect.objectContaining({ swidgeId: deposit.id, ownerId: EVM.accountId }) }),
           operation: 'shield',
           id: deposit.id,
           debit: undefined,
@@ -1183,6 +1249,18 @@ describe('NearIntentsSwidgeProtocol', () => {
           reads: 1
         })
         expectOnlyBalanceReads(1)
+      })
+
+      test("should point the support path of a TIMEOUT to the configured 'supportUrl'", async () => {
+        const { deposit } = await shieldDeposit(UNCHANGED)
+        const account = evmOwner()
+        await signIn(account)
+        const protocol = createProtocol(account, { supportUrl: 'https://dummy-help.example/support' })
+
+        const outcome = await protocol.waitForConfidentialSettlement(deposit, { before: BEFORE, timeoutMs: 0 })
+
+        expect(outcome).toMatchObject({ status: 'TIMEOUT', support: { url: 'https://dummy-help.example/support' } })
+        expect(outcome.supportText()).toContain('Support page: https://dummy-help.example/support')
       })
 
       test('should time out after timeoutMs with the last read, without resending anything', async () => {
@@ -1195,6 +1273,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         expect(outcome).toEqual({
           status: 'TIMEOUT',
+          support: expect.objectContaining({ url: 'https://near.com/support', ids: expect.objectContaining({ swidgeId: deposit.id, ownerId: EVM.accountId }) }),
           operation: 'shield',
           id: deposit.id,
           debit: undefined,
@@ -1226,14 +1305,24 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expect(promise).rejects.toMatchObject({ reason: 'INTERNAL_SERVER_ERROR', status: 503 })
       })
 
-      test('should throw a ConfidentialSwapError CONFIDENTIAL_SESSION_EXPIRED at once if 1Click no longer accepts the session', async () => {
+      test('should renew a refused session once, without a signature, and if 1Click refuses it again stop with CONFIDENTIAL_SESSION_EXPIRED, reauth and the call that resumes', async () => {
         const { protocol, deposit } = await shieldDeposit(jsonResponse({ message: 'dummy-unauthorized' }, 401))
+        const options = { before: BEFORE, intervalMs: 0 }
 
-        const promise = protocol.waitForConfidentialSettlement(deposit, { before: BEFORE, intervalMs: 0 })
+        const promise = protocol.waitForConfidentialSettlement(deposit, options)
 
         await expect(promise).rejects.toBeInstanceOf(ConfidentialSwapError)
-        await expect(promise).rejects.toMatchObject({ reason: 'CONFIDENTIAL_SESSION_EXPIRED' })
-        expectOnlyBalanceReads(1)
+        await expect(promise).rejects.toMatchObject({
+          reason: 'CONFIDENTIAL_SESSION_EXPIRED',
+          reauth: { ownerId: EVM.accountId, family: 'evm' },
+          progress: undefined,
+          resume: { method: 'waitForConfidentialSettlement', args: [deposit, options] }
+        })
+        expect(fetchMock.mock.calls.map(([url, init]) => `${init?.method ?? 'GET'} ${url}`)).toEqual([
+          `GET ${BALANCES_URL}`, `POST ${DUMMY_PROXY_URL}/v0/auth/refresh`, `GET ${BALANCES_URL}`
+        ])
+        expect(signMock).not.toHaveBeenCalled()
+        expectNothingSent()
       })
 
       test('should throw a WaitAbortedError when the signal aborts the wait, without resending anything', async () => {
@@ -1247,6 +1336,137 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expect(promise).rejects.toBeInstanceOf(WaitAbortedError)
         await expect(promise).rejects.toMatchObject({ cause: 'dummy-reason', message: `Waiting for the NEAR Confidential Balance operation '${deposit.id}' was aborted.` })
         expectOnlyBalanceReads(1)
+      })
+
+      test('should end a balance read in flight when the signal aborts, without waiting for its timeout', async () => {
+        const { protocol, deposit } = await shieldDeposit(UNCHANGED)
+        const controller = new AbortController()
+        routeFetch(fetchMock, {
+          balances: () => {
+            setTimeout(() => controller.abort('dummy-reason'), 1)
+            return new Promise(() => {})
+          }
+        })
+
+        const promise = protocol.waitForConfidentialSettlement(deposit, { before: BEFORE, signal: controller.signal })
+
+        await expect(promise).rejects.toBeInstanceOf(WaitAbortedError)
+        await expect(promise).rejects.toMatchObject({ cause: 'dummy-reason' })
+        expectOnlyBalanceReads(1)
+      })
+
+      test('should end the retry backoff of a balance read when the signal aborts', async () => {
+        const account = evmOwner()
+        await signIn(account)
+        const depositAddress = nextTronDepositAddress()
+        routeFetch(fetchMock, { quote: (request) => quoteResponse(request, { depositAddress }), status: STATUS_404 })
+        const deposit = await createProtocol(account).createShieldDeposit(OPTIONS)
+        const slow = createProtocol(account, { retries: 2, retryDelayMs: 5_000 })
+        const controller = new AbortController()
+        routeFetch(fetchMock, {
+          balances: () => {
+            setTimeout(() => controller.abort('dummy-reason'), 1)
+            return jsonResponse({ message: 'dummy-unavailable' }, 503)
+          }
+        })
+        fetchMock.mockClear()
+        signMock.mockClear()
+
+        const promise = slow.waitForConfidentialSettlement(deposit, { before: BEFORE, signal: controller.signal })
+
+        await expect(promise).rejects.toBeInstanceOf(WaitAbortedError)
+        expectOnlyBalanceReads(1)
+      })
+
+      // Session expiry mid-wait: the wait renews the session with its refresh token, never signs.
+      test('should renew the session silently when it expires mid-wait, and keep waiting', async () => {
+        const { protocol, deposit } = await shieldDeposit(UNCHANGED)
+        const reads = balanceReads(UNCHANGED, CREDITED)
+        // The session lives 3600 s: the first read moves the clock past it.
+        routeFetch(fetchMock, { balances: () => { jest.setSystemTime(Date.now() + 3_600_000); return reads() } })
+
+        const outcome = await protocol.waitForConfidentialSettlement(deposit, { before: BEFORE, intervalMs: 0, timeoutMs: 7_200_000 })
+
+        expect(outcome.status).toBe('SETTLED')
+        expect(fetchMock.mock.calls.map(([url, init]) => `${init?.method ?? 'GET'} ${url}`)).toEqual([
+          `GET ${BALANCES_URL}`, `POST ${DUMMY_PROXY_URL}/v0/auth/refresh`, `GET ${BALANCES_URL}`
+        ])
+        expect(fetchMock).toHaveBeenLastCalledWith(BALANCES_URL, fetchInit('GET', { bearer: REFRESHED_ACCESS_TOKEN }))
+        expect(signMock).not.toHaveBeenCalled()
+      })
+
+      test('should stop with CONFIDENTIAL_SESSION_EXPIRED, reauth, the progress so far and the call that resumes when the session cannot be renewed mid-wait, without asking for a signature', async () => {
+        const { protocol, deposit } = await shieldDeposit(UNCHANGED)
+        const unchanged = balanceReads(UNCHANGED)
+        routeFetch(fetchMock, {
+          balances: () => { jest.setSystemTime(Date.now() + 3_600_000); return unchanged() },
+          refresh: () => jsonResponse({ message: 'Invalid or expired refresh token' }, 401)
+        })
+        const options = { before: BEFORE, intervalMs: 0, timeoutMs: 7_200_000 }
+
+        const promise = protocol.waitForConfidentialSettlement(deposit, options)
+
+        await expect(promise).rejects.toBeInstanceOf(ConfidentialSwapError)
+        await expect(promise).rejects.toMatchObject({
+          reason: 'CONFIDENTIAL_SESSION_EXPIRED',
+          message: `1Click refused to renew the NEAR Confidential Balance session (HTTP 401).${ENSURE_HINT} Nothing was sent.`,
+          reauth: { ownerId: EVM.accountId, family: 'evm' },
+          progress: { operation: 'shield', id: deposit.id, reads: 1, balances: BEFORE },
+          resume: { method: 'waitForConfidentialSettlement', args: [deposit, options] }
+        })
+        expect(postedBodies(fetchMock, '/v0/auth/refresh')).toHaveLength(1)
+        expect(signMock).not.toHaveBeenCalled()
+        expectNothingSent()
+      })
+
+      test("should sign one session for the whole wait with 'cacheSession' false, never one per poll", async () => {
+        const account = evmOwner()
+        const depositAddress = nextTronDepositAddress()
+        routeFetch(fetchMock, { quote: (request) => quoteResponse(request, { depositAddress }), balances: balanceReads(UNCHANGED, UNCHANGED, CREDITED), status: STATUS_404 })
+        const protocol = createProtocol(account, { confidentialBalance: { cacheSession: false } })
+        const deposit = await protocol.createShieldDeposit(OPTIONS)
+        fetchMock.mockClear()
+        signMock.mockClear()
+
+        const outcome = await protocol.waitForConfidentialSettlement(deposit, { before: BEFORE, intervalMs: 0 })
+
+        expect(outcome).toMatchObject({ status: 'SETTLED', reads: 3 })
+        expect(signMock).toHaveBeenCalledTimes(1)
+        const balanceCalls = fetchMock.mock.calls.filter(([url]) => url === BALANCES_URL)
+        expect(balanceCalls).toHaveLength(3)
+        expect(new Set(balanceCalls.map(([, init]) => init.headers.Authorization)).size).toBe(1)
+        expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('/v0/auth/authenticate'))).toHaveLength(1)
+      })
+
+      test("should throw CONFIDENTIAL_SESSION_EXPIRED with 'cacheSession' false when 1Click refuses the wait's session, and sign no new one", async () => {
+        const account = evmOwner()
+        const depositAddress = nextTronDepositAddress()
+        routeFetch(fetchMock, { quote: (request) => quoteResponse(request, { depositAddress }), balances: balanceReads(UNCHANGED, jsonResponse({ message: 'dummy-unauthorized' }, 401)), status: STATUS_404 })
+        const protocol = createProtocol(account, { confidentialBalance: { cacheSession: false } })
+        const deposit = await protocol.createShieldDeposit(OPTIONS)
+        signMock.mockClear()
+
+        const promise = protocol.waitForConfidentialSettlement(deposit, { before: BEFORE, intervalMs: 0 })
+
+        await expect(promise).rejects.toMatchObject({ reason: 'CONFIDENTIAL_SESSION_EXPIRED' })
+        expect(signMock).toHaveBeenCalledTimes(1)
+      })
+
+      test("should check the account before it signs the wait's session with 'cacheSession' false", async () => {
+        const account = evmOwner()
+        const depositAddress = nextTronDepositAddress()
+        routeFetch(fetchMock, { quote: (request) => quoteResponse(request, { depositAddress }), status: STATUS_404 })
+        const protocol = createProtocol(account, { confidentialBalance: { cacheSession: false } })
+        const deposit = await protocol.createShieldDeposit(OPTIONS)
+        account.disposed = true
+        signMock.mockClear()
+        fetchMock.mockClear()
+
+        const promise = protocol.waitForConfidentialSettlement(deposit, { before: BEFORE })
+
+        await expect(promise).rejects.toBeInstanceOf(DisposalError)
+        expect(signMock).not.toHaveBeenCalled()
+        expect(fetchMock).not.toHaveBeenCalled()
       })
 
       test('should throw a WaitAbortedError before any read if the signal is already aborted', async () => {
@@ -1404,9 +1624,38 @@ describe('NearIntentsSwidgeProtocol', () => {
             id: deposit.id,
             sessionSent: false,
             status: 404,
-            message: `1Click shows the status of the NEAR Confidential Balance operation '${deposit.id}' only with its owner's session, and this account has none for this 'baseUrl' and 'apiKey': sign the owner in with authenticateConfidentialBalance() and ask again, or confirm it with waitForConfidentialSettlement(), which reads the balance.`
+            message: `1Click shows the status of the NEAR Confidential Balance operation '${deposit.id}' only with its owner's session, and this account has none for this 'baseUrl' and 'apiKey' that can be had without a signature: call ensureConfidentialSession() (one wallet signature, at a moment the app chooses) and ask again, or confirm it with waitForConfidentialSettlement(), which reads the balance.`,
+            reauth: { ownerId: EVM.accountId, family: 'evm' }
           })
           expect(fetchMock).toHaveBeenCalledWith(STATUS_URL(deposit.id), fetchInit('GET', { apiKey: DUMMY_API_KEY }))
+          expect(signMock).not.toHaveBeenCalled()
+        })
+
+        test('should stop waitForCompletion with reauth, the last status and the call that resumes once the session is gone, without a signature', async () => {
+          const answers = [statusResponse('PROCESSING'), STATUS_404()]
+          const { protocol, deposit } = await statusShield(() => answers.shift())
+          // After the first poll, the app signs the account out.
+          const options = { intervalMs: 0, onStatus: () => protocol.clearConfidentialSession() }
+
+          const promise = protocol.waitForCompletion(deposit.id, options)
+
+          await expect(promise).rejects.toBeInstanceOf(ConfidentialStatusUnavailableError)
+          await expect(promise).rejects.toMatchObject({
+            sessionSent: false,
+            reauth: { ownerId: EVM.accountId, family: 'evm' },
+            progress: { status: 'pending', rawStatus: 'PROCESSING' },
+            resume: { method: 'waitForCompletion', args: [deposit.id, options] }
+          })
+          expect(signMock).not.toHaveBeenCalled()
+        })
+
+        test('should renew the session once after a 401, without a signature, and read the status with the new token', async () => {
+          let calls = 0
+          const { protocol, deposit } = await statusShield(() => ++calls === 1 ? jsonResponse({ message: 'dummy-unauthorized' }, 401) : statusResponse('SUCCESS'))
+
+          await expect(protocol.getSwidgeStatus(deposit.id)).resolves.toMatchObject({ status: 'completed' })
+          expect(fetchMock).toHaveBeenCalledWith(`${DUMMY_PROXY_URL}/v0/auth/refresh`, fetchInit('POST', { body: { refreshToken: DUMMY_REFRESH_TOKEN }, apiKey: DUMMY_API_KEY }))
+          expect(fetchMock).toHaveBeenNthCalledWith(3, STATUS_URL(deposit.id), fetchInit('GET', { apiKey: DUMMY_API_KEY, bearer: REFRESHED_ACCESS_TOKEN }))
           expect(signMock).not.toHaveBeenCalled()
         })
 
@@ -1418,8 +1667,8 @@ describe('NearIntentsSwidgeProtocol', () => {
           expect(fetchMock).toHaveBeenCalledWith(STATUS_URL(deposit.id), fetchInit('GET', { apiKey: OTHER_API_KEY }))
         })
 
-        test('should drop the session on a 401 and never put the token in the error', async () => {
-          const { protocol, deposit } = await statusShield(() => jsonResponse({ message: `Invalid token ${DUMMY_ACCESS_TOKEN}` }, 401))
+        test('should drop the session if 1Click refuses the renewed token too, with reauth, and never put a token in the error', async () => {
+          const { protocol, deposit } = await statusShield(() => jsonResponse({ message: `Invalid token ${REFRESHED_ACCESS_TOKEN}` }, 401))
 
           const promise = protocol.getSwidgeStatus(deposit.id)
 
@@ -1427,10 +1676,13 @@ describe('NearIntentsSwidgeProtocol', () => {
           await expect(promise).rejects.toMatchObject({
             sessionSent: true,
             status: 401,
-            message: `1Click no longer accepts the NEAR Confidential Balance session of this account: call authenticateConfidentialBalance() again and ask for the status of '${deposit.id}' again, or confirm it with waitForConfidentialSettlement(), which reads the balance.`
+            reauth: { ownerId: EVM.accountId, family: 'evm' },
+            message: `1Click no longer accepts the NEAR Confidential Balance session of this account, and it could not be renewed without a signature: call ensureConfidentialSession() (one wallet signature, at a moment the app chooses) and ask for the status of '${deposit.id}' again, or confirm it with waitForConfidentialSettlement(), which reads the balance.`
           })
           const error = await promise.catch((e) => e)
-          expect(JSON.stringify({ ...error, cause: { ...error.cause } })).not.toContain(DUMMY_ACCESS_TOKEN)
+          const serialised = JSON.stringify({ ...error, cause: { ...error.cause } })
+          for (const token of [DUMMY_ACCESS_TOKEN, REFRESHED_ACCESS_TOKEN, DUMMY_REFRESH_TOKEN]) expect(serialised).not.toContain(token)
+          expect(postedBodies(fetchMock, '/v0/auth/refresh')).toHaveLength(1)
           await expectNoSession(protocol)
         })
 

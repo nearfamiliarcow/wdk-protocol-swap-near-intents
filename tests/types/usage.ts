@@ -18,8 +18,10 @@ import NearIntentsSwidgeProtocol, {
   ConfidentialStatusUnavailableError,
   ConfidentialSwapError,
   ConfidentialSwapErrorReason,
+  NEAR_INTENTS_SUPPORT_URL,
   NearIntentsErrorReason,
   ProviderError,
+  TimeoutError,
   UnsupportedOperationError,
   OneClickApiError,
   QuoteVerificationErrorReason,
@@ -51,8 +53,18 @@ import NearIntentsSwidgeProtocol, {
   type ConfidentialSession,
   type ConfidentialSettlement,
   type ConfidentialSettlementOptions,
+  type ConfidentialSettlementState,
   type ConfidentialSettlementTarget,
+  type SubmitOutcome,
+  type SubmitRejectedBy,
+  type SupportDetails,
+  type SupportIds,
+  type SupportInfo,
   type ConfidentialSigningStandard,
+  type ConfidentialReauth,
+  type EnsureConfidentialSessionOptions,
+  type EnsuredConfidentialSession,
+  type WaitResume,
   type NearIntentsSwidgeStatusOptions
 } from '../../types/index.js'
 
@@ -88,6 +100,32 @@ export async function confidentialBalance (): Promise<void> {
   })
   void ConfidentialSwapErrorReason.SESSION_REQUIRED
   void new UnsupportedOperationError('getConfidentialAccountId')
+}
+
+// Keeping the user signed in: ensure the session at a moment the app controls, and on an error
+// with 'reauth', ensure it on that account and try again (a wait resumes with 'resume').
+export async function keepSignedIn (protocol: NearIntentsSwidgeProtocol, shield: NearIntentsSwidgeResult): Promise<void> {
+  const options: EnsureConfidentialSessionOptions = { minValidityMs: 600_000 }
+  const ensured: EnsuredConfidentialSession = await protocol.ensureConfidentialSession(options)
+  const obtained: 'cached' | 'refreshed' | 'signed' = ensured.obtained
+  const expiresAt: number = ensured.expiresAt
+  await protocol.ensureConfidentialSession()
+  try {
+    await protocol.waitForConfidentialSettlement(shield)
+  } catch (error) {
+    if (error instanceof ConfidentialSwapError && error.reauth !== undefined) {
+      const reauth: ConfidentialReauth = error.reauth
+      const family: 'evm' | 'solana' | 'tron' = reauth.family
+      const index: number | undefined = reauth.accountIndex
+      const resume: WaitResume | undefined = error.resume
+      void (reauth.ownerId + family + String(index) + String(resume?.method) + String(error.progress))
+    }
+    if (error instanceof ConfidentialStatusUnavailableError && error.reauth !== undefined) void (error.resume?.args.length)
+  }
+  void new ConfidentialSwapError('x', { reason: ConfidentialSwapErrorReason.SESSION_EXPIRED, reauth: { ownerId: 'x', family: 'evm', accountIndex: 0 } })
+  void new ConfidentialStatusUnavailableError('x', { id: 'x', reauth: { ownerId: 'x', family: 'tron' } })
+  void obtained
+  void expiresAt
 }
 
 // One owner for every chain of the wallet, locked: resolved through WDK core, stored by the app,
@@ -208,11 +246,39 @@ export async function spend (): Promise<void> {
       const intentDeadline: string = details.intentDeadline
       void intentDeadline
       const spendTarget: ConfidentialSettlementTarget = details
-      void (await protocol.waitForConfidentialSettlement(spendTarget)).status
+      const settlement = await protocol.waitForConfidentialSettlement(spendTarget)
+      const state: ConfidentialSettlementState = settlement.status
+      void state
+      void settlement.support?.ids.correlationIds
       void details.confidentialBalanceBefore
+      const outcome: SubmitOutcome = details.outcome
+      void outcome
+      const support: SupportInfo | undefined = details.support
+      const ticket: string | undefined = details.supportText?.()
+      void support
+      void ticket
+    }
+    if (error instanceof ConfidentialSwapError && error.reason === ConfidentialSwapErrorReason.SUBMIT_REJECTED) {
+      const rejected = error as ConfidentialSwapError & IntentErrorDetails
+      const notExecuted = await protocol.waitForConfidentialSettlement(rejected)
+      if (notExecuted.status === 'NOT_EXECUTED') void rejected.apiMessage
+      const rejectedBy: SubmitRejectedBy | undefined = rejected.rejectedBy
+      if (rejectedBy === 'auth') void rejected.status
     }
   }
-  void ConfidentialSwapErrorReason.SIGNATURE_REJECTED
+  const supportUrl: 'https://near.com/support' = NEAR_INTENTS_SUPPORT_URL
+  void supportUrl
+  const failed = await protocol.getSwidgeStatus('dummy-id')
+  if (failed.status === 'failed' && failed.support !== undefined) {
+    const ids: SupportIds = failed.support.ids
+    void ids.txHashes
+    void failed.supportText?.()
+  }
+  try {
+    await protocol.waitForCompletion('dummy-id')
+  } catch (error) {
+    if (error instanceof TimeoutError) void (error as TimeoutError & SupportDetails).supportText()
+  }
 }
 
 const quoteProvider: QuoteProvider = async (request) => {

@@ -144,6 +144,22 @@ export function quoteResponse (request, { depositAddress, quote = {}, quoteReque
   return sign ? signQuote(response) : response
 }
 
+/** The deposit address of the recorded status (tests/fixtures/status-pending-deposit.json). */
+export const RECORDED_STATUS_DEPOSIT_ADDRESS = '0xA3A80568DA19B015BAdC94C4Bb2c67e821D7f6d7'
+
+/**
+ * Answers a status for the deposit address (and memo) asked for, as 1Click does: an answer built
+ * from the recorded status gets the asked deposit address and memo. Any other answer (a Response,
+ * or a status that names another address on purpose) is left as it is.
+ */
+function forAskedDeposit (answer, { depositAddress, depositMemo }) {
+  const quote = answer?.quoteResponse?.quote
+  if (quote?.depositAddress !== RECORDED_STATUS_DEPOSIT_ADDRESS) return answer
+  const asked = { ...quote, depositAddress }
+  if (depositMemo !== undefined) asked.depositMemo = depositMemo
+  return { ...answer, quoteResponse: { ...answer.quoteResponse, quote: asked } }
+}
+
 /** A 1Click status response (GET /v0/status) built from the recorded PENDING_DEPOSIT status. */
 export function statusResponse (status, { swapDetails = {}, quote = {}, quoteRequest = {} } = {}) {
   const fixture = loadFixture('status-pending-deposit.json')
@@ -314,11 +330,27 @@ export function contractAuth ({ signedData }, currentSalt = DUMMY_CURRENT_SALT) 
   return loadFixture('confidential/auth-response.json')
 }
 
+/** The access token the fake 1Click refresh issues (POST /v0/auth/refresh). */
+export const REFRESHED_ACCESS_TOKEN = 'dummy-refreshed-access-token-eyJhbGciOiJFUzI1NiJ9.e30.bmV3'
+
+/**
+ * The fake 1Click refresh (POST /v0/auth/refresh): the refresh token of the sign-in fixture gets
+ * REFRESHED_ACCESS_TOKEN for 3600 s (RefreshResponseDto); any other gets HTTP 401, as the
+ * OpenAPI documents for an invalid or expired refresh token.
+ */
+export function contractRefresh ({ refreshToken }) {
+  if (refreshToken !== loadFixture('confidential/auth-response.json').refreshToken) {
+    return jsonResponse({ message: 'Invalid or expired refresh token' }, 401)
+  }
+  return { accessToken: REFRESHED_ACCESS_TOKEN, expiresIn: 3600 }
+}
+
 /**
  * Stubs a fetch mock with a 1Click router: GET /v0/tokens, POST /v0/quote, GET /v0/status,
- * POST /v0/deposit/submit, POST /v0/auth/authenticate, GET /v0/account/balances, POST
- * /v0/generate-intent and POST /v0/submit-intent call the matching handler with the parsed body
+ * POST /v0/deposit/submit, POST /v0/auth/authenticate, POST /v0/auth/refresh ('refresh'), GET
+ * /v0/account/balances, POST /v0/generate-intent and POST /v0/submit-intent call the matching handler with the parsed body
  * (POST) or query (GET), and the url, and answer with what it returns: a Response, or a JSON body (status 200).
+ * A status body built from the recorded status answers for the deposit address and memo asked for.
  * A JSON-RPC POST to any url is the NEAR RPC ('nearRpc').
  * Default handlers: the recorded token list, quoteResponse(request), the recorded status and
  * deposit submit, contractAuth (the sign-in checked like intents.near, with 'currentSalt'), the
@@ -333,6 +365,7 @@ export function routeFetch (fetchMock, handlers = {}, { currentSalt = DUMMY_CURR
     status: () => loadFixture('status-pending-deposit.json'),
     submit: () => loadFixture('deposit-submit.json'),
     auth: (body) => contractAuth(body, currentSalt),
+    refresh: (body) => contractRefresh(body),
     nearRpc: () => viewCallResponse(currentSalt),
     balances: () => loadFixture('confidential/balances.json'),
     generateIntent: () => jsonResponse({ message: 'dummy-not-found' }, 404),
@@ -349,14 +382,17 @@ export function routeFetch (fetchMock, handlers = {}, { currentSalt = DUMMY_CURR
     else if (method === 'GET' && pathname.endsWith('/v0/status')) route = 'status'
     else if (method === 'POST' && pathname.endsWith('/v0/deposit/submit')) route = 'submit'
     else if (method === 'POST' && pathname.endsWith('/v0/auth/authenticate')) route = 'auth'
+    else if (method === 'POST' && pathname.endsWith('/v0/auth/refresh')) route = 'refresh'
     else if (method === 'GET' && pathname.endsWith('/v0/account/balances')) route = 'balances'
     else if (method === 'POST' && pathname.endsWith('/v0/generate-intent')) route = 'generateIntent'
     else if (method === 'POST' && pathname.endsWith('/v0/submit-intent')) route = 'submitIntent'
     else if (method === 'POST' && typeof init.body === 'string' && init.body.startsWith('{"jsonrpc":')) route = 'nearRpc'
     if (!route) return jsonResponse({ message: 'dummy-not-found' }, 404)
 
-    const result = await routes[route](init.body ? JSON.parse(init.body) : Object.fromEntries(searchParams), url)
-    return result instanceof Response ? result : jsonResponse(result)
+    const request = init.body ? JSON.parse(init.body) : Object.fromEntries(searchParams)
+    const result = await routes[route](request, url)
+    if (result instanceof Response) return result
+    return jsonResponse(route === 'status' ? forAskedDeposit(result, request) : result)
   })
 }
 

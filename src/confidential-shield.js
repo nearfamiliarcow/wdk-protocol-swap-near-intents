@@ -171,17 +171,16 @@ export function checkShieldRecipient (accountId, recipient) {
 }
 
 /**
- * Maps a 1Click refusal of a shield quote that asks for user authentication to a
- * ConfidentialSwapError with reason 'CONFIDENTIAL_SESSION_REQUIRED': HTTP 401 or 403, or an
- * authentication message, about confidential or user authentication. The quote is never
- * retried.
+ * Tells whether a 1Click refusal of a shield or spend quote asks for user authentication (HTTP
+ * 401 or 403, or an authentication message, about confidential or user authentication), and
+ * describes it. The caller builds the sign-in error ('reauth'); a live quote is never retried.
  *
  * @internal
  * @param {unknown} error - The error of POST /v0/quote.
- * @param {boolean} sentSession - True if the quote carried the account's session token.
- * @returns {ConfidentialSwapError | undefined} The mapped error, with the request details and the original as 'cause', or undefined if the error is not about authentication.
+ * @param {boolean} sentSession - True if the quote carried a session token.
+ * @returns {string | undefined} The problem, a sentence, or undefined if the error is not about authentication.
  */
-export function mapShieldRejection (error, sentSession) {
+export function sessionDemand (error, sentSession) {
   const source = asRecord(error)
   const message = typeof source.apiMessage === 'string' ? source.apiMessage : ''
   const status = typeof source.status === 'number' ? source.status : undefined
@@ -191,17 +190,6 @@ export function mapShieldRejection (error, sentSession) {
 
   const correlationId = correlationIdOf(error)
   const correlation = correlationId !== undefined ? ` (correlationId: ${correlationId})` : ''
-  const action = sentSession
-    ? 'did not accept the session of this account: call authenticateConfidentialBalance() again'
-    : 'requires a session for this account: call authenticateConfidentialBalance() first'
-
-  const mapped = new ConfidentialSwapError(`1Click ${action}, then quote again (${message})${correlation}. Nothing was sent.`, {
-    reason: ConfidentialSwapErrorReason.SESSION_REQUIRED, cause: error
-  })
-
-  const target = /** @type {Record<string, unknown>} */ (/** @type {unknown} */ (mapped))
-  for (const key of ['method', 'path', 'status', 'correlationId', 'body', 'apiMessage']) {
-    if (source[key] !== undefined) target[key] = source[key]
-  }
-  return mapped
+  const what = sentSession ? 'did not accept the NEAR Confidential Balance session for this quote' : 'requires a NEAR Confidential Balance session for this quote'
+  return `1Click ${what} (${message})${correlation}.`
 }

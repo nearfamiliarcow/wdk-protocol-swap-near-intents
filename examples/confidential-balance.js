@@ -12,28 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import {
-  ConfidentialSwapError,
-  ConfidentialSwapErrorReason
-} from '@defuse-protocol/wdk-protocol-swidge-near-intents'
-
-// Experimental. The owner id is the account's own address (EVM: lowercase). No request is sent.
+// The owner id is the account's own address (EVM: lowercase). No request is sent.
 export async function showOwner (nearIntents) {
   console.log('NEAR Confidential Balance owner:', await nearIntents.getConfidentialAccountId())
 }
 
-// Experimental. Reads the NEAR Confidential Balance; signs in first when there is no valid session.
-// The sign-in is a message signature in the wallet: no transaction, no funds move.
+// Reads the NEAR Confidential Balance. ensureConfidentialSession signs in only when
+// there is no session it can renew: a message signature in the wallet, no transaction, no funds move.
 export async function readConfidentialBalance (nearIntents) {
-  try {
-    return await nearIntents.getConfidentialBalances()
-  } catch (error) {
-    const signInNeeded = error instanceof ConfidentialSwapError &&
-      (error.reason === ConfidentialSwapErrorReason.SESSION_REQUIRED ||
-        error.reason === ConfidentialSwapErrorReason.SESSION_EXPIRED)
-    if (!signInNeeded) throw error
-
-    await nearIntents.authenticateConfidentialBalance()
-    return nearIntents.getConfidentialBalances()
-  }
+  await nearIntents.ensureConfidentialSession()
+  return nearIntents.getConfidentialBalances()
 }

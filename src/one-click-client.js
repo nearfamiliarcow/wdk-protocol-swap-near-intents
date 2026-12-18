@@ -157,13 +157,33 @@ import { asRecord, parseServiceUrl, sleep, toIntegerOption } from './utils.js'
  */
 
 /**
- * The User-Session access token 1Click issued, as far as the module keeps it. The refresh token
- * of the response is dropped.
+ * The User-Session tokens 1Click issued at a sign-in (POST /v0/auth/authenticate,
+ * AuthenticateResponseDto), checked for shape.
+ *
+ * @internal
+ * @typedef {Object} OneClickSessionTokens
+ * @property {string} accessToken - The User-Session access token.
+ * @property {number} expiresIn - How long the access token is valid, in seconds.
+ * @property {string} refreshToken - The refresh token, which renews the access token without a signature.
+ * @property {number} refreshExpiresIn - How long the refresh token is valid, in seconds.
+ */
+
+/**
+ * The access token 1Click issued for a refresh token (POST /v0/auth/refresh, RefreshResponseDto),
+ * checked for shape.
  *
  * @internal
  * @typedef {Object} OneClickAccessToken
- * @property {string} accessToken - The User-Session access token.
+ * @property {string} accessToken - The new User-Session access token.
  * @property {number} expiresIn - How long the access token is valid, in seconds.
+ */
+
+/**
+ * The body of an access token renewal (POST /v0/auth/refresh, RefreshRequestDto).
+ *
+ * @internal
+ * @typedef {Object} OneClickRefreshRequest
+ * @property {string} refreshToken - The refresh token of the session.
  */
 
 /**
@@ -190,12 +210,14 @@ import { asRecord, parseServiceUrl, sleep, toIntegerOption } from './utils.js'
  *
  * @internal
  * @typedef {Object} OneClickRequestOptions
- * @property {OneClickQuoteRequest | OneClickDepositSubmitRequest | OneClickAuthenticateRequest | OneClickGenerateIntentRequest | OneClickSubmitIntentRequest} [body] - The request body, sent as JSON.
+ * @property {OneClickQuoteRequest | OneClickDepositSubmitRequest | OneClickAuthenticateRequest | OneClickRefreshRequest | OneClickGenerateIntentRequest | OneClickSubmitIntentRequest} [body] - The request body, sent as JSON.
  * @property {string} [query] - The url-encoded query string, without the leading '?'.
  * @property {number} [timeoutMs] - The timeout of the request, in milliseconds (default: the client's timeout).
  * @property {string} [bearer] - A User-Session access token, sent as 'Authorization: Bearer <token>' (default: none).
  * @property {string[]} [secrets] - Values removed from every error of the request, like the API key (default: none).
  * @property {boolean} [privateResponse] - True if a successful response holds private data: an error about its body carries neither the body nor the parse error (default: false).
+ * @property {AbortSignal} [signal] - The caller's abort signal: it ends the request and the retry backoff at once (default: none).
+ * @property {(body: unknown) => string | undefined} [check] - Checks a parsed successful body: a returned problem makes the attempt a malformed response (INVALID_RESPONSE), retried like a transient failure for a GET (default: none).
  */
 
 /**
@@ -241,11 +263,51 @@ const MIN_SESSION_LIFETIME_S = 60
 /** The longest access token lifetime a sign-in accepts: 24 hours, in seconds. */
 const MAX_SESSION_LIFETIME_S = 86_400
 
+/** The shortest refresh token lifetime a sign-in accepts: 1 minute, in seconds. */
+const MIN_REFRESH_LIFETIME_S = 60
+
 /** The longest delay between two attempts of a GET request, in ms. */
 const MAX_RETRY_DELAY_MS = 5_000
 
-/** The errors of failed attempts that a GET request retries (timeouts, network errors, HTTP 408, 429 and 5xx). */
+/** The errors of failed attempts that a GET request retries (timeouts, network errors, HTTP 408, 429 and 5xx, and a body its 'check' refuses). */
 const RETRYABLE = new WeakSet()
+
+/** An EVM-style address: 0x and 40 hex characters, compared without regard to case. */
+const HEX_ADDRESS = /^0x[0-9a-fA-F]{40}$/
+
+/**
+ * Tells whether a deposit address a status answer names is the one asked for: the same string,
+ * or the same 0x hex address in another letter case (1Click may echo the EIP-55 form).
+ *
+ * @param {unknown} named - The address the answer names.
+ * @param {string} asked - The address asked for.
+ * @returns {boolean} True if they are the same address.
+ */
+function sameDepositAddress (named, asked) {
+  if (named === asked) return true
+  return typeof named === 'string' && HEX_ADDRESS.test(named) && HEX_ADDRESS.test(asked) && named.toLowerCase() === asked.toLowerCase()
+}
+
+/**
+ * Finds why a status answer belongs to another swap than the one asked for: it names another
+ * deposit address in 'quoteResponse.quote.depositAddress', or, when a memo was asked for, another
+ * memo in 'quoteResponse.quote.depositMemo'. A field the answer does not name is not checked.
+ *
+ * @param {unknown} body - The parsed status answer (untrusted).
+ * @param {string} depositAddress - The deposit address asked for.
+ * @param {string} [depositMemo] - The deposit memo asked for, if any.
+ * @returns {string | undefined} The problem, or undefined if the answer is for the swap asked for.
+ */
+function foreignStatusProblem (body, depositAddress, depositMemo) {
+  const quote = asRecord(asRecord(asRecord(body).quoteResponse).quote)
+  if (quote.depositAddress !== undefined && !sameDepositAddress(quote.depositAddress, depositAddress)) {
+    return `it is for the deposit address '${String(quote.depositAddress)}', not '${depositAddress}'`
+  }
+  if (depositMemo !== undefined && quote.depositMemo !== undefined && quote.depositMemo !== depositMemo) {
+    return `it is for the deposit memo '${String(quote.depositMemo)}', not '${depositMemo}'`
+  }
+  return undefined
+}
 
 // The domain prefix keeps the fingerprint of no use outside this module.
 
@@ -298,6 +360,34 @@ export function createTimeoutSignal (ms) {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), ms)
   return { signal: controller.signal, clear: () => clearTimeout(timer) }
+}
+
+/**
+ * Links a timeout signal with the caller's abort signal: the result aborts when either does.
+ * Without a caller signal, the timeout signal is returned as is.
+ *
+ * @internal
+ * @param {TimeoutSignal} timeout - The timeout signal of the request.
+ * @param {AbortSignal} [callerSignal] - The caller's abort signal, if any.
+ * @returns {TimeoutSignal} The linked signal, and a function that releases the timer and the listeners.
+ */
+export function linkSignals (timeout, callerSignal) {
+  if (callerSignal === undefined) return timeout
+
+  const controller = new AbortController()
+  const abort = () => controller.abort(callerSignal.aborted ? callerSignal.reason : timeout.signal.reason)
+  if (callerSignal.aborted || timeout.signal.aborted) abort()
+  callerSignal.addEventListener('abort', abort, { once: true })
+  timeout.signal.addEventListener('abort', abort, { once: true })
+
+  return {
+    signal: controller.signal,
+    clear: () => {
+      timeout.clear()
+      callerSignal.removeEventListener('abort', abort)
+      timeout.signal.removeEventListener('abort', abort)
+    }
+  }
 }
 
 /**
@@ -509,17 +599,22 @@ export default class OneClickClient {
    * @param {string} depositAddress - The deposit address of the swap's quote.
    * @param {string} [depositMemo] - The deposit memo, if the quote had one.
    * @param {string} [accessToken] - The owner's User-Session access token, for a shield or spend (default: none).
-   * @returns {Promise<OneClickStatusResponse>} The status response, as 1Click returns it (not verified).
+   * @param {AbortSignal} [signal] - The caller's abort signal, which ends the request and its retries (default: none).
+   * @returns {Promise<OneClickStatusResponse>} The status response, as 1Click returns it (checked only to be for the deposit address and memo asked for).
    * @throws {OneClickApiError} If 1Click knows no swap for the deposit address (HTTP 404).
    * @throws {OneClickApiError} If the request fails with an error (HTTP 401 for a refused access token).
+   * @throws {OneClickApiError} If every answer names another deposit address, or another deposit memo than the one asked for (reason INVALID_RESPONSE, after the GET retries).
    */
-  async getExecutionStatus (depositAddress, depositMemo, accessToken) {
+  async getExecutionStatus (depositAddress, depositMemo, accessToken, signal) {
     const params = new URLSearchParams({ depositAddress })
     if (depositMemo) params.set('depositMemo', depositMemo)
+    // An answer for another swap is never mapped: it could report someone else's swap as final.
     return /** @type {Promise<OneClickStatusResponse>} */ (this._request('GET', '/v0/status', {
       query: params.toString(),
       bearer: accessToken,
-      secrets: accessToken === undefined ? [] : [accessToken]
+      secrets: accessToken === undefined ? [] : [accessToken],
+      signal,
+      check: (body) => foreignStatusProblem(body, depositAddress, depositMemo || undefined)
     }))
   }
 
@@ -538,14 +633,15 @@ export default class OneClickClient {
   /**
    * Opens a NEAR Confidential Balance session with a signed authentication payload (POST
    * /v0/auth/authenticate). Never retried. The signature and the issued tokens never appear in
-   * errors; the refresh token is dropped.
+   * errors. The response must have every field of AuthenticateResponseDto (fail closed).
    *
    * @param {SignedPayload} signedData - The authentication payload, signed by the account.
-   * @returns {Promise<OneClickAccessToken>} The access token and its lifetime.
+   * @returns {Promise<OneClickSessionTokens>} The access token, the refresh token and their lifetimes.
    * @throws {OneClickRequestError} If 1Click rejects the request as invalid (HTTP 400 or 422).
    * @throws {OneClickApiError} If the request fails with an error.
    * @throws {OneClickApiError} If the response has no access token.
    * @throws {OneClickApiError} If the response has no lifetime ('expiresIn'), one that is not a number, or one outside 60 to 86400 seconds.
+   * @throws {OneClickApiError} If the response has no refresh token, or no finite refresh lifetime ('refreshExpiresIn') of at least 60 seconds.
    */
   async authenticate (signedData) {
     const path = '/v0/auth/authenticate'
@@ -555,14 +651,66 @@ export default class OneClickClient {
       privateResponse: true
     }))
 
-    // A lifetime outside 1 minute to 24 hours (including Infinity, which JSON writes as 1e400) is
-    // a failed sign-in: the token would otherwise stay in memory for as long as the server says.
+    const { accessToken, expiresIn } = this._checkAccessToken(response, path)
+    const { refreshToken, refreshExpiresIn } = response
+    if (typeof refreshToken !== 'string' || refreshToken === '' || typeof refreshExpiresIn !== 'number' ||
+      !(refreshExpiresIn >= MIN_REFRESH_LIFETIME_S && Number.isFinite(refreshExpiresIn))) {
+      throw this._invalidResponse('POST', path, `expected a refresh token and a finite refreshExpiresIn of at least ${MIN_REFRESH_LIFETIME_S} seconds`)
+    }
+
+    return { accessToken, expiresIn, refreshToken, refreshExpiresIn }
+  }
+
+  /**
+   * Renews the access token of a NEAR Confidential Balance session with its refresh token (POST
+   * /v0/auth/refresh); nothing is signed. Retried once on a 5xx, a timeout or a network error,
+   * never on a 4xx (HTTP 401: the refresh token is invalid or expired). The refresh token and the
+   * new access token never appear in errors. The response must have every field of
+   * RefreshResponseDto (fail closed).
+   *
+   * @param {string} refreshToken - The refresh token of the session.
+   * @returns {Promise<OneClickAccessToken>} The new access token and its lifetime.
+   * @throws {OneClickRequestError} If 1Click rejects the request as invalid (HTTP 400 or 422).
+   * @throws {OneClickApiError} If the request fails with an error (HTTP 401 for an invalid or expired refresh token).
+   * @throws {OneClickApiError} If the response has no access token, or no lifetime from 60 to 86400 seconds.
+   */
+  async refreshSession (refreshToken) {
+    const path = '/v0/auth/refresh'
+    /** @type {OneClickRequestOptions} */
+    const options = { body: { refreshToken }, secrets: [refreshToken], privateResponse: true }
+
+    let response
+    try {
+      response = await this._request('POST', path, options)
+    } catch (error) {
+      // One retry on a 5xx, a timeout or a network error (no status): a refresh signs nothing and
+      // opens no deposit address. HTTP 408 and 429 are 4xx: never retried.
+      const transient = error instanceof OneClickApiError && RETRYABLE.has(error) && (error.status === undefined || error.status >= 500)
+      if (!transient) throw error
+      await sleep(this.retryDelayMs)
+      response = await this._request('POST', path, options)
+    }
+
+    return this._checkAccessToken(asRecord(response), path)
+  }
+
+  /**
+   * Checks the access token and lifetime of a sign-in or refresh response. A lifetime outside 1
+   * minute to 24 hours (including Infinity, which JSON writes as 1e400) fails: the token would
+   * otherwise stay in memory for as long as the server says.
+   *
+   * @private
+   * @param {Record<string, unknown>} response - The response body.
+   * @param {OneClickApiPath} path - The API path of the request, for the error.
+   * @returns {OneClickAccessToken} The access token and its lifetime.
+   * @throws {OneClickApiError} If the access token or its lifetime is missing or malformed (reason INVALID_RESPONSE).
+   */
+  _checkAccessToken (response, path) {
     const { accessToken, expiresIn } = response
     if (typeof accessToken !== 'string' || accessToken === '' || typeof expiresIn !== 'number' ||
       !(expiresIn >= MIN_SESSION_LIFETIME_S && expiresIn <= MAX_SESSION_LIFETIME_S)) {
       throw this._invalidResponse('POST', path, `expected an access token and an expiresIn from ${MIN_SESSION_LIFETIME_S} to ${MAX_SESSION_LIFETIME_S} seconds`)
     }
-
     return { accessToken, expiresIn }
   }
 
@@ -572,16 +720,18 @@ export default class OneClickClient {
    * access token never appears in errors.
    *
    * @param {string} accessToken - The User-Session access token.
+   * @param {AbortSignal} [signal] - The caller's abort signal, which ends the request and its retries (default: none).
    * @returns {Promise<OneClickBalanceEntry[]>} The balance entries, as 1Click returns them, checked for shape.
    * @throws {OneClickApiError} If the request fails with an error (HTTP 401 for an invalid or expired token).
    * @throws {OneClickApiError} If the response is not a list of balance entries.
    */
-  async getAccountBalances (accessToken) {
+  async getAccountBalances (accessToken, signal) {
     const path = '/v0/account/balances'
     const response = asRecord(await this._request('GET', path, {
       bearer: accessToken,
       secrets: [accessToken],
-      privateResponse: true
+      privateResponse: true,
+      signal
     }))
 
     const balances = response.balances
@@ -660,7 +810,8 @@ export default class OneClickClient {
 
         const backoff = this.retryDelayMs * 2 ** (attempt - 1)
         const delay = Math.min(Math.max(backoff, error.retryAfterMs ?? 0), MAX_RETRY_DELAY_MS)
-        await sleep(delay)
+        // The caller's abort ends the backoff: the last error stands.
+        if (await sleep(delay, options.signal)) throw error
       }
     }
   }
@@ -676,7 +827,7 @@ export default class OneClickClient {
    * @throws {OneClickApiError} If the request fails with an error.
    * @throws {OneClickRequestError} If 1Click rejects the request as invalid (HTTP 400 or 422).
    */
-  async _attempt (method, path, { body, query, timeoutMs = this.timeoutMs, bearer, secrets = [], privateResponse = false }) {
+  async _attempt (method, path, { body, query, timeoutMs = this.timeoutMs, bearer, secrets = [], privateResponse = false, signal: callerSignal, check }) {
     const url = `${this.baseUrl}${path}${query ? `?${query}` : ''}`
 
     /** @type {Record<string, string>} */
@@ -691,7 +842,7 @@ export default class OneClickClient {
       init.body = JSON.stringify(body)
     }
 
-    const { signal, clear } = createTimeoutSignal(timeoutMs)
+    const { signal, clear } = linkSignals(createTimeoutSignal(timeoutMs), callerSignal)
     init.signal = signal
 
     let status, text, retryAfter
@@ -703,6 +854,13 @@ export default class OneClickClient {
       text = responseText
       retryAfter = response.headers.get('retry-after')
     } catch (cause) {
+      if (callerSignal?.aborted) {
+        // Not retried: the caller stopped waiting.
+        throw new OneClickApiError(`1Click API ${method} ${path} was aborted by the caller.`, {
+          reason: ProviderErrorReason.NETWORK_ERROR, method, path, cause: this._scrubCause(cause, secrets)
+        })
+      }
+
       if (signal.aborted) {
         const error = new OneClickApiError(`1Click API ${method} ${path} timed out after ${timeoutMs} ms.`, {
           reason: ProviderErrorReason.REQUEST_TIMEOUT, method, path, cause: this._scrubCause(cause, secrets)
@@ -726,14 +884,23 @@ export default class OneClickClient {
       throw this._httpError(method, path, status, safeText, retryAfter)
     }
 
+    let parsed
     try {
-      return JSON.parse(safeText)
+      parsed = JSON.parse(safeText)
     } catch (cause) {
       // A private body (session tokens, balances) stays off the error, and so does the parse
       // error, whose message may quote the body.
       if (privateResponse) throw this._invalidResponse(method, path, 'the body is not valid JSON', status)
       throw this._invalidResponse(method, path, 'the body is not valid JSON', status, safeText, cause)
     }
+
+    const problem = check?.(parsed)
+    if (problem !== undefined) {
+      const error = this._invalidResponse(method, path, problem, status)
+      RETRYABLE.add(error)
+      throw error
+    }
+    return parsed
   }
 
   /**

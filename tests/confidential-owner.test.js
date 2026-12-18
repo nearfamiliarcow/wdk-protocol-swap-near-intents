@@ -592,7 +592,8 @@ describe('confidentialBalance.owner', () => {
 
       await expectRefused(protocol.getConfidentialBalances(), ConfidentialSwapError, {
         reason: 'CONFIDENTIAL_SESSION_REQUIRED',
-        message: "The owner of this private balance, EVM account 0 on 'ethereum' (0x724ade1293e8d4ea213920c2983b59b78bab8fad), has no NEAR Confidential Balance session for this base url and API key: call authenticateConfidentialBalance() on the protocol of that account first. Nothing was sent."
+        message: "There is no NEAR Confidential Balance session for this base url and API key. Call ensureConfidentialSession() on the protocol of the owner account, EVM account 0 on 'ethereum' (0x724ade1293e8d4ea213920c2983b59b78bab8fad), (one wallet signature, at a moment the app chooses) and try again. Nothing was sent.",
+        reauth: { ownerId: EVM.accountId, family: 'evm', accountIndex: 0 }
       })
     })
 
@@ -688,7 +689,8 @@ describe('confidentialBalance.owner', () => {
       await expect(promise).rejects.toMatchObject({
         sessionSent: false,
         status: 404,
-        message: `1Click shows the status of the NEAR Confidential Balance operation '${deposit.id}' only with its owner's session, and the owner of this private balance, EVM account 0 on 'ethereum' (${EVM.accountId}), has none for this 'baseUrl' and 'apiKey': call authenticateConfidentialBalance() on the protocol of that account and ask again, or confirm it with waitForConfidentialSettlement(), which reads the balance.`
+        message: `1Click shows the status of the NEAR Confidential Balance operation '${deposit.id}' only with its owner's session, and the owner of this private balance, EVM account 0 on 'ethereum' (${EVM.accountId}), has none for this 'baseUrl' and 'apiKey' that can be had without a signature: call ensureConfidentialSession() on the protocol of that account (one wallet signature, at a moment the app chooses) and ask again, or confirm it with waitForConfidentialSettlement(), which reads the balance.`,
+        reauth: { ownerId: EVM.accountId, family: 'evm', accountIndex: 0 }
       })
       expect(fetchMock).toHaveBeenCalledWith(STATUS_URL(deposit.id), fetchInit('GET'))
       expect(signMock).not.toHaveBeenCalled()

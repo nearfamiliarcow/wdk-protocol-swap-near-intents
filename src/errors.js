@@ -17,6 +17,7 @@
 import { NoSuchElementError, ProviderError, ValueError, WdkError } from '@tetherto/wdk-wallet/protocols'
 
 /** @typedef {import('@tetherto/wdk-wallet').ProviderErrorReason} ProviderErrorReason */
+/** @typedef {import('./support.js').SupportInfo} SupportInfo */
 
 /**
  * The max. number of characters of a response body kept on an error.
@@ -94,7 +95,7 @@ export const NearIntentsErrorReason = {
 /**
  * The path of a 1Click API endpoint the module calls.
  *
- * @typedef {'/v0/tokens' | '/v0/quote' | '/v0/status' | '/v0/deposit/submit' | '/v0/auth/authenticate' | '/v0/account/balances' | '/v0/generate-intent' | '/v0/submit-intent'} OneClickApiPath
+ * @typedef {'/v0/tokens' | '/v0/quote' | '/v0/status' | '/v0/deposit/submit' | '/v0/auth/authenticate' | '/v0/auth/refresh' | '/v0/account/balances' | '/v0/generate-intent' | '/v0/submit-intent'} OneClickApiPath
  */
 
 /**
@@ -104,6 +105,26 @@ export const NearIntentsErrorReason = {
  * @typedef {Object} DepositErrorDetails
  * @property {string} id - The swidge id of the deposit, to pass to getSwidgeStatus.
  * @property {string} depositAddress - The 1Click deposit address the deposit was sent to.
+ * @property {'unknown'} [outcome] - Set with reason DEPOSIT_OUTCOME_UNKNOWN only: the deposit may have been broadcast.
+ * @property {SupportInfo} [support] - With 'outcome' only: the support page and what support needs to find the deposit.
+ * @property {() => string} [supportText] - With 'outcome' only: renders a plain ticket body from 'support'.
+ */
+
+/**
+ * The outcome of a submission that failed: 'rejected' if 1Click refused the signed intent before
+ * publishing it (it was not executed and will not execute), 'unknown' if the failure does not
+ * tell whether 1Click executed it (a 5xx, a timeout, a network error, a malformed answer).
+ *
+ * @typedef {'rejected' | 'unknown'} SubmitOutcome
+ */
+
+/**
+ * Who refused a rejected submission: 'auth' if 1Click refused the authentication (HTTP 401: the
+ * API key or session was not accepted, so the intent was not accepted either; fix the credentials
+ * before a new quote), 'intent' if it refused the signed intent itself (HTTP 400 or 422; a new
+ * quote is safe).
+ *
+ * @typedef {'auth' | 'intent'} SubmitRejectedBy
  */
 
 /**
@@ -111,12 +132,16 @@ export const NearIntentsErrorReason = {
  * throws once the signed intent was submitted.
  *
  * @typedef {Object} IntentErrorDetails
+ * @property {SubmitOutcome} outcome - 'rejected' (ConfidentialSwapError CONFIDENTIAL_SUBMIT_REJECTED: not executed, nothing spent) or 'unknown' (ProviderError INTENT_OUTCOME_UNKNOWN: check again, then open a support ticket).
+ * @property {SubmitRejectedBy} [rejectedBy] - With 'outcome' 'rejected' only: 'auth' for HTTP 401 (the API key or session was refused: fix it before a new quote), else 'intent'.
  * @property {string} id - The swidge id of the spend (its deposit address); check the balance (with the owner signed in, getSwidgeStatus is a second check).
  * @property {string} depositAddress - The 1Click deposit address the signed intent transfers to.
  * @property {string} intentDeadline - The deadline of the signed intent, as its payload writes it (RFC 3339 UTC): until then 1Click can still execute it.
  * @property {string} [correlationId] - The 1Click correlation id of the failed submission, else of the generated intent, if known.
  * @property {import('./near-intents-swidge-protocol.js').OneClickQuoteResponse} quoteResponse - The verified quote of the spend, as on a spend result: pass the error to waitForConfidentialSettlement to see from the balance whether the spend settled.
  * @property {import('./near-intents-swidge-protocol.js').ConfidentialBalanceEntry[]} confidentialBalanceBefore - The amounts of the origin and destination tokens in the balance read before the live quote, as on a spend result; waitForConfidentialSettlement compares with them.
+ * @property {SupportInfo} [support] - With 'outcome' 'unknown' only: the support page and what support needs to find the spend.
+ * @property {() => string} [supportText] - With 'outcome' 'unknown' only: renders a plain ticket body from 'support'.
  */
 
 /**
@@ -188,6 +213,26 @@ export const NearIntentsErrorReason = {
  * @typedef {Object} ConfidentialSwapErrorOptions
  * @property {ConfidentialSwapErrorReason} reason - The reason, a {@link ConfidentialSwapErrorReason} value.
  * @property {unknown} [cause] - The rejection of 1Click or of the quote provider, if any.
+ * @property {ConfidentialReauth} [reauth] - The account that must sign in again, for CONFIDENTIAL_SESSION_REQUIRED and CONFIDENTIAL_SESSION_EXPIRED when no session can be had without a signature (default: none).
+ */
+
+/**
+ * The account that must sign in before a NEAR Confidential Balance request can go on: call
+ * ensureConfidentialSession() on the protocol bound to it, then try again.
+ *
+ * @typedef {Object} ConfidentialReauth
+ * @property {string} ownerId - The owner id of the balance.
+ * @property {'evm' | 'solana' | 'tron'} family - The wallet family of the account that signs.
+ * @property {number} [accountIndex] - The account index of the account that signs, when the module knows it (from 'confidentialBalance.owner'; WDK accounts do not report their index).
+ */
+
+/**
+ * How to resume a wait that stopped because no session could be had without a signature: after
+ * ensureConfidentialSession(), call 'method' on the same protocol with 'args'.
+ *
+ * @typedef {Object} WaitResume
+ * @property {'waitForCompletion' | 'waitForConfidentialSettlement'} method - The wait to call again.
+ * @property {unknown[]} args - Its arguments: the id or result, and the options (for a settlement wait, with 'before' set).
  */
 
 /**
@@ -204,6 +249,7 @@ export const NearIntentsErrorReason = {
  * @property {string} id - The swidge id of the shield or spend.
  * @property {boolean} [sessionSent] - True if the owner's session went with the status request (default: false).
  * @property {unknown} [cause] - The 1Click error (404, or 401 or 403 with the session), if any.
+ * @property {ConfidentialReauth} [reauth] - The account that must sign in again, when the owner has no session that can be had without a signature (default: none).
  */
 
 /**
@@ -508,8 +554,8 @@ export const ConfidentialSwapErrorReason = {
   QUOTE_PROVIDER_UNSUPPORTED: 'CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED',
   /** The intent 1Click generated for a spend from a NEAR Confidential Balance is not exactly the expected transfer: the module refused to sign it. */
   INTENT_REJECTED: 'CONFIDENTIAL_INTENT_REJECTED',
-  /** 1Click refused the signed intent of a spend with HTTP 400 or 401 and exactly one of its documented messages (a failed signature verification, an invalid nonce or a failed timestamp validation), and reports it as not executed. */
-  SIGNATURE_REJECTED: 'CONFIDENTIAL_SIGNATURE_REJECTED'
+  /** 1Click rejected the signed intent of a spend before publishing it (HTTP 400, 401 or 422, e.g. 'Signed intent simulation failed' or a failed signature check): it was not executed and will not execute, nothing was spent ('outcome' 'rejected'). */
+  SUBMIT_REJECTED: 'CONFIDENTIAL_SUBMIT_REJECTED'
 }
 
 /**
@@ -572,6 +618,30 @@ export class ConfidentialSwapError extends ProviderError {
      * @type {string | undefined}
      */
     this.apiMessage = undefined
+
+    /**
+     * The account that must sign in again (CONFIDENTIAL_SESSION_REQUIRED or
+     * CONFIDENTIAL_SESSION_EXPIRED, when no session can be had without a signature): call
+     * ensureConfidentialSession() on its protocol and try again. Undefined otherwise.
+     *
+     * @type {ConfidentialReauth | undefined}
+     */
+    this.reauth = options.reauth
+
+    /**
+     * For a settlement wait that stopped for a sign-in: the last observation of the balance, if
+     * a read succeeded (operation, id, debit, credit, balances, reads). Undefined otherwise.
+     *
+     * @type {unknown}
+     */
+    this.progress = undefined
+
+    /**
+     * For a wait that stopped for a sign-in: the call that resumes it. Undefined otherwise.
+     *
+     * @type {WaitResume | undefined}
+     */
+    this.resume = undefined
   }
 }
 
@@ -597,8 +667,8 @@ export class WaitAbortedError extends WdkError {
  * An error that tells the caller that 1Click gave no status for a NEAR Confidential Balance
  * operation (a shield or a spend). GET /v0/status answers HTTP 404 for their deposit addresses
  * unless the owner's User-Session goes with the partner API key (observed live, mainnet,
- * 2026-12-17; not in the 1Click OpenAPI). Without 'sessionSent', sign the owner in with
- * authenticateConfidentialBalance and ask again; either way, waitForConfidentialSettlement
+ * 2026-12-17; not in the 1Click OpenAPI). With 'reauth', sign that account in with
+ * ensureConfidentialSession and ask again; either way, waitForConfidentialSettlement
  * confirms the operation from the balance. A {@link NoSuchElementError}, as the base status
  * contract declares.
  */
@@ -628,6 +698,30 @@ export class ConfidentialStatusUnavailableError extends NoSuchElementError {
      * @type {boolean}
      */
     this.sessionSent = options.sessionSent ?? false
+
+    /**
+     * The account that must sign in again, when the owner has no session that can be had without
+     * a signature: call ensureConfidentialSession() on its protocol and ask again. Undefined
+     * otherwise.
+     *
+     * @type {ConfidentialReauth | undefined}
+     */
+    this.reauth = options.reauth
+
+    /**
+     * For waitForCompletion stopped for a sign-in: the last status it read, if any. Undefined
+     * otherwise.
+     *
+     * @type {unknown}
+     */
+    this.progress = undefined
+
+    /**
+     * For waitForCompletion stopped for a sign-in: the call that resumes it. Undefined otherwise.
+     *
+     * @type {WaitResume | undefined}
+     */
+    this.resume = undefined
   }
 }
 

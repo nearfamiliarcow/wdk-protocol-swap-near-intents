@@ -17,6 +17,7 @@
 import { MS_PER_SECOND } from './constants.js'
 import { isIntegerString } from './quote-verification.js'
 import { asRecord, correlationIdOf } from './utils.js'
+import { supportIds, withSupport } from './support.js'
 
 /** @typedef {import('@tetherto/wdk-wallet/protocols').SwidgeStatus} SwidgeStatus */
 /** @typedef {import('@tetherto/wdk-wallet/protocols').SwidgeTransaction} SwidgeTransaction */
@@ -34,6 +35,7 @@ import { asRecord, correlationIdOf } from './utils.js'
  * @property {string} [depositMemo] - The deposit memo, if the quote had one.
  * @property {string | number} [fromChain] - The chain of the source transactions, if known.
  * @property {string | number} [toChain] - The chain of the destination transactions, if known.
+ * @property {string} supportUrl - The support page of a 'failed' status: the resolved 'supportUrl' option.
  */
 
 /** The 1Click statuses with a fixed WDK status (PENDING_DEPOSIT depends on the deadline). */
@@ -82,7 +84,7 @@ function toTransactions (hashes, chain, type) {
  * @param {number} now - The current time (ms since epoch).
  * @returns {NearIntentsSwidgeStatusResult} The WDK swidge status, with the raw 1Click status and the NEAR Intents specific fields.
  */
-export function toStatusResult (response, { depositAddress, depositMemo, fromChain, toChain }, now) {
+export function toStatusResult (response, { depositAddress, depositMemo, fromChain, toChain, supportUrl }, now) {
   const rawStatus = response.status
   const quoteResponse = asRecord(response.quoteResponse)
   const quote = asRecord(quoteResponse.quote)
@@ -126,6 +128,21 @@ export function toStatusResult (response, { depositAddress, depositMemo, fromCha
 
   // Not a 1Click status: derived here from PENDING_DEPOSIT and the quote deadline.
   if (status === 'expired') result.derived = true
+
+  // 1Click handles FAILED swaps by hand: give the caller what support needs.
+  if (status === 'failed') {
+    const id = depositMemo === undefined ? depositAddress : `${depositAddress}#${depositMemo}`
+    const hashes = [details.originChainTxHashes, details.destinationChainTxHashes].flatMap(list => Array.isArray(list) ? list.map(tx => asRecord(tx).hash) : [])
+    withSupport(result, `1Click reports the swidge '${id}' as FAILED.`, supportIds({
+      id,
+      quoteResponse,
+      correlationIds: [response.correlationId],
+      intentHashes: Array.isArray(details.intentHashes) ? details.intentHashes : [],
+      txHashes: [...hashes, ...(Array.isArray(details.nearTxHashes) ? details.nearTxHashes : [])],
+      rawStatus,
+      statusUpdatedAt: result.updatedAt
+    }, now), supportUrl)
+  }
 
   if (status === 'action-required') {
     // EXACT_INPUT needs the full amountIn; EXACT_OUTPUT and FLEX_INPUT need minAmountIn.

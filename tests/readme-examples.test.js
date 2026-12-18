@@ -38,6 +38,7 @@ import {
   DUMMY_EVM_OWNER_ADDRESS,
   EVM_ADDRESS,
   NEAR_RPC_URL,
+  NOW,
   balanceReads,
   evmSignedData,
   fetchInit,
@@ -89,6 +90,7 @@ import { track } from '../examples/status.js'
 import { explain } from '../examples/errors.js'
 import { reportOnChainHash } from '../examples/gasless.js'
 import { readConfidentialBalance, showOwner } from '../examples/confidential-balance.js'
+import { openPrivateBalance, withSignIn } from '../examples/keep-signed-in.js'
 import { shieldFromTron, shieldUsdt } from '../examples/shield.js'
 import { withdrawUsdt } from '../examples/withdraw.js'
 import { swapPrivately } from '../examples/private-swap.js'
@@ -893,7 +895,7 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
         expect(Buffer.from(nonce, 'base64').subarray(0, 9).toString('hex')).toBe(`5628f6c600${DUMMY_CURRENT_SALT}`)
       })
 
-      test('should rethrow an error that a sign-in does not fix', async () => {
+      test('should not sign again with a valid session, and pass a read error through', async () => {
         mockNetwork({ balances: () => jsonResponse({ message: 'dummy-unavailable' }, 404) })
         mockOwner()
         const nearIntents = keyless(new WalletAccountEvm())
@@ -907,6 +909,60 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
           message: '1Click API GET /v0/account/balances failed with HTTP 404: dummy-unavailable.'
         })
         expect(signMock).toHaveBeenCalledTimes(1)
+      })
+    })
+
+    describe('keeping the user signed in', () => {
+      const BALANCES = [
+        { token: 'nep141:usdt.tether-token.near', amount: 5_000_000n },
+        { token: 'nep141:arb-0xaf88d065e77c8cc2239327c5edb3a432268e5831.omft.near', amount: 1_250_000n }
+      ]
+
+      test('should sign in once when the screen first opens, then reuse and silently renew the session', async () => {
+        mockNetwork()
+        mockOwner()
+        process.env.NEAR_INTENTS_API_KEY = DUMMY_API_KEY
+        const nearIntents = await createNearIntents(SEED)
+
+        await expect(openPrivateBalance(nearIntents)).resolves.toEqual(BALANCES)
+        await expect(openPrivateBalance(nearIntents)).resolves.toEqual(BALANCES)
+        // Less than 10 minutes of the access token left: renewed with the refresh token.
+        jest.setSystemTime(NOW + 3_000_001)
+        await expect(openPrivateBalance(nearIntents)).resolves.toEqual(BALANCES)
+
+        expect(logMock.mock.calls).toEqual([
+          ['NEAR Confidential Balance session:', 'signed'],
+          ['NEAR Confidential Balance session:', 'cached'],
+          ['NEAR Confidential Balance session:', 'refreshed']
+        ])
+        expect(signMock).toHaveBeenCalledTimes(1)
+        expect(postedBodies(fetchMock, '/v0/auth/refresh')).toHaveLength(1)
+      })
+
+      test('should sign in on the reauth account and try once more when a call needs a new sign-in', async () => {
+        mockNetwork()
+        mockOwner()
+        process.env.NEAR_INTENTS_API_KEY = DUMMY_API_KEY
+        const nearIntents = await createNearIntents(SEED)
+
+        const balances = await withSignIn(nearIntents, () => nearIntents.getConfidentialBalances())
+
+        expect(balances).toEqual(BALANCES)
+        expect(signMock).toHaveBeenCalledTimes(1)
+        expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('/v0/account/balances'))).toHaveLength(1)
+      })
+
+      test('should pass through an error that a sign-in does not fix, without signing', async () => {
+        mockNetwork({ balances: () => jsonResponse({ message: 'dummy-unavailable' }, 404) })
+        mockOwner()
+        const nearIntents = keyless(new WalletAccountEvm())
+        await nearIntents.authenticateConfidentialBalance()
+        signMock.mockClear()
+
+        const promise = withSignIn(nearIntents, () => nearIntents.getConfidentialBalances())
+
+        await expect(promise).rejects.toMatchObject({ reason: 'NOT_FOUND' })
+        expect(signMock).not.toHaveBeenCalled()
       })
     })
 
@@ -1178,13 +1234,35 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
           debit: { token: NEAR_USDT_ASSET, expected: 2_000_000n, observed: 2_000_000n },
           credit: undefined,
           balances: [{ token: NEAR_USDT_ASSET, amount: 3_000_000n }, { token: ARB_USDC_ASSET, amount: 1_250_000n }],
-          reads: 1,
-          intentDeadline: JSON.parse(JSON.stringify(spendPayload(liveQuote, OWNER_ID))).deadline
+          reads: 1
         })
         // After the failed submission: one balance read, no status request and no second intent.
         expect(fetchMock.mock.calls.slice(-2).map(([url]) => url)).toEqual([`${DEFAULT_BASE_URL}/v0/submit-intent`, `${DEFAULT_BASE_URL}/v0/account/balances`])
         expect(postedBodies(fetchMock, '/v0/submit-intent')).toHaveLength(1)
         expect(signMock).toHaveBeenCalledTimes(2) // the sign-in, then the intent
+      })
+
+      test('should hand over the support ticket when the outcome is still unknown after the wait', async () => {
+        // The fixed clock moves 10 minutes on with every read, so the 600000 ms wait ends after one read.
+        const unchanged = balanceReads(FIXTURE_READ)
+        mockSpend({ submitIntent: () => jsonResponse({ message: 'dummy-internal-error' }, 500), balances: () => { jest.setSystemTime(Date.now() + 600_000); return unchanged() } })
+        const nearIntents = await createNearIntents(SEED)
+
+        const outcome = await withdrawUsdt(nearIntents, RECIPIENT, 2_000_000n)
+
+        expect(outcome).toMatchObject({ status: 'TIMEOUT', ticket: { url: 'https://near.com/support' } })
+        expect(outcome.ticket.text).toContain(`Swidge id: ${liveQuote.quote.depositAddress}`)
+        expect(outcome.ticket.text).toContain(`NEAR Confidential Balance owner id: ${OWNER_ID}`)
+      })
+
+      test("should report a spend 1Click rejected as 'NOT_EXECUTED' after one balance read", async () => {
+        mockSpend({ submitIntent: () => jsonResponse({ message: 'Signed intent simulation failed' }, 400), balances: balanceReads(FIXTURE_READ) })
+        const nearIntents = await createNearIntents(SEED)
+
+        const outcome = await withdrawUsdt(nearIntents, RECIPIENT, 2_000_000n)
+
+        expect(outcome).toMatchObject({ status: 'NOT_EXECUTED', operation: 'withdraw', reads: 1, debit: { observed: 0n } })
+        expect(postedBodies(fetchMock, '/v0/submit-intent')).toHaveLength(1)
       })
 
       test('should rethrow any other error of the withdraw', async () => {
