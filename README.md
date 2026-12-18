@@ -245,7 +245,7 @@ export function keyless (account) {
 - Override with `confidential` in the config or per call. The per-call value wins.
 - If 1Click refuses a confidential quote, the module throws `ConfidentialSwapError`. It never retries as public on its own. Nothing is sent.
 - Quotes and results have `confidential` (boolean) and `confidentiality` (`'basic'` or `'public'`).
-- Confidential swaps use the chain-to-chain path only. A balance held inside NEAR Intents is a separate feature: see [NEAR Confidential Balance](#near-confidential-balance-experimental).
+- Confidential swaps use the chain-to-chain path only. A balance held inside NEAR Intents is a separate feature: see [NEAR Confidential Balance](#near-confidential-balance).
 
 What it does not hide: confidentiality covers the settlement inside NEAR Intents. The deposit from your account to the deposit address and the payout to the recipient are normal public transactions on their chains. They can often be linked by amount and timing. Do not present a confidential swap as anonymous or unlinkable.
 
@@ -319,7 +319,7 @@ App fees must be whole bps with a non-empty recipient. The limits are in [Fees a
 | `reportDepositTransaction(id, txHash)` | Reports a deposit hash to 1Click later ([Deposit submit](https://docs.near-intents.org/api-reference/oneclick/submit-deposit-transaction-hash)). |
 | `getSupportedChains()`, `getSupportedTokens(options?)` | Live chains and tokens ([Tokens](https://docs.near-intents.org/api-reference/oneclick/get-supported-tokens)). |
 | `swap`, `bridge`, `quoteSwap`, `quoteBridge` | From the WDK base class. |
-| `getConfidentialAccountId()` | Owner id of the NEAR Confidential Balance: the configured owner's, else the account's. No request. See [NEAR Confidential Balance](#near-confidential-balance-experimental). |
+| `getConfidentialAccountId()` | Owner id of the NEAR Confidential Balance: the configured owner's, else the account's. No request. See [NEAR Confidential Balance](#near-confidential-balance). |
 | `authenticateConfidentialBalance()` | Signs a sign-in message with the account and opens a session. |
 | `ensureConfidentialSession({ minValidityMs? })` | Makes sure of the session: as is, renewed without a signature, or one sign-in. See [Keeping the user signed in](#keeping-the-user-signed-in). |
 | `getConfidentialBalances()` | Reads the NEAR Confidential Balance, fresh on every call. |
@@ -517,9 +517,11 @@ Nothing is sent if a check fails.
 - Memo: TON quotes come without a memo today. If a quote has one, a native TON send carries it as the text comment. Anywhere else the module throws `ValueError`.
 - Spend from a NEAR Confidential Balance: the balance is read fresh before the live quote, and the intent 1Click generates is checked field by field before the account signs it (see [Spend](#spend-withdraw-private-swap-and-private-send)).
 
-## NEAR Confidential Balance (experimental)
+## NEAR Confidential Balance
 
 A NEAR Confidential Balance is a balance held inside NEAR Intents for one owner. This release reads it (owner id, sign-in session, balance), funds it (shield, see below) and spends from it (withdraw to any wallet and chain, private swap inside the balance, and private send to another owner, see Spend). Moving it to a public NEAR Intents balance is not supported (see below). Background: [Confidential swaps](https://docs.near-intents.org/integration/distribution-channels/1click-api/quickstart/confidential-swaps) and [Authentication](https://docs.near-intents.org/integration/distribution-channels/1click-api/authentication) in the NEAR Intents docs.
+
+What ran on mainnet (with small amounts, from the separate harness described in [Live tests on mainnet](#live-tests-on-mainnet-waiver-of-wdk-m18), on 2026-12-17 and 2026-12-18): spends, swaps, withdraws and private sends, shields from Solana and Base, the one owner per wallet (`confidentialBalance.owner`), the owner lock with discovery (`resolveConfidentialOwner`), the 1Click status of shields and spends with the owner's session, and `waitForConfidentialSettlement`. Not run live yet: Bitcoin (dry quotes only), gasless and Tron owners, refunds and the session refresh and re-login path (both being tested now), and shields from other chains. See [Known limitations](#known-limitations).
 
 - One owner per wallet, if you set it: `confidentialBalance.owner` gives every chain's protocol the same owner, so shields from any chain land in one private balance (see [Choosing the owner](#choosing-the-owner)). Without it, the owner is the account you bound, so a wallet on two chains has two balances. The module signs only with the owner account's message signature, `account.sign(message)`, the same call as a "sign message" in your app. It never reads keys and takes no second signer.
 - Supported owners: EVM accounts including EVM 7702 gasless (`erc191`), Solana accounts including Solana gasless (`raw_ed25519`) and Tron accounts (`tip191`). ERC-4337 smart accounts, Tron gas-free accounts, gasless accounts of unknown packages, Bitcoin, TON and Aptos accounts are refused before any request: `UnsupportedOperationError` (or `ConfidentialSwapError` `CONFIDENTIAL_OWNER_UNSUPPORTED` from `getConfidentialBalances` and shields), whose message names the plain wallet to register instead (see [Gasless and smart accounts](#gasless-and-smart-accounts)).
@@ -542,12 +544,12 @@ const nearIntents = account.getSwidgeProtocol('near-intents') as NearIntentsSwid
 
 <!-- example: examples/confidential-balance.js -->
 ```js
-// Experimental. The owner id is the account's own address (EVM: lowercase). No request is sent.
+// The owner id is the account's own address (EVM: lowercase). No request is sent.
 export async function showOwner (nearIntents) {
   console.log('NEAR Confidential Balance owner:', await nearIntents.getConfidentialAccountId())
 }
 
-// Experimental. Reads the NEAR Confidential Balance. ensureConfidentialSession signs in only when
+// Reads the NEAR Confidential Balance. ensureConfidentialSession signs in only when
 // there is no session it can renew: a message signature in the wallet, no transaction, no funds move.
 export async function readConfidentialBalance (nearIntents) {
   await nearIntents.ensureConfidentialSession()
@@ -573,7 +575,7 @@ ensureConfidentialSession({ minValidityMs? })
 
 <!-- example: examples/keep-signed-in.js -->
 ```js
-// Experimental. When the private balance or history screen opens (a moment the app controls),
+// When the private balance or history screen opens (a moment the app controls),
 // make sure of the session: no request while it is valid, a silent renewal near its expiry, and
 // a wallet signature only when it cannot be renewed (signed out, or at most 30 days after the sign-in).
 export async function openPrivateBalance (ownerProtocol) {
@@ -582,7 +584,7 @@ export async function openPrivateBalance (ownerProtocol) {
   return ownerProtocol.getConfidentialBalances()
 }
 
-// Experimental. Any NEAR Confidential Balance call (a balance read, a status, a spend, a wait)
+// Any NEAR Confidential Balance call (a balance read, a status, a spend, a wait)
 // that needs a new sign-in throws an error with 'reauth': the account that must sign. Ask the
 // user, sign in on the protocol of that account (ownerProtocol), and try once more. A wait that
 // stopped this way carries 'progress' and 'resume' (the same call and arguments).
@@ -632,7 +634,7 @@ import NearIntentsSwidgeProtocol, { resolveConfidentialOwner } from '@defuse-pro
 const CHAINS = ['ethereum', 'solana', 'tron']
 const SOL_USDT = 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB' // USDT on Solana
 
-// Experimental. One private balance for the whole wallet, with an owner that never changes on its
+// One private balance for the whole wallet, with an owner that never changes on its
 // own. 'savedRecord' is the ownerRecord your app stored on an earlier run, or undefined on the
 // first run, after a reinstall or on a new device: then each candidate owner signs in once (a
 // message signature, no gas) and the one that already holds funds is kept. Store the returned
@@ -652,7 +654,7 @@ export async function createPrivateWallet (seedPhrase, savedRecord) {
   return { wdk, owner, ownerRecord, otherBalances }
 }
 
-// Experimental. Merges another private balance of the wallet (an entry of otherBalances) into the
+// Merges another private balance of the wallet (an entry of otherBalances) into the
 // owner's: one private send per token, signed by the account that owns that balance.
 export async function mergeIntoOwner (wdk, owner, other) {
   const from = new NearIntentsSwidgeProtocol(await wdk.getAccount(other.blockchain, other.index), { apiKey: process.env.NEAR_INTENTS_API_KEY })
@@ -667,7 +669,7 @@ export async function mergeIntoOwner (wdk, owner, other) {
   return sends
 }
 
-// Experimental. The owner account signs in once; the Solana account then shows the same private
+// The owner account signs in once; the Solana account then shows the same private
 // address and balance, and quotes a move of its USDT into that balance. Only the owner account
 // spends: a spend from the Solana protocol throws CONFIDENTIAL_NOT_OWNER.
 export async function moveToPrivateFromSolana (wdk, owner, amount) {
@@ -742,7 +744,7 @@ Rules:
 const USDT = '0xdAC17F958D2ee523a2206206994597C13D831ec7' // USDT on Ethereum
 const TRON_USDT = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t' // USDT on Tron
 
-// Experimental. Shields USDT from the account's own chain into its NEAR Confidential Balance.
+// Shields USDT from the account's own chain into its NEAR Confidential Balance.
 // The deposit is a normal token transfer with the usual balance checks. Needs a partner key.
 export async function shieldUsdt (nearIntents, amount) {
   // Sign in first: the quote carries the session, and the balance reads need it.
@@ -756,7 +758,7 @@ export async function shieldUsdt (nearIntents, amount) {
   return { status, balances } // 'SETTLED' once credited, else 'TIMEOUT'
 }
 
-// Experimental. Another account of your app pays the shield: here its Tron account sends USDT to
+// Another account of your app pays the shield: here its Tron account sends USDT to
 // the deposit address. The NEAR Confidential Balance belongs to the account behind nearIntents,
 // which only signs in to read its balance. Pay the deposit address once.
 export async function shieldFromTron (nearIntents, tronAccount, amount) {
@@ -819,7 +821,7 @@ import {
 const BALANCE_USDT = 'nep141:usdt.tether-token.near' // USDT as getConfidentialBalances() reports it
 const ARB_USDT0 = '0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9' // USDT0 on Arbitrum
 
-// Experimental. Withdraws USDT from the NEAR Confidential Balance to any wallet, here as USDT0 on
+// Withdraws USDT from the NEAR Confidential Balance to any wallet, here as USDT0 on
 // Arbitrum. The account signs one intent (a wallet message signature) and sends no transaction.
 export async function withdrawUsdt (nearIntents, recipient, amount) {
   await nearIntents.ensureConfidentialSession() // the balance is read before the quote
@@ -856,7 +858,7 @@ export async function withdrawUsdt (nearIntents, recipient, amount) {
 const BALANCE_USDT = 'nep141:usdt.tether-token.near' // USDT on NEAR
 const BALANCE_USDC = 'nep141:17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6ad2011e36133a1' // USDC on NEAR
 
-// Experimental. Swaps USDT to USDC inside the NEAR Confidential Balance: one signed intent, no
+// Swaps USDT to USDC inside the NEAR Confidential Balance: one signed intent, no
 // transaction, nothing leaves the balance. Refunds also go back into the balance.
 export async function swapPrivately (nearIntents, amount) {
   await nearIntents.ensureConfidentialSession()
@@ -890,7 +892,7 @@ A private send moves a token from this account's NEAR Confidential Balance into 
 ```js
 const BALANCE_USDT = 'nep141:usdt.tether-token.near' // USDT as getConfidentialBalances() reports it
 
-// Experimental. Sends USDT from this account's NEAR Confidential Balance into another owner's.
+// Sends USDT from this account's NEAR Confidential Balance into another owner's.
 // 'recipientId' is the recipient's owner id: '0x...' with its EIP-55 checksum (EVM or Tron
 // owner) or 64 hex characters (Solana owner), not a chain address. A wrong id loses the funds:
 // confirm it with the recipient. One signed intent, no transaction; the token stays the same.
@@ -942,7 +944,7 @@ The module does not move funds from the NEAR Confidential Balance into a public 
 Two ways to move USDT from one chain to another, both with `swidge`:
 
 - Option A, the default recommendation: one confidential swap, `swidge({ fromToken, toToken, toChain, recipient, fromTokenAmount, confidential: true })`. One quote, one deposit, no sign-in and no intent. It ships today and works without a NEAR Confidential Balance. The deposit on chain A and the payout on chain B are public and close in time and amount, so an observer can often pair them.
-- Option B, through the NEAR Confidential Balance (experimental): shield on chain A (`toConfidentialBalance: true`), and later withdraw on chain B (`fromConfidentialBalance: true`). The funds wait in the balance, so the payout can come at another time, in other amounts and to another chain, which makes the pairing harder. What it costs you extra: the fees of a second quote, a sign-in message and an intent signed with the owner account, and the owner id named on `intents.near` by the shield. The deposit and the payout are still public.
+- Option B, through the NEAR Confidential Balance: shield on chain A (`toConfidentialBalance: true`), and later withdraw on chain B (`fromConfidentialBalance: true`). The funds wait in the balance, so the payout can come at another time, in other amounts and to another chain, which makes the pairing harder. What it costs you extra: the fees of a second quote, a sign-in message and an intent signed with the owner account, and the owner id named on `intents.near` by the shield. The deposit and the payout are still public.
 
 Use option A unless the time gap is worth those extras. Fees: the quote shows them, for each quote.
 
@@ -966,7 +968,7 @@ export async function bridgeNow (nearIntents, recipient, amount) {
   return nearIntents.waitForCompletion(result.id)
 }
 
-// Option B, step 1 (experimental): shield USDT on Ethereum into the NEAR Confidential Balance.
+// Option B, step 1: shield USDT on Ethereum into the NEAR Confidential Balance.
 export async function shieldOnEthereum (nearIntents, amount) {
   await nearIntents.ensureConfidentialSession()
   const before = await nearIntents.getConfidentialBalances()
@@ -975,7 +977,7 @@ export async function shieldOnEthereum (nearIntents, amount) {
   return nearIntents.waitForConfidentialSettlement(result, { before }) // the balance confirms the shield
 }
 
-// Option B, step 2, later and in any amount (experimental): withdraw from the balance to
+// Option B, step 2, later and in any amount: withdraw from the balance to
 // Arbitrum. Costs the fees of a second quote and one more signed intent.
 export async function withdrawOnArbitrum (nearIntents, recipient, amount) {
   await nearIntents.ensureConfidentialSession()
@@ -1135,11 +1137,14 @@ A rejection is not uncertain: `ConfidentialSwapError` `CONFIDENTIAL_SUBMIT_REJEC
 
 ## Known limitations
 
-- No fork or testnet run of the main flow: 1Click has no testnet and cannot run on a fork.
-- Bitcoin as a source or a destination: blocked while 1Click's Bitcoin quote signatures do not verify (see "Chains"). No funds move.
-- Untested against live 1Click:
+- No fork or testnet run of the main flow: NEAR Intents and 1Click have no testnet, and a fork cannot run the 1Click relay. The live tests ran on mainnet from a separate harness (see [Live tests on mainnet](#live-tests-on-mainnet-waiver-of-wdk-m18)).
+- Bitcoin as a source or a destination: blocked while 1Click's Bitcoin quote signatures do not verify (see "Chains"). It was run as a dry quote only. No funds move.
+- Not run against live 1Click yet:
+  - Gasless owners and Tron owners of a NEAR Confidential Balance.
   - That 1Click accepts `reportDepositTransaction` for ERC-4337 and Tron gas-free deposits.
-  - How 1Click lists the refund transaction in the status. The module labels transactions by chain side only: `source` or `destination`.
+  - Refunds, including how 1Click lists the refund transaction in the status (being tested now). The module labels transactions by chain side only: `source` or `destination`.
+  - The session refresh and re-login path of [Keeping the user signed in](#keeping-the-user-signed-in) (being tested now).
+  - Shields from chains other than Solana and Base.
 - Memo deposits: the module sends no `depositMode`, so 1Click uses `SIMPLE`. A source that 1Click accepts only with memo deposits is answered with `Incorrect depositMode`, which throws `OneClickRequestError` saying memo deposit chains are not supported.
 - Fee-on-transfer tokens: the 1Click token list does not mark them, so the module cannot detect them. Such a token delivers less than `amountIn`. For exact-in and exact-out that is an incomplete deposit, then a refund. Do not use them as the source token.
 - Tron and TON: the network fee estimate may miss the extra cost of the first transfer to a new deposit address.
@@ -1153,9 +1158,9 @@ A rejection is not uncertain: `ConfidentialSwapError` `CONFIDENTIAL_SUBMIT_REJEC
 - Address checks: EVM addresses are not checked for the EIP-55 checksum. A private send recipient is the exception: a `0x` owner id must carry its EIP-55 checksum (see Private send). Bitcoin is mainnet only. Aptos needs the long form (`0x` and 64 hex characters). Other destination chains get a basic format check, and 1Click checks the rest.
 - Not supported: limit orders, [reusable deposit addresses](https://docs.near-intents.org/integration/distribution-channels/1click-api/reusable-deposit-addresses) (authorized partners only), shielding to another owner's NEAR Confidential Balance, a swap into another owner's balance (a private send keeps the token), `FLEX_INPUT` spends and a max. spend on `quoteSwidge`, moving the balance to the public NEAR Intents balance (`toIntentsBalance` throws), `ANY_INPUT`, NEAR Intents accounts as recipient or refund address.
 - The 1Click status of shields and spends needs the owner's session next to the API key. This is observed live (mainnet, 2026-12-17) but not in the 1Click OpenAPI, and 1Click has been asked to document it and confirm it is stable. Without a session, a status read fails with `ConfidentialStatusUnavailableError`, and a status read never signs a new session. The balance check (`waitForConfidentialSettlement`) does not depend on the status, but other moves of the same token can blur it. `GET /v0/account/history` stays invite-only (HTTP 403) and the module does not use it.
-- NEAR Confidential Balance (experimental): only partly tested against live 1Click (mainnet tests from 2026-12-17; no spend signed yet). The account family is detected from the wallet class name, so a wrapper class must keep the `WalletAccountEvm`, `WalletAccountSolana` or `WalletAccountTron` name prefix. The owner rule for gasless and smart accounts was checked in the published wallet code (Solana gasless 1.0.0-beta.10, EVM 7702 gasless 1.0.0-beta.16, Tron gas-free 1.0.0-beta.16, ERC-4337 1.0.0-beta.30); no gasless owner has signed in on mainnet yet. An EVM 7702 gasless account is told apart from an ERC-4337 account by its `delegationAddress` setting.
-- Shield (experimental): whether 1Click needs the session token on a shield quote is not confirmed; the module sends it when the account has a valid session. Which assets 1Click shields is not published; a refused asset throws `OneClickRequestError`. Shield amounts and timing are public (see [Shield](#shield)).
-- Spend (experimental): the intent 1Click generates is checked against the shape the near.com app accepts; no live spend has been signed yet. The verifying contract is accepted as `intents.near` or `intents.far` until a live test shows which one 1Click uses (pin it earlier with `verifyingContracts`). 1Click dates the spend intent 72 hours after the requested deadline (seen on mainnet; the docs allow up to 96 hours), so the intent lifetime cap is 96 hours and `maxQuoteAgeMs` keeps the price fresh. A signed intent whose outcome is unknown can still run until `intentDeadline`. The spend lock is per process, not across devices. A spend quote with a deposit memo is refused (`QuoteVerificationError` `INVALID_RESPONSE`), since the signed transfer carries no memo of the module's.
+- NEAR Confidential Balance: what ran on mainnet (2026-12-17 and 2026-12-18) and what did not is listed at the top of [NEAR Confidential Balance](#near-confidential-balance). The account family is detected from the wallet class name, so a wrapper class must keep the `WalletAccountEvm`, `WalletAccountSolana` or `WalletAccountTron` name prefix. The owner rule for gasless and smart accounts was checked in the published wallet code (Solana gasless 1.0.0-beta.10, EVM 7702 gasless 1.0.0-beta.16, Tron gas-free 1.0.0-beta.16, ERC-4337 1.0.0-beta.30); no gasless or Tron owner has run on mainnet yet. An EVM 7702 gasless account is told apart from an ERC-4337 account by its `delegationAddress` setting.
+- Shield: whether 1Click needs the session token on a shield quote is not confirmed; the module sends it when the account has a valid session. Which assets 1Click shields is not published; a refused asset throws `OneClickRequestError`. Shield amounts and timing are public (see [Shield](#shield)).
+- Spend: the intent 1Click generates is checked against the shape the near.com app accepts; live spends ran on mainnet (2026-12-17 and 2026-12-18). The verifying contract is accepted as `intents.near` or `intents.far` by default; the spend intent inspected on mainnet (2026-12-17) named `intents.far`, and you can pin it with `verifyingContracts: ['intents.far']`. 1Click dates the spend intent 72 hours after the requested deadline (seen on mainnet; the docs allow up to 96 hours), so the intent lifetime cap is 96 hours and `maxQuoteAgeMs` keeps the price fresh. A signed intent whose outcome is unknown can still run until `intentDeadline`. The spend lock is per process, not across devices. A spend quote with a deposit memo is refused (`QuoteVerificationError` `INVALID_RESPONSE`), since the signed transfer carries no memo of the module's.
 
 ## Disposal and state
 
@@ -1203,6 +1208,24 @@ Caveats for these commands:
 - Bundlers: the package is plain ESM with explicit `.js` imports. A bundler for a Bare or React Native target must honour the `bare` export condition (or alias the package to `bare.js`); one that picks `default` gets the Node entry without the Bare runtime globals. Web and Node bundlers use `default` (`index.js`) and need a global `fetch`, `AbortController` and `TextEncoder`.
 - Credentials: never put a real 1Click key or seed phrase in the repository or in a `.env` file you commit. `.env.example` lists every variable the examples read, with empty secrets. Read the key from your host's config (see "Get a 1Click partner key").
 - Real funds: none of these commands sends a transaction or a live quote. The examples in this README do send real funds when you run them with a funded wallet.
+
+### Live tests on mainnet (waiver of WDK M18)
+
+The WDK review rule M18 asks for the main flow to run on a fork at a known block, or on an automated live testnet, and never on mainnet. This module cannot meet it: NEAR Intents and 1Click have no testnet, and a fork cannot run the 1Click relay, so a deposit on a fork is never swapped. The live tests therefore run on mainnet with small amounts, from a separate harness outside this package. The harness is not published with the package and is not run by `npm test` or CI. This waiver is a question to Tether, open in `REVIEW-WDK.md` ("Cannot comply").
+
+What the harness covered:
+
+- Runs T0 to T25 on 2026-12-17 and C1 to C7 on 2026-12-18.
+- Ran on mainnet: spends, swaps, withdraws and private sends from the NEAR Confidential Balance, shields from Solana and Base, the one owner per wallet (`confidentialBalance.owner`), the owner lock with discovery (`resolveConfidentialOwner`), the 1Click status of shields and spends with the owner's session, and `waitForConfidentialSettlement`.
+- Not run live yet: Bitcoin (dry quotes only), gasless and Tron owners, refunds and the session refresh and re-login path (both being tested now).
+
+Safety rules of the harness:
+
+- Small amounts only, under spending caps.
+- One quote, one send: each live quote's deposit address is paid once.
+- A live quote (`POST /v0/quote` with `dry: false`) is never retried: each one creates a deposit address.
+
+The package's own tests (`npm test`, `test:bare`, `test:bare-packed`) use fakes only: a fake 1Click behind an injected `fetch` and fake wallet accounts that sign with throwaway keys. They need no network, no key and no funds.
 
 ## Support
 

@@ -30,7 +30,7 @@ export async function bridgeNow (nearIntents, recipient, amount) {
   return nearIntents.waitForCompletion(result.id)
 }
 
-// Option B, step 1 (experimental): shield USDT on Ethereum into the NEAR Confidential Balance.
+// Option B, step 1: shield USDT on Ethereum into the NEAR Confidential Balance.
 export async function shieldOnEthereum (nearIntents, amount) {
   await nearIntents.ensureConfidentialSession()
   const before = await nearIntents.getConfidentialBalances()
@@ -39,7 +39,7 @@ export async function shieldOnEthereum (nearIntents, amount) {
   return nearIntents.waitForConfidentialSettlement(result, { before }) // the balance confirms the shield
 }
 
-// Option B, step 2, later and in any amount (experimental): withdraw from the balance to
+// Option B, step 2, later and in any amount: withdraw from the balance to
 // Arbitrum. Costs the fees of a second quote and one more signed intent.
 export async function withdrawOnArbitrum (nearIntents, recipient, amount) {
   await nearIntents.ensureConfidentialSession()

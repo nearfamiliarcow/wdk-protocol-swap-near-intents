@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Experimental. When the private balance or history screen opens (a moment the app controls),
+// When the private balance or history screen opens (a moment the app controls),
 // make sure of the session: no request while it is valid, a silent renewal near its expiry, and
 // a wallet signature only when it cannot be renewed (signed out, or at most 30 days after the sign-in).
 export async function openPrivateBalance (ownerProtocol) {
@@ -21,7 +21,7 @@ export async function openPrivateBalance (ownerProtocol) {
   return ownerProtocol.getConfidentialBalances()
 }
 
-// Experimental. Any NEAR Confidential Balance call (a balance read, a status, a spend, a wait)
+// Any NEAR Confidential Balance call (a balance read, a status, a spend, a wait)
 // that needs a new sign-in throws an error with 'reauth': the account that must sign. Ask the
 // user, sign in on the protocol of that account (ownerProtocol), and try once more. A wait that
 // stopped this way carries 'progress' and 'resume' (the same call and arguments).

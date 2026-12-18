@@ -22,7 +22,7 @@ import {
 const BALANCE_USDT = 'nep141:usdt.tether-token.near' // USDT as getConfidentialBalances() reports it
 const ARB_USDT0 = '0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9' // USDT0 on Arbitrum
 
-// Experimental. Withdraws USDT from the NEAR Confidential Balance to any wallet, here as USDT0 on
+// Withdraws USDT from the NEAR Confidential Balance to any wallet, here as USDT0 on
 // Arbitrum. The account signs one intent (a wallet message signature) and sends no transaction.
 export async function withdrawUsdt (nearIntents, recipient, amount) {
   await nearIntents.ensureConfidentialSession() // the balance is read before the quote

@@ -12,12 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Experimental. The owner id is the account's own address (EVM: lowercase). No request is sent.
+// The owner id is the account's own address (EVM: lowercase). No request is sent.
 export async function showOwner (nearIntents) {
   console.log('NEAR Confidential Balance owner:', await nearIntents.getConfidentialAccountId())
 }
 
-// Experimental. Reads the NEAR Confidential Balance. ensureConfidentialSession signs in only when
+// Reads the NEAR Confidential Balance. ensureConfidentialSession signs in only when
 // there is no session it can renew: a message signature in the wallet, no transaction, no funds move.
 export async function readConfidentialBalance (nearIntents) {
   await nearIntents.ensureConfidentialSession()

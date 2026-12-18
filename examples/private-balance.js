@@ -21,7 +21,7 @@ import NearIntentsSwidgeProtocol, { resolveConfidentialOwner } from '@defuse-pro
 const CHAINS = ['ethereum', 'solana', 'tron']
 const SOL_USDT = 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB' // USDT on Solana
 
-// Experimental. One private balance for the whole wallet, with an owner that never changes on its
+// One private balance for the whole wallet, with an owner that never changes on its
 // own. 'savedRecord' is the ownerRecord your app stored on an earlier run, or undefined on the
 // first run, after a reinstall or on a new device: then each candidate owner signs in once (a
 // message signature, no gas) and the one that already holds funds is kept. Store the returned
@@ -41,7 +41,7 @@ export async function createPrivateWallet (seedPhrase, savedRecord) {
   return { wdk, owner, ownerRecord, otherBalances }
 }
 
-// Experimental. Merges another private balance of the wallet (an entry of otherBalances) into the
+// Merges another private balance of the wallet (an entry of otherBalances) into the
 // owner's: one private send per token, signed by the account that owns that balance.
 export async function mergeIntoOwner (wdk, owner, other) {
   const from = new NearIntentsSwidgeProtocol(await wdk.getAccount(other.blockchain, other.index), { apiKey: process.env.NEAR_INTENTS_API_KEY })
@@ -56,7 +56,7 @@ export async function mergeIntoOwner (wdk, owner, other) {
   return sends
 }
 
-// Experimental. The owner account signs in once; the Solana account then shows the same private
+// The owner account signs in once; the Solana account then shows the same private
 // address and balance, and quotes a move of its USDT into that balance. Only the owner account
 // spends: a spend from the Solana protocol throws CONFIDENTIAL_NOT_OWNER.
 export async function moveToPrivateFromSolana (wdk, owner, amount) {
