@@ -333,16 +333,20 @@ export function contractAuth ({ signedData }, currentSalt = DUMMY_CURRENT_SALT) 
 /** The access token the fake 1Click refresh issues (POST /v0/auth/refresh). */
 export const REFRESHED_ACCESS_TOKEN = 'dummy-refreshed-access-token-eyJhbGciOiJFUzI1NiJ9.e30.bmV3'
 
+/** The lifetime of a renewed access token, in seconds: 15 minutes, as measured on mainnet 2026-12-18. */
+export const REFRESHED_EXPIRES_IN = 900
+
 /**
- * The fake 1Click refresh (POST /v0/auth/refresh): the refresh token of the sign-in fixture gets
- * REFRESHED_ACCESS_TOKEN for 3600 s (RefreshResponseDto); any other gets HTTP 401, as the
- * OpenAPI documents for an invalid or expired refresh token.
+ * The fake 1Click refresh (POST /v0/auth/refresh), shaped like the live answer of 2026-12-18:
+ * the refresh token of the sign-in fixture gets HTTP 201 with exactly REFRESHED_ACCESS_TOKEN and
+ * an expiresIn of 900 s (RefreshResponseDto; the refresh token is not rotated); any other gets
+ * HTTP 401 'invalid refresh token'.
  */
 export function contractRefresh ({ refreshToken }) {
   if (refreshToken !== loadFixture('confidential/auth-response.json').refreshToken) {
-    return jsonResponse({ message: 'Invalid or expired refresh token' }, 401)
+    return jsonResponse({ message: 'invalid refresh token' }, 401)
   }
-  return { accessToken: REFRESHED_ACCESS_TOKEN, expiresIn: 3600 }
+  return jsonResponse({ accessToken: REFRESHED_ACCESS_TOKEN, expiresIn: REFRESHED_EXPIRES_IN }, 201)
 }
 
 /**
