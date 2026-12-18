@@ -641,6 +641,19 @@ Brief: Tyler's message of 2026-12-17 (module change approved; lock approved; gas
 
 Open for Tyler: no gasless owner has signed in on mainnet; discovery looks at account index 0 only (plus the `owner` choice); discovery prompts once per candidate on a hardware wallet (hence `discover: false`).
 
+## Rejected spends, tracking, support path (branch fix/tracking-errors, 2026-12-18)
+
+Brief: Tyler's message of 2026-12-18 (module change approved). Supersedes F6 above (exact-message rejection) and the T7 rule "keep `INTENT_OUTCOME_UNKNOWN` for a 400".
+
+| Item | Status | Evidence | Test |
+|---|---|---|---|
+| 1 Rejected spends | done | `mapSubmitError`: 400, 401, 422 to `CONFIDENTIAL_SUBMIT_REJECTED` (`outcome: 'rejected'`), everything else `INTENT_OUTCOME_UNKNOWN` (`outcome: 'unknown'`); `CONFIDENTIAL_SIGNATURE_REJECTED` folded in (CHANGELOG); settlement wait `NOT_EXECUTED` after one read, `unexpectedAfterRejection` on a change | confidential-spend > the submission; > waitForConfidentialSettlement of a spend > of a failed submission; readme-examples > spend |
+| 2 Tracking audit | done | GET retries on 408, 429 (Retry-After), 5xx, timeout, network error already in the client (status and balance tests); new: the wait's `signal` reaches reads in flight and the retry backoff (`linkSignals`), a `cacheSession: false` wait signs once (`openReadSession`); expiry mid-wait is a typed error, never a signature; 404 grace for public ids, none for confidential; malformed bodies fail closed; all seven OpenAPI statuses mapped (API-SPEC 3.5 table) | swidge-status > abort, FAILED, timeout, REFUNDED; confidential-shield > confirming the shield (abort in flight and in backoff, expiry mid-wait, one session with `cacheSession: false`) |
+| 3 Support path | done | `https://near.com/support` (near.com "Contact support"; the docs have none, they point integrators to `https://t.me/near_intents`); `support` and `supportText()` on every uncertain outcome; README "When something is uncertain"; API-SPEC 6.6 | swidge > wallet errors; swidge-status > FAILED and timeout; confidential-spend > support path; public-helpers > support URL |
+| Tests fail before | done | the new tests run against the previous `src/` (scratch copy in the ignored `tmp/`): every new rule test fails | full CI |
+
+Open for Tyler: (a) `state` is an alias of `status` on settlement outcomes because the brief named `state`; keep both or drop one. (b) HTTP 401 of submit-intent counts as rejected (OpenAPI: "API key or JWT token is invalid", a refusal before the intent is read); say if it should stay unknown. (c) `https://near.com/support` is a topic picker, not a ticket form; an integrator may want its own support URL (a config option is a small change). (d) 1Click has no refund transaction field: a `refunded` status reports the amount and reason only. (e) A status whose quote names another deposit address than the one asked for is not refused yet (a fail-closed check would need fixture changes across the tests).
+
 ## Intent deadline fix (branch fix/nonce-salt, 2026-12-17)
 
 Live bug from the mainnet run T4 (`../triage-T4-intent-deadline.md`, brief `../intent-deadline-fix-brief.md`): every NEAR Confidential Balance spend failed before signing with `CONFIDENTIAL_INTENT_REJECTED`, because 1Click dates the spend intent at the quote deadline, which for a CONFIDENTIAL_INTENTS deposit is the requested deadline plus 72 hours, and the 10-minute `maxIntentLifetimeMs` cap (max 1 hour) refused it. Nothing was signed. Decisions by Tyler, items 1 to 6 of the brief.

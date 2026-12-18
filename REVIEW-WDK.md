@@ -396,6 +396,26 @@ For reviewers. Branch fix/status-session. A read-only harness probe (no quote, n
 
 Checks: the new status tests assert the Bearer header on `/v0/status`, which the code before the fix never sent. `npm run test:coverage`: 1342 passed (1326 before), 99.47% lines, 97.68% branches (thresholds 99 / 94). `npm run lint`, `npm run check:types`, `npm run test:bare` and `npm run test:bare-packed` pass. No independent skill pass has been run on this branch. No live call.
 
+## Rejected spends, tracking audit, support path (branch fix/tracking-errors, 2026-12-18)
+
+For reviewers. Approved by Tyler 2026-12-18. Supersedes the T7 row of "Mainnet findings" above and the last row of "status needs the owner session": Tyler overruled the rule "a `PENDING_DEPOSIT` after a refused spend is not a never executes: keep `INTENT_OUTCOME_UNKNOWN`".
+
+| Change | Where |
+|---|---|
+| HTTP 400, 401 or 422 from submit-intent, any message, is `ConfidentialSwapError` `CONFIDENTIAL_SUBMIT_REJECTED`, `outcome: 'rejected'` (not executed, will not execute, nothing spent, new quote safe), with the 1Click `status`, `apiMessage`, `correlationId` and the `IntentErrorDetails`. Replaces `CONFIDENTIAL_SIGNATURE_REJECTED` (removed; renamed in the CHANGELOG). 5xx, other statuses, timeouts, network errors and malformed answers stay `INTENT_OUTCOME_UNKNOWN`, `outcome: 'unknown'`. | `src/confidential-spend.js` (`mapSubmitError`), `src/errors.js`, `types/src/errors.d.ts` |
+| `waitForConfidentialSettlement(rejected error)`: one read, `NOT_EXECUTED` if nothing moved, else `unexpectedAfterRejection` plus the support path and the usual wait. Outcomes gain `state`. | `src/near-intents-swidge-protocol.js`, `types/src/near-intents-swidge-protocol.d.ts` |
+| Support path: `support` and non-enumerable `supportText()` on every uncertain outcome; `NEAR_INTENTS_SUPPORT_URL` exported. Public ids only. | `src/support.js`, `types/src/support.d.ts`, `src/status.js`, `src/wallet-errors.js` |
+| Tracking: the wait's `signal` reaches the status and balance reads and the retry backoff; a `cacheSession: false` settlement wait signs once, not per poll. | `src/one-click-client.js` (`linkSignals`), `src/confidential-balance.js` (`openReadSession`) |
+
+WDK rules checked on every changed file:
+
+- Errors (E1 to E5): no new error class. `waitForCompletion` still throws `TimeoutError` (declared), with extra fields. `swidge` throws the same classes (`ConfidentialSwapError` and `ProviderError` are declared `ProviderError`s); a wallet `ProviderError` of the send passes through as the same instance, with `outcome` and `support` added (it was already given `id` and `depositAddress`). The client's new "aborted by the caller" `OneClickApiError` is reachable only from the waits, which turn it into `WaitAbortedError`. The `cacheSession: false` session of a settlement wait throws only the sign-in errors its `@throws` already lists.
+- JSDoc (R1 to R35): every new function and private method has a description, `@param`, `@returns`, `@throws` where it throws; aliases instead of inline `import(...)` (R11); `supportText` is documented as not enumerable.
+- `.d.ts` (TD1 to TD9): hand-edited with the JSDoc; new `types/src/support.d.ts`; `NEAR_INTENTS_SUPPORT_URL` exported from `index.js`, `bare.js` (via `export *`) and `types/index.d.ts`; `npm run check:types` compiles `tests/types/usage.ts`, which uses every new type.
+- Tests (R1 to R11): public API only, `fetch` and the wallet mocked; each new rule has a test that fails on the code before the change (verified by running the new tests against the previous commit's `src/` in an ignored scratch copy: 62 failures, every new rule test among them; the rest are existing tests whose messages changed). The REFUNDED and INCOMPLETE-then-REFUNDED tests pass before and after: that mapping already worked; they guard it.
+
+Checks: `npm run test:coverage` 1474 passed, 99.48% lines, 97.68% branches (thresholds 99 / 94). `npm run lint`, `npm run check:types`, `npm run test:bare` and `npm run test:bare-packed` pass. No independent skill pass by other reviewers yet. No live 1Click call; network reads were near.com and docs.near-intents.org pages only (support URL search).
+
 ## Cannot comply
 
 These rules cannot be met without breaking a hard safety rule. The safety rule is kept; each item goes to Tether as a question.

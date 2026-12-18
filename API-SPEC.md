@@ -43,7 +43,8 @@ It does not describe how the module is built. Anything not listed here is not pu
 | `ConfidentialStatusUnavailableError`, `ConfidentialSwapError`, `OneClickApiError`, `OneClickRequestError`, `QuoteAlreadyUsedError`, `QuoteExpiredError`, `QuoteVerificationError`, `WaitAbortedError` | error classes | 6 |
 | `QuoteVerificationErrorReason`, `ConfidentialSwapErrorReason`, `NearIntentsErrorReason` | reason enums (value and type) | 6 |
 | `verifyQuoteSignature`, `DEFAULT_QUOTE_SIGNING_PUBLIC_KEY`, `isValidAddress`, `resolveConfidentialOwner` | helpers | 8, 11.1.1 |
-| Module typedefs (sections 5 and 11) and error option types (section 6) | types | 5, 6, 11 |
+| `NEAR_INTENTS_SUPPORT_URL` (`'https://near.com/support'`) | constant | 6.6 |
+| Module typedefs (sections 5 and 11), error option types (section 6) and `SupportInfo`, `SupportIds`, `SupportDetails`, `SubmitOutcome`, `ConfidentialSettlementState` | types | 5, 6, 11 |
 | WDK classes, enums and types | re-exports | 9 |
 
 ## 3. Class `NearIntentsSwidgeProtocol`
@@ -199,19 +200,19 @@ Throws:
 | `ConfidentialSwapError` | `CONFIDENTIAL_SESSION_REQUIRED` | `toConfidentialBalance` is set and 1Click requires user authentication for the quote. Nothing is sent. |
 | `ConfidentialSwapError` | `CONFIDENTIAL_SESSION_REQUIRED`, `CONFIDENTIAL_SESSION_EXPIRED`, `CONFIDENTIAL_AUTH_REJECTED` | `fromConfidentialBalance` is set and the balance cannot be read with a valid session (`CONFIDENTIAL_AUTH_REJECTED` with `cacheSession: false` only), or 1Click refuses the session on the live quote. Nothing is quoted or signed. |
 | `ConfidentialSwapError` | `CONFIDENTIAL_INTENT_REJECTED` | `fromConfidentialBalance` is set and the intent 1Click generated is not exactly the expected transfer (section 11.11). Nothing is signed; the deposit address stays marked used. |
-| `ConfidentialSwapError` | `CONFIDENTIAL_SIGNATURE_REJECTED` | `fromConfidentialBalance` is set and 1Click refuses the signed intent with HTTP 400 or 401 and exactly `signature verification failed`, `Signature verification failed`, `invalid nonce` or `timestamp validation failed`. 1Click reports it as not executed. Has `id`, `depositAddress` and `intentDeadline`; the signed intent stays valid until `intentDeadline`, so check the balance first (with the owner signed in, `getSwidgeStatus` is a second check, section 11.16) and never sign a second intent for the quote (section 11.10). |
+| `ConfidentialSwapError` | `CONFIDENTIAL_SUBMIT_REJECTED` | `fromConfidentialBalance` is set and 1Click rejects the signed intent before publishing it: HTTP 400, 401 or 422, any message (mainnet T7: HTTP 400 `Signed intent simulation failed`). `outcome: 'rejected'`: not executed, will not execute, nothing spent; a new quote is safe. Has the `IntentErrorDetails` and the 1Click `status`, `apiMessage` and `correlationId`. `waitForConfidentialSettlement(error)` returns `NOT_EXECUTED` after one read (section 11.10). |
 | `SwidgeError` | `SPEND_IN_PROGRESS` | `fromConfidentialBalance` is set and another spend from the same NEAR Confidential Balance (same owner id) is in progress in this process. No request. |
 | `QuoteVerificationError` | `INVALID_RESPONSE` | `fromConfidentialBalance` is set and the live quote has a deposit memo. Nothing is signed. |
 | `QuoteExpiredError` | `QUOTE_EXPIRED`, `QUOTE_STALE` | The quote is past its deadline or older than `maxQuoteAgeMs` (for a spend, checked again after generate-intent, before the signature). Nothing is sent. |
 | `QuoteAlreadyUsedError` | `QUOTE_ALREADY_USED` | A deposit was already sent (or, for a spend, an intent prepared) to this deposit address in this process. Nothing is sent. |
 | `OneClickApiError` (a `ProviderError`) | see 6.3 | The 1Click API fails (for a spend: the balance read, the quote or generate-intent; nothing is signed). |
-| `ProviderError` | `INTENT_OUTCOME_UNKNOWN` | `fromConfidentialBalance` is set and the submission of the signed intent fails in a way that does not tell whether 1Click executed it: a timeout, a network error, any other HTTP status (a 5xx, or an HTTP 400 or 422 refusal without a documented message, such as `Signed intent simulation failed`, whose message says 1Click refused it) or a malformed answer (`cause`). Has `id`, `depositAddress`, `intentDeadline`, `correlationId`, `quoteResponse` and `confidentialBalanceBefore` (`IntentErrorDetails`); 1Click may still execute the intent until `intentDeadline`. Pass the error to `waitForConfidentialSettlement`. |
+| `ProviderError` | `INTENT_OUTCOME_UNKNOWN` | `fromConfidentialBalance` is set and the submission of the signed intent fails in a way that does not tell whether 1Click executed it: a timeout, a network error, a 5xx or any HTTP status other than 400, 401 and 422, or a malformed answer (`cause`). `outcome: 'unknown'`. Has `id`, `depositAddress`, `intentDeadline`, `correlationId`, `quoteResponse`, `confidentialBalanceBefore` (`IntentErrorDetails`), `support` and `supportText()` (section 6.6); 1Click may still execute the intent until `intentDeadline`. Pass the error to `waitForConfidentialSettlement`; if it stays unresolved, open a ticket at `https://near.com/support`. |
 | `ProviderError` | `INTENT_SIGN_FAILED` | `fromConfidentialBalance` is set and the wallet fails to sign the intent, or returns a signature in an unexpected format. Nothing is submitted. |
 | `ProviderError` | `NONCE_SALT_READ_FAILED` | `fromConfidentialBalance` is set with `cacheSession: false` and without `nonceSalt`, and the sign-in of the balance read cannot read the current salt of `intents.near` (11.2). Nothing is signed or quoted. |
 | `ProviderError` | `QUOTE_PROVIDER_ERROR` | The `quoteProvider` throws. |
 | `ProviderError` | `CHAIN_ID_READ_FAILED` | An EVM account's provider fails to return its chain id. |
 | `ProviderError` | `BALANCE_READ_FAILED`, `NETWORK_FEE_ESTIMATE_FAILED` | The wallet fails to read a balance or estimate the network fee with an error that is not a WDK error (`cause`), or returns no fee estimate. WDK errors the base contract declares pass through unchanged. |
-| `ProviderError` | `DEPOSIT_OUTCOME_UNKNOWN` | The deposit send fails with an error that does not tell whether it was broadcast (for example a timeout), or with a wallet error that cannot carry `id` and `depositAddress` (a frozen error, kept as `cause`). Has `id` and `depositAddress`. |
+| `ProviderError` | `DEPOSIT_OUTCOME_UNKNOWN` | The deposit send fails with an error that does not tell whether it was broadcast (for example a timeout), or with a wallet error that cannot carry `id` and `depositAddress` (a frozen error, kept as `cause`). Has `id`, `depositAddress`, `outcome: 'unknown'`, `support` and `supportText()` (section 6.6). A wallet `ProviderError` of the deposit send passes through with the same fields. |
 | `ProviderRequiredError` | | The wallet account is not connected to a provider (passed through). |
 | `SwidgeError` | `COULD_NOT_MET_THRESHOLD` | The quoted minimum output is below `minAmountOut`. |
 | `SwidgeError` | `INSUFFICIENT_TOKEN_BALANCE` | The token balance does not cover the input; for a spend, the fresh read of the NEAR Confidential Balance holds less than the input (no quote is requested). |
@@ -274,19 +275,22 @@ NEAR Confidential Balance shields and spends: 1Click shows their status only wit
 
 Returns: `Promise<NearIntentsSwidgeStatusResult>`.
 
-Status mapping (1Click status to `status`):
+Status mapping (1Click status to `status`). The 1Click OpenAPI (`GetExecutionStatusResponse.status`, the copy of 2026-12-17) lists exactly these seven values; `rawStatus` always keeps the 1Click value.
 
-| 1Click status | `status` |
-|---|---|
-| `PENDING_DEPOSIT` | `pending`; `expired` once the quote deadline has passed (with `derived: true`, `rawStatus` stays `PENDING_DEPOSIT`) |
-| `KNOWN_DEPOSIT_TX`, `PROCESSING` | `pending` |
-| `INCOMPLETE_DEPOSIT` | `action-required`, with `actionRequired` (shortfall, deadline, deposit address) |
-| `SUCCESS` | `completed` |
-| `REFUNDED` | `refunded` |
-| `FAILED` | `failed` |
-| any other value | `pending` |
+| 1Click status | `status` | Final for `waitForCompletion` | What the result carries |
+|---|---|---|---|
+| `PENDING_DEPOSIT` | `pending`; `expired` once the quote deadline has passed (`derived: true`) | `expired` only | The quote fields. For a spend 1Click rejected (T7), `PENDING_DEPOSIT` is what stays. |
+| `KNOWN_DEPOSIT_TX` | `pending` | no | The deposit transaction, if listed. |
+| `PROCESSING` | `pending` | no | The transactions so far. |
+| `INCOMPLETE_DEPOSIT` | `action-required` | returns by default (`returnOnActionRequired`) | `actionRequired`: `requiredAmount`, `depositedAmount`, `shortfall`, `deadline`, `depositAddress`, `depositMemo`. Top up the shortfall before the deadline, or 1Click refunds the deposit. The module never tops up on its own. |
+| `SUCCESS` | `completed` | yes | The source and destination transactions. |
+| `REFUNDED` | `refunded` | yes | `refundedAmount` (base units of the origin asset) and `refundReason` when 1Click gives them (`DEPOSIT_BELOW_MIN_AMOUNT_IN` derived for a FLEX_INPUT deposit below `minAmountIn` refunded without a reason). 1Click has no refund transaction field: a refund transfer, if listed, is in the origin-chain transactions; a spend's refund goes back into the balance. |
+| `FAILED` | `failed` | yes | `support` and `supportText()` (section 6.6): 1Click handles failed swaps by hand ("Deposits with a FAILED status are currently handled manually", NEAR Intents FAQ). |
+| any other value | `pending` | no (until `timeoutMs`) | `rawStatus` with the new value. Never read as final. |
 
-The base statuses `cancelled`, `refund-pending` and `partial` are never returned. `expired` is the only derived status; it is not a 1Click state. The module never tops up an incomplete deposit on its own.
+The base statuses `cancelled`, `refund-pending` and `partial` are never returned. `expired` is the only derived status; it is not a 1Click state. A live underpaid deposit shows `INCOMPLETE_DEPOSIT`, then `REFUNDED` once 1Click refunds it (`waitForCompletion` with `returnOnActionRequired: false` follows it to `refunded`).
+
+Transport: the status request is a GET, retried by the client on HTTP 408, 429 (honouring `Retry-After`, at most 5 s) and 5xx, a timeout or a network error, `retries` times with exponential backoff from `retryDelayMs`. A body that is not JSON, or has no string `status`, is `OneClickApiError` `INVALID_RESPONSE` (fail closed: never a status). Nothing is ever resubmitted from a status read.
 
 Throws:
 
@@ -315,8 +319,11 @@ Returns: `Promise<NearIntentsSwidgeStatusResult>`, the last polled status: a fin
 Behaviour contract:
 
 - An unknown id counts as pending for `notFoundGraceMs`, since 1Click may not have seen the deposit yet. A `ConfidentialStatusUnavailableError` (a shield or spend without a usable session, section 3.5) is thrown at once, without the grace; with the owner's session, a shield or spend is polled like a public swap.
-- Transient API failures (network errors, timeouts, HTTP 429 and 5xx) are polled through until `timeoutMs`. Any other API error is thrown at once.
+- Transient API failures (network errors, timeouts, HTTP 429 and 5xx) are retried by the client with backoff, then polled through until `timeoutMs`. Any other API error (a 401, a malformed body) is thrown at once.
+- `signal` also ends a status request in flight and its retry backoff: the wait throws `WaitAbortedError` at once, without waiting for `timeoutMs` of the client.
+- A shield or spend is read with the owner's cached session, looked up on every poll (a sign-in during the wait is picked up). The wait never signs: an expired or refused session ends it with `ConfidentialStatusUnavailableError`.
 - `onStatus` is called with every polled status. An error it throws stops the wait with that error.
+- On timeout, the `TimeoutError` carries `support` and `supportText()` (section 6.6) with the id and the last status read.
 
 Throws:
 
@@ -324,7 +331,7 @@ Throws:
 |---|---|---|
 | `ValueError` | | The id is empty or blank, or has a memo separator with an empty address or memo. |
 | `ValueError` | | `intervalMs`, `timeoutMs` or `notFoundGraceMs` is not a non-negative integer. |
-| `TimeoutError` | | The swidge is not final after `timeoutMs`. |
+| `TimeoutError` | | The swidge is not final after `timeoutMs`. Has `support` and `supportText()`; the message says to check again, then open a ticket at `https://near.com/support`. |
 | `NoSuchElementError` | | 1Click still does not know the id after `notFoundGraceMs`. |
 | `ConfidentialStatusUnavailableError` (a `NoSuchElementError`) | | At once when 1Click gives no status for a shield or spend; sign the owner in, or use `waitForConfidentialSettlement`. |
 | `OneClickApiError` (a `ProviderError`) | see 6.3 | The 1Click API fails with a non-transient error. |
@@ -634,6 +641,8 @@ Base fields (`SwidgeStatusResult`): `status: SwidgeStatus` (one of `pending`, `a
 | `refundedAmount` | `bigint` (optional) | The amount refunded, if reported. |
 | `refundReason` | `string` (optional) | The 1Click refund reason, or `'DEPOSIT_BELOW_MIN_AMOUNT_IN'` for a FLEX_INPUT deposit below `minAmountIn` refunded without a reason. |
 | `actionRequired` | `NearIntentsActionRequired` (optional) | Set when `status` is `action-required`. |
+| `support` | `SupportInfo` (optional) | Set when `status` is `failed` (section 6.6). |
+| `supportText` | `() => string` (optional, not enumerable) | With `support`: the plain ticket body. |
 
 `NearIntentsActionRequired`:
 
@@ -706,7 +715,7 @@ All module errors extend WDK error classes, so callers can branch on the WDK par
 | `QuoteVerificationError` | `ProviderError` | `QuoteVerificationErrorReason` | `correlationId?` |
 | `QuoteExpiredError` | `ProviderError` | `QUOTE_EXPIRED` (past the deadline), `QUOTE_STALE` (older than `maxQuoteAgeMs`) | `correlationId?` |
 | `QuoteAlreadyUsedError` | `ProviderError` | `QUOTE_ALREADY_USED` | `correlationId?` |
-| `ConfidentialSwapError` | `ProviderError` | `ConfidentialSwapErrorReason` | `method?`, `path?`, `status?`, `correlationId?`, `body?`, `apiMessage?` |
+| `ConfidentialSwapError` | `ProviderError` | `ConfidentialSwapErrorReason` | `method?`, `path?`, `status?`, `correlationId?`, `body?`, `apiMessage?`; with `CONFIDENTIAL_SUBMIT_REJECTED` also `outcome: 'rejected'` and the `IntentErrorDetails` (6.5) |
 | `WaitAbortedError` | `WdkError` | none | `cause`: the signal's reason |
 | `ConfidentialStatusUnavailableError` | `NoSuchElementError` | none | `id`: the shield or spend 1Click gave no status for; `sessionSent`: whether the owner's session went with the request; the 1Click details of the 404, 403 or 401 (`method`, `path`, `status`, `correlationId?`, `body?`, `apiMessage?`); `cause`: the `OneClickApiError` |
 
@@ -739,7 +748,7 @@ No error message, field or `body` ever contains the API key, a NEAR Confidential
 | `OWNER_MISMATCH` | `'CONFIDENTIAL_OWNER_MISMATCH'` | `resolveConfidentialOwner` with `stored`: the wallet's account at the record's family and index derives another owner id (another seed or wallet). Nothing signed or sent; no fallback (11.1.2). |
 | `QUOTE_PROVIDER_UNSUPPORTED` | `'CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED'` | A shield or a spend was requested with a `quoteProvider`, which never receives the session token. |
 | `INTENT_REJECTED` | `'CONFIDENTIAL_INTENT_REJECTED'` | The intent 1Click generated for a spend is not exactly the expected transfer; the module refused to sign it (section 11.11). |
-| `SIGNATURE_REJECTED` | `'CONFIDENTIAL_SIGNATURE_REJECTED'` | 1Click refused the signed intent of a spend: a failed signature verification, an invalid nonce or a failed timestamp validation. Not executed. |
+| `SUBMIT_REJECTED` | `'CONFIDENTIAL_SUBMIT_REJECTED'` | 1Click rejected the signed intent of a spend before publishing it (HTTP 400, 401 or 422). `outcome: 'rejected'`: not executed, will not execute, nothing spent. Replaces `CONFIDENTIAL_SIGNATURE_REJECTED` (2026-12-18). Not to be confused with `CONFIDENTIAL_INTENT_REJECTED`, the module's own refusal to sign. |
 
 `NearIntentsErrorReason` (read-only object and union type, keys equal values): every reason the module sets on the errors it throws or returns, besides the WDK enums and the two enums above:
 
@@ -792,7 +801,7 @@ Every method throws only the errors its base `SwidgeProtocol` definition declare
 | Method | Base contract declares | Module subclasses and reasons thrown under it |
 |---|---|---|
 | `quoteSwidge` | `ReadOnlyAccountRequiredError`, `ValueError`, `InvalidTokenError`, `ProviderRequiredError`, `ProviderError`, `SwidgeError` | `ValueError`: `OneClickRequestError`. `ProviderError`: `OneClickApiError`, `QuoteVerificationError`, `ConfidentialSwapError` (a shield's refusals included: `UnsupportedOperationError` is not declared here, so an unsupported owner is `CONFIDENTIAL_OWNER_UNSUPPORTED`), reasons from `NearIntentsErrorReason`. `SwidgeError`: `COULD_NOT_MET_THRESHOLD`, `INSUFFICIENT_BALANCE`, `INSUFFICIENT_TOKEN_BALANCE`, `POLICY_VIOLATION`, `ACCOUNT_DISPOSED`, `NETWORK_FEE_ESTIMATE_FAILED`. |
-| `swidge` | `AccountRequiredError`, `DisposalError`, `ValueError`, `InvalidTokenError`, `ProviderRequiredError`, `ProviderError`, `SwidgeError`, `MaximumFeeExceededError` | As `quoteSwidge`, plus `QuoteExpiredError`, `QuoteAlreadyUsedError`, `ProviderError` `DEPOSIT_OUTCOME_UNKNOWN`, `SwidgeError` `DEPOSIT_SEND_FAILED`; for a spend `ConfidentialSwapError` `CONFIDENTIAL_INTENT_REJECTED` and `CONFIDENTIAL_SIGNATURE_REJECTED`, `ProviderError` `INTENT_OUTCOME_UNKNOWN` and `INTENT_SIGN_FAILED`, and the balance read's errors (all `ProviderError`, `SwidgeError`, `DisposalError` or `AccountRequiredError`). |
+| `swidge` | `AccountRequiredError`, `DisposalError`, `ValueError`, `InvalidTokenError`, `ProviderRequiredError`, `ProviderError`, `SwidgeError`, `MaximumFeeExceededError` | As `quoteSwidge`, plus `QuoteExpiredError`, `QuoteAlreadyUsedError`, `ProviderError` `DEPOSIT_OUTCOME_UNKNOWN`, `SwidgeError` `DEPOSIT_SEND_FAILED`; for a spend `ConfidentialSwapError` `CONFIDENTIAL_INTENT_REJECTED` and `CONFIDENTIAL_SUBMIT_REJECTED`, `ProviderError` `INTENT_OUTCOME_UNKNOWN` and `INTENT_SIGN_FAILED`, and the balance read's errors (all `ProviderError`, `SwidgeError`, `DisposalError` or `AccountRequiredError`). |
 | `getSwidgeStatus` | `ValueError`, `NoSuchElementError`, `ProviderRequiredError`, `ProviderError` | `NoSuchElementError`: `ConfidentialStatusUnavailableError`. `ProviderError`: `OneClickApiError`. |
 | `getSupportedChains` | `ProviderRequiredError`, `ProviderError` | `ProviderError`: `OneClickApiError`. |
 | `getSupportedTokens` | `ProviderRequiredError`, `ProviderError` | `ProviderError`: `OneClickApiError`, reasons `CHAIN_ID_READ_FAILED`, `UNSUPPORTED_CHAIN`, `UNSUPPORTED_TOKEN`. |
@@ -809,7 +818,7 @@ Methods with no base definition (module additions):
 | `authenticateConfidentialBalance` | `AccountRequiredError`, `DisposalError`, `UnsupportedOperationError`, `SwidgeError` (`POLICY_VIOLATION`), `ProviderError` (`INTENT_SIGN_FAILED`, `NONCE_SALT_READ_FAILED`), `ConfidentialSwapError` (`CONFIDENTIAL_AUTH_REJECTED`, `CONFIDENTIAL_NOT_OWNER`), `OneClickApiError`. |
 | `getConfidentialBalances` | `ConfidentialSwapError` (`CONFIDENTIAL_OWNER_UNSUPPORTED`, `CONFIDENTIAL_SESSION_REQUIRED`, `CONFIDENTIAL_SESSION_EXPIRED`, `CONFIDENTIAL_NOT_OWNER`), `DisposalError`, `OneClickApiError`; with `cacheSession: false` also the sign-in errors of `authenticateConfidentialBalance`. |
 | `resolveConfidentialOwner` (function) | `ValueError`, `ConfidentialSwapError` (`CONFIDENTIAL_OWNER_UNSUPPORTED`, `CONFIDENTIAL_OWNER_MISMATCH`), `DisposalError` and other WDK errors of the wallet (unchanged), `ProviderError` (`OWNER_READ_FAILED`); with discovery, also the errors of `authenticateConfidentialBalance` and `getConfidentialBalances`, unchanged. |
-| `waitForConfidentialSettlement` | `ValueError`, `ReadOnlyAccountRequiredError`, `UnsupportedOperationError`, `WaitAbortedError`, and the errors of `getConfidentialBalances` (a transient `OneClickApiError` only if no read succeeded before `timeoutMs`). Never `TimeoutError`: a timeout is the `TIMEOUT` outcome. |
+| `waitForConfidentialSettlement` | `ValueError`, `ReadOnlyAccountRequiredError`, `UnsupportedOperationError`, `WaitAbortedError`, and the errors of `getConfidentialBalances` (a transient `OneClickApiError` only if no read succeeded before `timeoutMs`). Never `TimeoutError`: a timeout is the `TIMEOUT` outcome, which carries the support path. |
 | `createShieldDeposit` | `ReadOnlyAccountRequiredError`, `DisposalError`, `ValueError` (incl. `OneClickRequestError`), `InvalidTokenError`, `ConfidentialSwapError` (`CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED`, `CONFIDENTIAL_AUTHENTICATION_REQUIRED`, `CONFIDENTIAL_OWNER_UNSUPPORTED`, `CONFIDENTIAL_SESSION_REQUIRED`), `QuoteVerificationError`, `QuoteExpiredError`, `QuoteAlreadyUsedError`, `OneClickApiError`. |
 | `clearConfidentialSession` | none. |
 
@@ -823,8 +832,28 @@ Errors raised after the deposit send started (`SwidgeError` `DEPOSIT_SEND_FAILED
 |---|---|---|
 | `id` | `string` | The swidge id (pass to `getSwidgeStatus`; for a shield, 1Click shows the status only with the owner's session, see section 11.16). |
 | `depositAddress` | `string` | The deposit address of the quote. |
+| `outcome` | `'unknown'` (optional) | `DEPOSIT_OUTCOME_UNKNOWN` (or a wallet `ProviderError` of the send) only: the deposit may have been broadcast. |
+| `support`, `supportText()` | `SupportInfo`, `() => string` (optional) | With `outcome` only (section 6.6). |
 
-`IntentErrorDetails`: errors raised after a spend's signed intent was submitted (`ConfidentialSwapError` `CONFIDENTIAL_SIGNATURE_REJECTED`, `ProviderError` `INTENT_OUTCOME_UNKNOWN`) carry `id` and `depositAddress` as above, `intentDeadline: string` (the payload deadline as the payload writes it, RFC 3339 UTC: until then 1Click can still execute the signed intent; both messages name it), and `INTENT_OUTCOME_UNKNOWN` also `correlationId?: string` (of the failed submission, else of the generated intent). `CONFIDENTIAL_SIGNATURE_REJECTED` has the 1Click error's `correlationId` through the `ConfidentialSwapError` fields. Both carry `quoteResponse: OneClickQuoteResponse` (the verified quote of the spend) and `confidentialBalanceBefore: ConfidentialBalanceEntry[]` (the origin and destination amounts of the balance read before the live quote), as a spend result does, so the error itself is a `ConfidentialSettlementTarget` (11.2, `waitForConfidentialSettlement`). Added after mainnet T7 (2026-12-17): before, a caller whose spend threw had no result to confirm.
+`IntentErrorDetails`: errors raised after a spend's signed intent was submitted (`ConfidentialSwapError` `CONFIDENTIAL_SUBMIT_REJECTED`, `ProviderError` `INTENT_OUTCOME_UNKNOWN`) carry `outcome: 'rejected' | 'unknown'` (`SubmitOutcome`), `id` and `depositAddress` as above, `intentDeadline: string` (the payload deadline as the payload writes it, RFC 3339 UTC), and `INTENT_OUTCOME_UNKNOWN` also `correlationId?: string` (of the failed submission, else of the generated intent), `support` and `supportText()` (section 6.6). `CONFIDENTIAL_SUBMIT_REJECTED` has the 1Click error's `status`, `apiMessage` and `correlationId` through the `ConfidentialSwapError` fields, and no support path (the outcome is known). Both carry `quoteResponse: OneClickQuoteResponse` (the verified quote of the spend) and `confidentialBalanceBefore: ConfidentialBalanceEntry[]` (the origin and destination amounts of the balance read before the live quote), as a spend result does, so the error itself is a `ConfidentialSettlementTarget` (11.2, `waitForConfidentialSettlement`). Added after mainnet T7 (2026-12-17): before, a caller whose spend threw had no result to confirm.
+
+### 6.6 Support path for uncertain outcomes
+
+Support page: `https://near.com/support` (exported as `NEAR_INTENTS_SUPPORT_URL`), the "Contact support" link of near.com (footer and FAQ, read 2026-12-18; topics include Deposits, Swaps and Withdrawals). The NEAR Intents docs (docs.near-intents.org) name no support page or ticket form; their "Going live" page points integrators to the Telegram community `https://t.me/near_intents`.
+
+Carried by every outcome the module cannot settle on its own:
+
+| Where | When |
+|---|---|
+| `ProviderError` `INTENT_OUTCOME_UNKNOWN` (`outcome: 'unknown'`) | A spend's submission failed without telling whether 1Click executed it. |
+| `ProviderError` `DEPOSIT_OUTCOME_UNKNOWN`, or a wallet `ProviderError` of the deposit send (`outcome: 'unknown'`) | The deposit may have been broadcast. |
+| `NearIntentsSwidgeStatusResult` with `status: 'failed'` | 1Click reports `FAILED`. |
+| `TimeoutError` of `waitForCompletion` | The swidge is not final after `timeoutMs`. |
+| `ConfidentialSettlement` with `status: 'TIMEOUT'`, or with `unexpectedAfterRejection` | The balance did not show the change in time, or moved after a rejection. |
+
+Fields: `support: SupportInfo` (enumerable) and `supportText(): string` (a non-enumerable method, so spreads and serialisation carry only the data). `SupportInfo`: `{ url: string, summary: string, ids: SupportIds }`. `SupportIds`: `swidgeId?`, `depositAddress?`, `depositMemo?`, `correlationIds: string[]` (quote, intent, submission, status; oldest first, no repeats), `quoteCorrelationId?` (identifies the quote), `ownerId?` (shields and spends), `intentHashes: string[]`, `txHashes: string[]`, `rawStatus?`, `quoteTimestamp?`, `quoteDeadline?`, `intentDeadline?`, `statusUpdatedAt?`, `reportedAt` (all strings). Only public identifiers: never an API key, an access token, a quote or intent signature, or a balance. `supportText()` renders a plain ticket body: a header line, the summary, then one `Label: value` line per known id.
+
+The message of each error says: check again with `waitForConfidentialSettlement` or `getSwidgeStatus` (the deposit errors: `getSwidgeStatus` or `waitForCompletion`); if it is still unresolved, open a ticket at `https://near.com/support` with the text of `supportText()`. The module never contacts support itself. A certain outcome (`CONFIDENTIAL_SUBMIT_REJECTED`, `DEPOSIT_SEND_FAILED`, `NOT_EXECUTED`, a plain `SETTLED`, `completed`, `refunded`) has no support path.
 
 ## 7. Safety guarantees
 
@@ -1095,11 +1124,11 @@ Drops the bound account's session, for every protocol instance of that account. 
 waitForConfidentialSettlement (result: ConfidentialSettlementTarget, options?: ConfidentialSettlementOptions): Promise<ConfidentialSettlement>
 ```
 
-Confirms a shield or spend by the bound account's NEAR Confidential Balance, independently of the 1Click status (which 1Click shows only with the owner's session and does not document for these quotes, 11.16). Reads the balance like `getConfidentialBalances` every `intervalMs` and compares it with the read from before the operation, until the change the verified quote of `result` implies is seen, or until `timeoutMs`. Only reads: nothing is quoted, signed or sent, on any path.
+Confirms a shield or spend by the bound account's NEAR Confidential Balance, independently of the 1Click status (which 1Click shows only with the owner's session and does not document for these quotes, 11.16). Reads the balance like `getConfidentialBalances` every `intervalMs` and compares it with the read from before the operation, until the change the verified quote of `result` implies is seen, or until `timeoutMs`. Only reads: nothing is quoted or sent, on any path, and nothing is signed except the one session of a `cacheSession: false` wait.
 
 | Parameter | Type | Description |
 |---|---|---|
-| `result` | `ConfidentialSettlementTarget` (`NearIntentsSwidgeResult \| ShieldDeposit \| IntentErrorDetails`) | The `swidge` result of a shield (`toConfidentialBalance`) or spend (`fromConfidentialBalance`), the `createShieldDeposit` result, or the error of a spend whose signed intent was submitted (`CONFIDENTIAL_SIGNATURE_REJECTED`, `INTENT_OUTCOME_UNKNOWN`). Its `quoteResponse` says what must change. |
+| `result` | `ConfidentialSettlementTarget` (`NearIntentsSwidgeResult \| ShieldDeposit \| IntentErrorDetails`) | The `swidge` result of a shield (`toConfidentialBalance`) or spend (`fromConfidentialBalance`), the `createShieldDeposit` result, or the error of a spend whose signed intent was submitted (`CONFIDENTIAL_SUBMIT_REJECTED`, `INTENT_OUTCOME_UNKNOWN`). Its `quoteResponse` says what must change. |
 | `options` | `ConfidentialSettlementOptions` | `before`, `intervalMs`, `timeoutMs`, `signal` (section 11.3). |
 
 What settles (`expected` in the outcome):
@@ -1115,8 +1144,11 @@ Behaviour contract:
 
 - `before` defaults to `result.confidentialBalanceBefore` (set on spend results). A shield has none: read `getConfidentialBalances()` before `swidge` or before paying the shield deposit, and pass it.
 - A token missing from a read counts as 0. Other credits or debits of the same tokens between the two reads change the comparison; the module cannot tell them apart.
-- Transient 1Click failures of a read (network error, timeout, HTTP 429, 5xx) are polled through until `timeoutMs`; any other error is thrown at once (for example `CONFIDENTIAL_SESSION_EXPIRED`: sign in again and call again with the same `result`, the comparison still holds).
-- `timeoutMs` 0 reads once. The outcome is `TIMEOUT` with the last read when the change is not seen in time: the operation may be pending, refunded or failed. It is never resent.
+- Transient 1Click failures of a read (network error, timeout, HTTP 429, 5xx) are retried by the client with backoff, then polled through until `timeoutMs`; any other error is thrown at once (for example `CONFIDENTIAL_SESSION_EXPIRED`: sign in again and call again with the same `result`, the comparison still holds). A malformed balance body is `OneClickApiError` `INVALID_RESPONSE`, thrown at once (fail closed).
+- Sessions: each poll reads the cached session afresh, like `getConfidentialBalances`, so a sign-in during the wait is picked up. The wait never signs in a poll: a session that expires mid-wait, or that 1Click refuses (401), ends it with `CONFIDENTIAL_SESSION_EXPIRED`. With `cacheSession: false`, the wait signs one session before its first read (after the account checks) and uses that token for every poll; it is not cached.
+- `signal` ends the wait before the first request, during a sleep, during a read in flight and during the client's retry backoff (`WaitAbortedError`).
+- Rejected spend (`result` is a `ConfidentialSwapError` `CONFIDENTIAL_SUBMIT_REJECTED`): the first successful read decides. No change of the spend's tokens (debit and credit observed 0): `NOT_EXECUTED`, returned at once, no waiting. A change (which should not happen): `unexpectedAfterRejection: true` and the support path on the outcome, and the wait goes on as for any spend (`SETTLED` or `TIMEOUT`).
+- `timeoutMs` 0 reads once. The outcome is `TIMEOUT` with the last read when the change is not seen in time: the operation may be pending, refunded or failed. It is never resent. `TIMEOUT` carries `support` and `supportText()` (6.6).
 
 Returns `ConfidentialSettlement` (11.3).
 
@@ -1252,7 +1284,10 @@ Returns: `Promise<ShieldDeposit>`, the deposit to pay.
 
 | Field | Type | Description |
 |---|---|---|
-| `status` | `'SETTLED' \| 'TIMEOUT'` | `SETTLED` once every expected change is seen; `TIMEOUT` if not after `timeoutMs`. |
+| `status` | `ConfidentialSettlementState` (`'SETTLED' \| 'TIMEOUT' \| 'NOT_EXECUTED'`) | `SETTLED` once every expected change is seen; `TIMEOUT` if not after `timeoutMs`; `NOT_EXECUTED` for a rejected spend whose first read shows no change. |
+| `state` | `ConfidentialSettlementState` | The same value as `status`. |
+| `unexpectedAfterRejection` | `true` (optional) | A rejected spend whose balance changed anyway. |
+| `support`, `supportText()` | `SupportInfo`, `() => string` (optional) | On `TIMEOUT` and with `unexpectedAfterRejection` (6.6). |
 | `operation` | `ConfidentialOperation` | The kind of operation. |
 | `id` | `string` | The swidge id of `result`. |
 | `debit` | `ConfidentialBalanceChange` (optional) | The debit of the origin token, for a spend. |
@@ -1381,13 +1416,12 @@ After the signature:
 
 | Outcome | Error | Meaning |
 |---|---|---|
-| HTTP 400 or 401 with a message that is exactly `signature verification failed`, `Signature verification failed`, `invalid nonce` or `timestamp validation failed` | `ConfidentialSwapError` `CONFIDENTIAL_SIGNATURE_REJECTED`, with `id`, `depositAddress`, `intentDeadline`, `quoteResponse`, `confidentialBalanceBefore`, the 1Click details and the 1Click error as `cause` | 1Click reports the intent as not executed, but the signed intent stays valid until `intentDeadline` and only 1Click can submit it. Confirm from the balance first anyway (`waitForConfidentialSettlement(error)`; with the owner signed in, `getSwidgeStatus` is a second check), and never sign a second intent for the same quote; request a new quote once the balance shows the spend did not happen, or after `intentDeadline`. |
-| HTTP 400 or 422 with any other message (mainnet T7: HTTP 400 `Signed intent simulation failed`) | `ProviderError` `INTENT_OUTCOME_UNKNOWN`, as below; the message says 1Click refused the intent with that status, that execution is unlikely, and that 1Click does not document that a refused intent can never execute | As below. |
-| Timeout, network error, any other HTTP status (every 5xx) or message (one that only contains a documented message included), or a 2xx without `intentHash` | `ProviderError` `INTENT_OUTCOME_UNKNOWN`, with `id`, `depositAddress`, `intentDeadline`, `correlationId`, `quoteResponse`, `confidentialBalanceBefore` and the original error as `cause` | The intent may have been executed, or may still be until `intentDeadline`. Confirm from the balance before a new quote (`waitForConfidentialSettlement(error)`; with the owner signed in, `getSwidgeStatus` is a second check): a second spend can execute next to the first. |
+| HTTP 400, 401 or 422, any message (mainnet T7: HTTP 400 `Signed intent simulation failed`) | `ConfidentialSwapError` `CONFIDENTIAL_SUBMIT_REJECTED`, `outcome: 'rejected'`, with `id`, `depositAddress`, `intentDeadline`, `quoteResponse`, `confidentialBalanceBefore`, the 1Click `status`, `apiMessage`, `correlationId` and `body`, and the 1Click error as `cause`. Message: "1Click rejected the signed intent (HTTP <status>: <message>, correlationId: <id>): it was not executed and will not execute, and nothing was spent. It is safe to get a new quote; this one is marked used." | 1Click rejected the intent before publishing it. Get a new quote. `waitForConfidentialSettlement(error)` confirms it with one balance read (`NOT_EXECUTED`). |
+| Timeout, network error, a 5xx or any other HTTP status (403, 404, 409, 429 included), or a 2xx without `intentHash` or not JSON | `ProviderError` `INTENT_OUTCOME_UNKNOWN`, `outcome: 'unknown'`, with `id`, `depositAddress`, `intentDeadline`, `correlationId`, `quoteResponse`, `confidentialBalanceBefore`, `support`, `supportText()` and the original error as `cause` | The intent may have been executed, or may still be until `intentDeadline`. Check again before a new quote (`waitForConfidentialSettlement(error)`; with the owner signed in, `getSwidgeStatus`): a second spend can execute next to the first. If it stays unresolved, open a ticket at `https://near.com/support` with `error.supportText()` (6.6). |
 
-Neither is retried, and the module never signs the same quote twice.
+Neither is retried, and the module never signs the same quote twice. The deposit address stays marked used either way: a rejected spend gets a new quote and a new deposit address, never the old one.
 
-Why the exact match: the messages and statuses are the ones the 1Click docs and OpenAPI spec give (the signed-data docs list the three lowercase messages; the OpenAPI spec gives `Signature verification failed` for HTTP 401 of `POST /v0/auth/authenticate` and HTTP 400 "Invalid signature or intent data" for `POST /v0/submit-intent`). A pattern match on any 4xx would also catch, for example, a gateway error that echoes a body after a partial execution, and would report it as "not executed". Combined with a long-lived signed intent, that is a double-spend path. The exact codes 1Click returns on submit-intent are confirmed by live test only; until then the safer reading is the narrow one.
+Why 400, 401 and 422 are a rejection (decision of 2026-12-18, Tyler, after mainnet T7): the OpenAPI documents HTTP 400 "Invalid signature or intent data" and 401 "API key or JWT token is invalid" for `POST /v0/submit-intent`, both refusals before the intent is processed; 422 is a validation refusal. T7 (a tampered signature) got HTTP 400 `Signed intent simulation failed`; nothing moved in the balance and, with the owner's session, the status stayed `PENDING_DEPOSIT`. A spend 1Click rejects will not go through, so the module says so. This replaces the earlier exact-message rule (`CONFIDENTIAL_SIGNATURE_REJECTED`, 400 or 401 with one of four documented messages). A 5xx is never a rejection: the server may have published the intent before it failed.
 
 Spend lock: `swidge` with `fromConfidentialBalance` holds an in-memory lock on the owner id from the owner check to the end of the submission, released in all cases. A second concurrent spend of the same owner id in this process (another protocol instance or account object included) throws `SwidgeError` `SPEND_IN_PROGRESS` before any request. Two concurrent spends would both pass the balance check; the second would fail at the intents contract after its deposit address was used. The lock is per process: it does not cover other processes or devices. Fail fast was chosen over waiting so a caller never signs a spend it started under a balance read that is no longer true.
 
@@ -1420,7 +1454,7 @@ Why the raw-string rules: the account signs the whole string, but the check read
 
 Why these deadline rules: 1Click writes the quote deadline into the intent it generates, and the payload must be signed as generated. A mainnet spend attempt on 2026-12-17 showed that for a spend the quote deadline is the requested deadline (`deadlineMs`) plus exactly 72 hours, and the intent and nonce deadlines equal it. The 72 hours are inferred from the exact timestamps of that run, not documented; no request field shortens them. The NEAR Intents docs allow up to 96 hours for the payloads 1Click generates, so the cap is 96 hours by default and at most: it refuses an absurd deadline, and the quote deadline rule is what binds the intent. A caller may set a lower cap, but then every spend is refused while 1Click dates its intents further out.
 
-What a signed intent can do until its deadline: 1Click can execute it (only 1Click can submit it; `intents.far` has no public RPC) as the quoted swap only: the quoted input to the quote's deposit address, the output to the quote's recipient, a refund to the quote's `refundTo` (the owner's balance), and no less than the quote's `minAmountOut` (the price floor). The intent deadline therefore does not protect the price; `maxQuoteAgeMs` does (default 120000, 2 minutes; set it lower for tighter pricing): the module checks the quote age after generate-intent and refuses to sign a quote older than that. It also means a signed intent stays valid after 1Click refused it or the submission timed out: both errors carry `intentDeadline`, and a new quote signed before the status shows that the first did not run can execute next to it.
+What a signed intent can do until its deadline: 1Click can execute it (only 1Click can submit it; `intents.far` has no public RPC) as the quoted swap only: the quoted input to the quote's deposit address, the output to the quote's recipient, a refund to the quote's `refundTo` (the owner's balance), and no less than the quote's `minAmountOut` (the price floor). The intent deadline therefore does not protect the price; `maxQuoteAgeMs` does (default 120000, 2 minutes; set it lower for tighter pricing): the module checks the quote age after generate-intent and refuses to sign a quote older than that. It also means a signed intent whose submission timed out (or failed with a 5xx) stays valid: `INTENT_OUTCOME_UNKNOWN` carries `intentDeadline`, and a new quote signed before the balance shows that the first did not run can execute next to it. An intent 1Click rejected (`CONFIDENTIAL_SUBMIT_REJECTED`) was not published and will not execute (11.10).
 
 Why the nonce and memo rules: a payload that is not a versioned nonce is not what 1Click generates; and a memo cannot change the amount or receiver, but 1Click documents none for a spend, so a memo the module cannot read does not ride along with the signature.
 
@@ -1514,7 +1548,7 @@ What the module does:
 - With `confidentialBalance.owner` set, an instance bound to another account sends the owner account's cached session instead, found as for a balance read (11.1.1: owner-id index, same scope, none with `cacheSession: false` on that instance). It never signs. Without an owner session, its error message names the owner account to sign in with; a 401 drops the owner's session.
 - Without a session (another instance or scope, signed out, expired, disposed), the 404 is `ConfidentialStatusUnavailableError` with `sessionSent: false`, whose message says to sign the owner in or use `waitForConfidentialSettlement`. With the session, a 404 or 403 is `ConfidentialStatusUnavailableError` with `sessionSent: true` (use the balance), and a 401 drops the session and is the same error (sign in again, or use the balance). `waitForCompletion` throws it at once, without `notFoundGraceMs`. Any other 404 stays a plain `NoSuchElementError`.
 - `waitForConfidentialSettlement` (11.2) stays the confirmation the module relies on, from the owner's balance and the verified quote. It does not read the status: the status is undocumented for these quotes, and the two are independent checks (rationale in 12).
-- The spend errors `CONFIDENTIAL_SIGNATURE_REJECTED` and `INTENT_OUTCOME_UNKNOWN` tell the caller to confirm from the balance (`waitForConfidentialSettlement(error)`) before a new quote, with `getSwidgeStatus(id)` as a second check when the owner is signed in.
+- `INTENT_OUTCOME_UNKNOWN` tells the caller to check again from the balance (`waitForConfidentialSettlement(error)`) or with `getSwidgeStatus(id)` (owner signed in) before a new quote, then to open a support ticket (6.6). `CONFIDENTIAL_SUBMIT_REJECTED` says the spend did not and will not execute; a `PENDING_DEPOSIT` status after it (T7) matches that.
 
 ### 11.17 1Click spec audit after the mainnet run (2026-12-17)
 
@@ -1551,7 +1585,7 @@ The module sends `{ txHash, depositAddress }`, plus `memo` when the quote had on
 
 **`GET /v0/status` for confidential quotes (corrected 2026-12-17, after the read-only status probe).** The OpenAPI gives only `depositAddress` (required) and `depositMemo`, security `X-API-Key` or `JWT-auth`, and 404 "Deposit address not found"; `GET /v0/account/history` is invite-only (HTTP 403). The docs status page "Get the status of an intent or execution" is the NEAR Intents Agent API (`https://api.agentsonintents.com/v1/status`, by `correlation_id`), another service. This audit first concluded that 1Click does not accept the owner's session on status, and so has no status for confidential quotes. That was wrong: the probe of 11.16 shows that `X-API-Key` plus the owner's session as `Authorization: Bearer` answers 200 with the real status (observed live, not in the OpenAPI). The module now sends that pair for shields and spends (11.16); the 404 fallback (`ConfidentialStatusUnavailableError`, `waitForConfidentialSettlement`) stays for a missing or refused session.
 
-**`POST /v0/submit-intent` HTTP 400.** The OpenAPI: "The system validates the signature, processes the intent, and returns the intent hash upon successful submission", and for 400 "Bad Request - Invalid signature or intent data" (body `BadRequestResponse`, `message` only). The docs pages of the endpoint and of signed intent execution say nothing about simulation, or about whether a refused intent is published or can still execute. Mainnet T7 got HTTP 400 `Signed intent simulation failed` for a tampered signature. Without a documented "not executed", a refusal other than the exact documented messages stays `INTENT_OUTCOME_UNKNOWN` (fail safe; asked of 1Click). The status probe of 11.16 shows T7 as `PENDING_DEPOSIT` (not executed at the time); that is an observation, not a guarantee that a refused intent can never execute later, so the mapping does not change. Its message now says that 1Click refused it with HTTP 400 or 422, that execution is unlikely, and that the balance confirms it (`waitForConfidentialSettlement(error)`). A 5xx, a timeout and a network error keep the "may have executed" text and are never read as a refusal.
+**`POST /v0/submit-intent` HTTP 400.** The OpenAPI: "The system validates the signature, processes the intent, and returns the intent hash upon successful submission", and for 400 "Bad Request - Invalid signature or intent data" (body `BadRequestResponse`, `message` only). The docs pages of the endpoint and of signed intent execution say nothing about simulation, or about whether a refused intent is published or can still execute. Mainnet T7 got HTTP 400 `Signed intent simulation failed` for a tampered signature. Superseded on 2026-12-18 (Tyler's decision, 11.10): HTTP 400, 401 and 422 of submit-intent are `CONFIDENTIAL_SUBMIT_REJECTED` (not executed, will not execute). The audit's earlier reading kept them `INTENT_OUTCOME_UNKNOWN` because the docs say nothing about whether a refused intent is published; T7's balance (unchanged) and status (`PENDING_DEPOSIT`) agree with the new rule. A 5xx, a timeout and a network error keep the "may have executed" text and are never read as a rejection.
 
 ## 12. Rationale (non-normative)
 
@@ -1565,7 +1599,7 @@ The module sends `{ txHash, depositAddress }`, plus `memo` when the quote had on
 - `getMaxSwidgeAmount` and requote-once: a max. send must never silently send less than quoted, and never strand a native balance without gas.
 - NEAR Confidential Balance session keyed by account and scope: WDK core creates a protocol instance per `getSwidgeProtocol` call, so instance state would force a new signature on every call; a `WeakMap` keyed by the account shares one session per account, keeps nothing after the account is gone, and keeps the token off every serialisable object. The second key, the client's base url and API key fingerprint, keeps the token from going to any host or partner key other than the one that issued it.
 - Intent check on the raw string: the signature covers the bytes, so the check refuses anything a different parser could read differently (repeated keys, escapes, bytes around the object, loose dates) instead of trusting one parser's reading.
-- Short intent lifetime and an exact refusal match: a signed intent is a standing authorisation until its deadline, so the module keeps that window short and reports "not executed" only on 1Click's documented refusal, never on a guess.
+- Short intent lifetime and a narrow rejection rule: a signed intent is a standing authorisation until its deadline, so the module keeps that window short and reports "not executed" only when 1Click refuses the submission before publishing it (HTTP 400, 401, 422), never on a 5xx or a lost answer.
 - One owner, the host account (11.1): the balance belongs to the account that signs for it, which keeps WDK rule M8 without a second signer or key input; other chains fund it through deposit addresses that the host pays itself.
 - Shield as a swidge option: a shield from the own chain moves funds and returns a `SwidgeResult`, so it is an option of `quoteSwidge` and `swidge` and keeps their checks, rather than a new method. `createShieldDeposit` is a separate method because its payer is not the bound account and it returns a deposit to pay, not a result.
 - Shield refused with a `quoteProvider`: the provider receives only the request body, so it cannot carry the session token without handing the token to the integrator's backend.
@@ -1575,4 +1609,5 @@ The module sends `{ txHash, depositAddress }`, plus `memo` when the quote had on
 - Private send recipients checked locally: an owner id is a bare hex string with no chain context, so a typo or a chain address in the wrong form would send funds to an id nobody controls. The module accepts only the owner id forms of the supported families, requires the EIP-55 checksum of a `0x` id unless the caller confirms an unchecksummed one (`allowUnchecksummedRecipient`), refuses obvious burn ids, and keeps the token as is.
 - `INTENTS` recipient refused: 1Click has not confirmed the route stays, and a related NEAR Intents API already refuses it; an option that throws keeps the refusal explicit instead of silent.
 - Status and balance as two independent checks of a shield or spend (11.16): `getSwidgeStatus` reports what 1Click says about the quote, with the owner's session, a behaviour observed live but not in the OpenAPI; `waitForConfidentialSettlement` reports what the owner's balance shows. The settlement wait does not use the status as a first signal: a `SUCCESS` before the balance moves would only shorten a wait that the balance ends anyway, a `PENDING_DEPOSIT` (T7) cannot prove that a signed intent will never execute, and tying the wait to an undocumented answer would let a change at 1Click alter the one check the module relies on. A caller who wants both runs both.
-- Unknown submission outcomes: only the documented 1Click messages that say the signature was not accepted, matched exactly with HTTP 400 or 401, count as a refusal. Everything else after the signature is reported as possibly executed, because a signed intent that reached 1Click can settle, and reporting it as failed could lead to a second spend.
+- Unknown submission outcomes: only HTTP 400, 401 and 422 of submit-intent count as a rejection (11.10). Everything else after the signature is reported as possibly executed, because a signed intent that reached 1Click can settle, and reporting it as failed could lead to a second spend.
+- Support path, not support calls: an uncertain outcome carries the ids support needs and a ticket body (6.6), and the module never contacts support itself: what to send, and when, is the user's choice, and nothing private leaves the device.
