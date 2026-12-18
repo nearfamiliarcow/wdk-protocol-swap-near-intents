@@ -1284,19 +1284,19 @@ The WDK review rule M18 asks for the main flow to run on a fork at a known block
 
 What the harness covered:
 
-- Runs T0 to T25 on 2026-12-17, and C1 to C17 on 2026-12-18.
+- Runs on 2026-12-17 and 2026-12-18.
 - Ran on mainnet: spends, swaps, withdraws and private sends from the NEAR Confidential Balance, shields from Solana and Base, the one owner per wallet (`confidentialBalance.owner`), the owner lock with discovery (`resolveConfidentialOwner`), the 1Click status of shields and spends with the owner's session, and `waitForConfidentialSettlement`.
 - The owner runs of 2026-12-18, on one seed, in this order (the harness starts a run only after the one before it passed or was accepted):
-  - C8 and C10: fund the Solana owner (1 USDT shielded from Solana) and the EVM owner (1 USDC shielded from Base).
-  - C9, restore discovery: `resolveConfidentialOwner` with discovery and no stored record, with funds only under the Solana owner (a non-default owner).
-  - C11 and C12, two owners and the merge: discovery with the EVM and Solana owners both funded; a private send of all of the Solana owner's USDT to the EVM owner (the README's `mergeIntoOwner`); discovery again after it.
-  - C13, Tron owner: a shield from Solana into the Tron owner's balance, then a withdraw of all of it to Solana by the Tron owner instance (a signature only, no TRX and no Tron transaction).
-  - C14, rejected spend: a withdraw whose signature was altered on purpose. submit-intent answered HTTP 400 `Signed intent simulation failed`, nothing moved, and the 1Click status stayed `PENDING_DEPOSIT` through a 15 minute watch.
-  - C16, clean up: the EVM owner withdrew its USDT to Solana and its USDC to Base.
-  - C15, refund, run last: a shield deposit underpaid on purpose (0.5 USDT for a 1 USDT quote). 1Click set the deposit deadline to 2026-12-21T22:16:24.993Z, about 72 hours after the quote, although 10 minutes were asked for, and refunds an incomplete deposit only at that deadline. The refund is pending until then.
-  - `POST /v0/deposit/submit` answered HTTP 500 for the shields of C8, C10 and C13, as for the earlier shields; each was still credited.
-- Session renewal (C17, read only: nothing quoted, spent or sent): the access token lasted 15 minutes (`expiresIn` 900) on the sign-in and on each renewal, and the refresh token 7 days (`refreshExpiresIn` 604800). `POST /v0/auth/refresh` answered HTTP 201 with exactly `{ accessToken, expiresIn }`, the refresh token was not rotated and could be used again, and the old access token still worked after a renewal.
-- Not run live yet: Bitcoin (dry quotes only), gasless owners, a completed refund (C15 is pending), the re-login path after a refresh token expires, and shields from chains other than Solana and Base.
+  - Funding: 1 USDT shielded from Solana into the Solana owner's balance, and 1 USDC shielded from Base into the EVM owner's balance.
+  - Restore discovery: `resolveConfidentialOwner` with discovery and no stored record, with funds only under the Solana owner (a non-default owner).
+  - Two owners and the merge: discovery with the EVM and Solana owners both funded; a private send of all of the Solana owner's USDT to the EVM owner (the `mergeIntoOwner` example); discovery again after it.
+  - Tron owner: a shield from Solana into the Tron owner's balance, then a withdraw of all of it to Solana by the Tron owner instance (a signature only, no TRX and no Tron transaction).
+  - Rejected spend: a withdraw whose signature was altered on purpose. submit-intent answered HTTP 400 `Signed intent simulation failed`, nothing moved, and the 1Click status stayed `PENDING_DEPOSIT` through a 15 minute watch.
+  - Clean up: the EVM owner withdrew its USDT to Solana and its USDC to Base.
+  - Refund, run last: a shield deposit underpaid on purpose (0.5 USDT for a 1 USDT quote). 1Click set the deposit deadline to 2026-12-21T22:16:24.993Z, about 72 hours after the quote, although 10 minutes were asked for, and refunds an incomplete deposit only at that deadline. The refund is pending until then.
+  - `POST /v0/deposit/submit` answered HTTP 500 for the three shields of these runs, as for the earlier shields; each was still credited.
+- Session renewal (read only: nothing quoted, spent or sent): the access token lasted 15 minutes (`expiresIn` 900) on the sign-in and on each renewal, and the refresh token 7 days (`refreshExpiresIn` 604800). `POST /v0/auth/refresh` answered HTTP 201 with exactly `{ accessToken, expiresIn }`, the refresh token was not rotated and could be used again, and the old access token still worked after a renewal.
+- Not run live yet: Bitcoin (dry quotes only), gasless owners, a completed refund (one is pending until 2026-12-21), the re-login path after a refresh token expires, and shields from chains other than Solana and Base.
 
 Safety rules of the harness:
 

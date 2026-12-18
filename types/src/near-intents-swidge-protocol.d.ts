@@ -1124,7 +1124,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'confidentialBalance.cacheSession' is false: no session is kept to make sure of.
    * @throws {ConfidentialSwapError} If 'confidentialBalance.owner' is set, the bound account is not that owner, and the owner account has no session of this process that can be renewed without a signature (reason CONFIDENTIAL_NOT_OWNER, naming the owner account; with 'reauth'). Nothing is signed.
    * @throws {OneClickApiError} If the renewal fails with a 5xx, a timeout or a network error (retried once) or a malformed answer; the session is kept, nothing is signed. Try again later.
-   * @throws {OneClickApiError} If a sign-in is needed and the 1Click API fails it, or answers without a valid access token, refresh token or lifetime (reason INVALID_RESPONSE); the payload was signed, and no session is kept.
+   * @throws {OneClickApiError} If a sign-in is needed and the 1Click API fails it (a 5xx, a timeout or a network error), or answers without a valid access token, refresh token or lifetime (reason INVALID_RESPONSE); the payload was signed, and no session is kept.
    * @throws {AccountRequiredError} If a sign-in is needed and no account able to sign is bound.
    * @throws {DisposalError} If the account has been disposed.
    * @throws {UnsupportedOperationError} If a sign-in is needed and the account has no NEAR Confidential Balance signing standard.
