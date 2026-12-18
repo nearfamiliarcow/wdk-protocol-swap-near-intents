@@ -102,6 +102,7 @@ export type {
   DepositErrorDetails,
   IntentErrorDetails,
   SubmitOutcome,
+  SubmitRejectedBy,
   OneClickApiErrorOptions,
   OneClickApiPath,
   OneClickErrorDetails,

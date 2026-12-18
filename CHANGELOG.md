@@ -124,6 +124,11 @@ Approved by Tyler on 2026-12-18. Goal: a lapsed session never breaks the user's 
 - Changed: a dry shield or spend quote whose session 1Click refuses twice is now `CONFIDENTIAL_SESSION_EXPIRED` (was `CONFIDENTIAL_SESSION_REQUIRED`); a live quote whose session 1Click refuses is `CONFIDENTIAL_SESSION_EXPIRED` too, and the session is renewed (not dropped) when it can be. A spend needs a session valid for 10 minutes before its balance read (renewed silently) and checks it again before generate-intent: if it cannot be renewed, it stops with nothing signed.
 - README "Keeping the user signed in" and `examples/keep-signed-in.js`; the examples call `ensureConfidentialSession()` instead of `authenticateConfidentialBalance()`.
 
+### Changed: module follow-ups (2026-12-18)
+
+- `waitForConfidentialSettlement`: `status` is the only outcome field; the `state` copy is removed (`NOT_EXECUTED` is a value of `status`). Migrate: read `outcome.status`.
+- `CONFIDENTIAL_SUBMIT_REJECTED` has the new field `rejectedBy` (new type `SubmitRejectedBy`): `'auth'` for HTTP 401 from submit-intent, else `'intent'`. A 401 stays a rejection (1Click did not accept the intent), but its message now says that 1Click refused the API key or session and to fix it before a new quote, instead of "safe to get a new quote".
+
 ### Fixed
 
 - NEAR Confidential Balance sign-in failed for every owner (EVM, Solana and Tron) with `CONFIDENTIAL_AUTH_REJECTED` (1Click HTTP 401 `signature verification failed`): the nonce carried a built-in salt, `e110f317`, which `intents.near` no longer accepts since it rotated its salt. The module now reads the current salt from `intents.near` (the view `current_salt`) over a NEAR RPC before it signs, and reuses it for 5 minutes per `fetch` function and RPC url. A refused sign-in drops the cached salt, so the next sign-in reads it again. Spends were not affected (1Click builds their nonce).

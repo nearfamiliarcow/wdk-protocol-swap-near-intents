@@ -1546,21 +1546,23 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       // Decision of 2026-12-18 (mainnet T7: HTTP 400 'Signed intent simulation failed', nothing
       // moved, status PENDING_DEPOSIT): 1Click rejects before publishing with 400, 401 or 422.
+      /** The message of CONFIDENTIAL_SUBMIT_REJECTED for an authentication refusal (HTTP 401). */
+      const authRejectedMessage = (refusal) => `1Click refused the authentication of the submission (${refusal}): the API key or session was not accepted, so 1Click did not accept the signed intent. It was not executed and will not execute, and nothing was spent. Fix the API key or session (for a proxy 'baseUrl', the proxy's credentials) before a new quote; this one is marked used.`
+
       test.each([
         ['Signed intent simulation failed', 400, OneClickRequestError, undefined],
         ['signature verification failed', 400, OneClickRequestError, undefined],
         ['invalid nonce', 400, OneClickRequestError, undefined],
         ['upstream error: signature verification failed after partial execution', 400, OneClickRequestError, undefined],
-        ['timestamp validation failed', 422, OneClickRequestError, undefined],
-        ['Signature verification failed', 401, OneClickApiError, 'UNAUTHORIZED'],
-        ['dummy-invalid-api-key', 401, OneClickApiError, 'UNAUTHORIZED']
-      ])("should throw a ConfidentialSwapError 'CONFIDENTIAL_SUBMIT_REJECTED' with outcome 'rejected' for '%s' (HTTP %i)", async (apiMessage, status, CauseClass, causeReason) => {
+        ['timestamp validation failed', 422, OneClickRequestError, undefined]
+      ])("should throw a ConfidentialSwapError 'CONFIDENTIAL_SUBMIT_REJECTED' with outcome 'rejected' and rejectedBy 'intent' for '%s' (HTTP %i)", async (apiMessage, status, CauseClass, causeReason) => {
         routeSpend({ submitIntent: () => jsonResponse({ message: apiMessage, correlationId: 'dummy-rejected-correlation-id' }, status) })
         const protocol = createProtocol(await signedInOwner())
 
         const error = await expectSettledRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, () => ({
           reason: 'CONFIDENTIAL_SUBMIT_REJECTED',
           outcome: 'rejected',
+          rejectedBy: 'intent',
           status,
           apiMessage,
           correlationId: 'dummy-rejected-correlation-id',
@@ -1577,6 +1579,47 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(postedBodies(fetchMock, '/v0/submit-intent')).toHaveLength(1)
       })
 
+      // An authentication refusal stays a rejection (1Click did not accept the intent), but says
+      // the credentials were refused, so the app fixes them instead of re-quoting blindly.
+      test.each([
+        ['Signature verification failed'],
+        ['dummy-invalid-api-key']
+      ])("should throw a ConfidentialSwapError 'CONFIDENTIAL_SUBMIT_REJECTED' with rejectedBy 'auth' for an HTTP 401 '%s'", async (apiMessage) => {
+        routeSpend({ submitIntent: () => jsonResponse({ message: apiMessage, correlationId: 'dummy-rejected-correlation-id' }, 401) })
+        const protocol = createProtocol(await signedInOwner())
+
+        const error = await expectSettledRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, () => ({
+          reason: 'CONFIDENTIAL_SUBMIT_REJECTED',
+          outcome: 'rejected',
+          rejectedBy: 'auth',
+          status: 401,
+          apiMessage,
+          correlationId: 'dummy-rejected-correlation-id',
+          path: '/v0/submit-intent',
+          quoteResponse: liveQuote,
+          ...details(),
+          message: authRejectedMessage(`HTTP 401: ${apiMessage}, correlationId: dummy-rejected-correlation-id`)
+        }))
+        expect(error.cause).toBeInstanceOf(OneClickApiError)
+        expect(error.cause.reason).toBe('UNAUTHORIZED')
+        expect(error.support).toBeUndefined()
+        expect(error.supportText).toBeUndefined()
+        expect(postedBodies(fetchMock, '/v0/submit-intent')).toHaveLength(1)
+      })
+
+      test('should name neither a message nor a correlation id in an authentication refusal without them', async () => {
+        routeSpend({ submitIntent: () => jsonResponse({}, 401) })
+        const protocol = createProtocol(await signedInOwner())
+
+        await expectSettledRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, () => ({
+          reason: 'CONFIDENTIAL_SUBMIT_REJECTED',
+          rejectedBy: 'auth',
+          correlationId: undefined,
+          apiMessage: undefined,
+          message: authRejectedMessage('HTTP 401')
+        }))
+      })
+
       test('should name neither a message nor a correlation id in a rejection without them', async () => {
         routeSpend({ submitIntent: () => jsonResponse({}, 400) })
         const protocol = createProtocol(await signedInOwner())
@@ -1584,6 +1627,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expectSettledRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, () => ({
           reason: 'CONFIDENTIAL_SUBMIT_REJECTED',
           outcome: 'rejected',
+          rejectedBy: 'intent',
           correlationId: undefined,
           apiMessage: undefined,
           ...details(),

@@ -56,6 +56,7 @@ import NearIntentsSwidgeProtocol, {
   type ConfidentialSettlementState,
   type ConfidentialSettlementTarget,
   type SubmitOutcome,
+  type SubmitRejectedBy,
   type SupportDetails,
   type SupportIds,
   type SupportInfo,
@@ -261,6 +262,8 @@ export async function spend (): Promise<void> {
       const rejected = error as ConfidentialSwapError & IntentErrorDetails
       const notExecuted = await protocol.waitForConfidentialSettlement(rejected)
       if (notExecuted.status === 'NOT_EXECUTED') void rejected.apiMessage
+      const rejectedBy: SubmitRejectedBy | undefined = rejected.rejectedBy
+      if (rejectedBy === 'auth') void rejected.status
     }
   }
   const supportUrl: 'https://near.com/support' = NEAR_INTENTS_SUPPORT_URL

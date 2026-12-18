@@ -552,7 +552,9 @@ export async function generateSpendIntent (client, owner, response, depositAddre
  * - HTTP 400, 401 or 422 (a OneClickRequestError, or a OneClickApiError with HTTP 401): 1Click
  *   rejected the signed intent before publishing it. ConfidentialSwapError
  *   'CONFIDENTIAL_SUBMIT_REJECTED' with 'outcome' 'rejected', the 1Click message and correlation id:
- *   it was not executed and will not execute, nothing was spent, a new quote is safe.
+ *   it was not executed and will not execute, nothing was spent. 'rejectedBy' is 'auth' for HTTP
+ *   401 (the API key or session was refused: fix it before a new quote), else 'intent' (a new
+ *   quote is safe).
  * - Anything else (a 5xx, any other status, a timeout, a network error, a malformed answer):
  *   ProviderError 'INTENT_OUTCOME_UNKNOWN' with 'outcome' 'unknown' and the support path: 1Click
  *   may have executed it, or may until its deadline. Check again, then open a support ticket.
@@ -573,11 +575,15 @@ export function mapSubmitError (error, details) {
 
   if (REJECTION_STATUSES.has(status)) {
     const apiMessage = error.apiMessage
-    const correlation = error.correlationId !== undefined ? `, correlationId: ${error.correlationId}` : ''
-    const mapped = new ConfidentialSwapError(`1Click rejected the signed intent (HTTP ${status}${apiMessage ? `: ${apiMessage}` : ''}${correlation}): it was not executed and will not execute, and nothing was spent. It is safe to get a new quote; this one is marked used.`, {
-      reason: ConfidentialSwapErrorReason.SUBMIT_REJECTED, cause: error
-    })
-    return Object.assign(copyApiDetails(mapped, error), spend, { outcome: /** @type {const} */ ('rejected') })
+    const refusal = `HTTP ${status}${apiMessage ? `: ${apiMessage}` : ''}${error.correlationId !== undefined ? `, correlationId: ${error.correlationId}` : ''}`
+    const rejectedBy = status === 401 ? /** @type {const} */ ('auth') : /** @type {const} */ ('intent')
+    // An authentication refusal (HTTP 401) comes before 1Click reads the intent: the intent was
+    // not accepted, but a new quote fails the same way until the app fixes its credentials.
+    const message = rejectedBy === 'auth'
+      ? `1Click refused the authentication of the submission (${refusal}): the API key or session was not accepted, so 1Click did not accept the signed intent. It was not executed and will not execute, and nothing was spent. Fix the API key or session (for a proxy 'baseUrl', the proxy's credentials) before a new quote; this one is marked used.`
+      : `1Click rejected the signed intent (${refusal}): it was not executed and will not execute, and nothing was spent. It is safe to get a new quote; this one is marked used.`
+    const mapped = new ConfidentialSwapError(message, { reason: ConfidentialSwapErrorReason.SUBMIT_REJECTED, cause: error })
+    return Object.assign(copyApiDetails(mapped, error), spend, { outcome: /** @type {const} */ ('rejected'), rejectedBy })
   }
 
   const correlationId = error.correlationId ?? details.correlationId
@@ -605,7 +611,7 @@ export function mapSubmitError (error, details) {
  * @throws {DisposalError} If the account has been disposed: checked before signing, or the wallet's error passed through unchanged.
  * @throws {SwidgeError} If a wallet policy denies the signature (reason POLICY_VIOLATION).
  * @throws {ProviderError} If the wallet fails to sign, or returns a signature in an unexpected format (reason INTENT_SIGN_FAILED).
- * @throws {ConfidentialSwapError} If 1Click rejects the signed intent with HTTP 400, 401 or 422 (reason CONFIDENTIAL_SUBMIT_REJECTED, 'outcome' 'rejected'): not executed, nothing spent.
+ * @throws {ConfidentialSwapError} If 1Click rejects the signed intent with HTTP 400, 401 or 422 (reason CONFIDENTIAL_SUBMIT_REJECTED, 'outcome' 'rejected', 'rejectedBy' 'auth' for 401, else 'intent'): not executed, nothing spent.
  * @throws {ProviderError} If the submission fails otherwise (reason INTENT_OUTCOME_UNKNOWN, 'outcome' 'unknown', with the support path).
  */
 export async function submitSpendIntent (client, account, owner, intent, depositAddress, spend) {

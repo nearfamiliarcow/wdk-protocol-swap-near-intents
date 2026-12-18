@@ -36,7 +36,8 @@ export async function withdrawUsdt (nearIntents, recipient, amount) {
     // The debit of the balance confirms the spend (getSwidgeStatus is a second check).
     return await nearIntents.waitForConfidentialSettlement(result)
   } catch (error) {
-    // Rejected by 1Click before publishing: not executed, nothing spent, a new quote is safe.
+    // Rejected by 1Click before publishing: not executed, nothing spent. A new quote is safe, but
+    // with error.rejectedBy 'auth' (HTTP 401) fix the API key or session first.
     if (error instanceof ConfidentialSwapError && error.reason === ConfidentialSwapErrorReason.SUBMIT_REJECTED) {
       return await nearIntents.waitForConfidentialSettlement(error) // 'NOT_EXECUTED' after one read
     }

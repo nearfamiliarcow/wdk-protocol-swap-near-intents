@@ -102,6 +102,7 @@
 /** @typedef {import('./src/support.js').SupportInfo} SupportInfo */
 /** @typedef {import('./src/support.js').SupportDetails} SupportDetails */
 /** @typedef {import('./src/errors.js').SubmitOutcome} SubmitOutcome */
+/** @typedef {import('./src/errors.js').SubmitRejectedBy} SubmitRejectedBy */
 /** @typedef {import('./src/errors.js').DepositErrorDetails} DepositErrorDetails */
 /** @typedef {import('./src/errors.js').IntentErrorDetails} IntentErrorDetails */
 /** @typedef {import('./src/errors.js').OneClickApiPath} OneClickApiPath */

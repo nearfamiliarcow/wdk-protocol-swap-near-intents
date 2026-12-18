@@ -105,12 +105,22 @@ export type DepositErrorDetails = {
 export type SubmitOutcome = 'rejected' | 'unknown'
 
 /**
+ * Who refused a rejected submission: 'auth' if 1Click refused the authentication (HTTP 401: the
+ * API key or session was not accepted, so the intent was not accepted either; fix the credentials
+ * before a new quote), 'intent' if it refused the signed intent itself (HTTP 400 or 422; a new
+ * quote is safe).
+ */
+export type SubmitRejectedBy = 'auth' | 'intent'
+
+/**
  * The spend a submitted NEAR Confidential Balance intent belongs to, set on the error swidge
  * throws once the signed intent was submitted.
  */
 export type IntentErrorDetails = {
   /** 'rejected' (ConfidentialSwapError CONFIDENTIAL_SUBMIT_REJECTED: not executed, nothing spent) or 'unknown' (ProviderError INTENT_OUTCOME_UNKNOWN: check again, then open a support ticket). */
   outcome: SubmitOutcome
+  /** With 'outcome' 'rejected' only: 'auth' for HTTP 401 (the API key or session was refused: fix it before a new quote), else 'intent'. */
+  rejectedBy?: SubmitRejectedBy
   /** The swidge id of the spend (its deposit address); check the balance (with the owner signed in, getSwidgeStatus is a second check). */
   id: string
   /** The 1Click deposit address the signed intent transfers to. */

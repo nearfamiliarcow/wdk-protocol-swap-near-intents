@@ -796,7 +796,7 @@ The intent deadline is long. 1Click writes the quote deadline into the intent it
 
 The result has the deposit address as `id`, no `hash`, `transactions: []`, `hashType: 'intent'`, `intentHash`, and `confidentialBalanceBefore` (the amounts of both tokens in the read of step 1). Confirm it with `waitForConfidentialSettlement(result)`; with the owner signed in, `getSwidgeStatus(result.id)` is a second check (see [Confirming a shield or spend](#confirming-a-shield-or-spend)). There is no network fee for the account (`networkFeeMode: 'sponsored'`). `quoteSwidge` with the same options is a preview: it needs no session, reads no balance and signs nothing (so it refuses `useMaxAmount`: quote the amount `getConfidentialBalances()` shows).
 
-If 1Click rejects the signed intent before publishing it (HTTP 400, 401 or 422; on mainnet, HTTP 400 `Signed intent simulation failed`), you get `ConfidentialSwapError` `CONFIDENTIAL_SUBMIT_REJECTED` with `outcome: 'rejected'`, the 1Click `status`, `apiMessage` and `correlationId`: the intent was not executed and will not execute, nothing was spent, and it is safe to get a new quote (this one stays marked used). `waitForConfidentialSettlement(error)` confirms it with one balance read and returns `NOT_EXECUTED` at once.
+If 1Click rejects the signed intent before publishing it (HTTP 400, 401 or 422; on mainnet, HTTP 400 `Signed intent simulation failed`), you get `ConfidentialSwapError` `CONFIDENTIAL_SUBMIT_REJECTED` with `outcome: 'rejected'`, the 1Click `status`, `apiMessage` and `correlationId`: the intent was not executed and will not execute, nothing was spent, and it is safe to get a new quote (this one stays marked used). `waitForConfidentialSettlement(error)` confirms it with one balance read and returns `NOT_EXECUTED` at once. `error.rejectedBy` tells who refused: `'intent'` (HTTP 400 or 422, the intent itself) or `'auth'` (HTTP 401: 1Click refused the API key or session, so it did not accept the intent). With `'auth'`, fix the API key or session (behind a proxy `baseUrl`, the proxy's credentials) before you quote again: a new quote fails the same way until then.
 
 If the submission fails in any other way (a 5xx, a timeout, a network error, a malformed answer, any other status), you get `ProviderError` `INTENT_OUTCOME_UNKNOWN` with `outcome: 'unknown'`, `id`, `depositAddress`, `intentDeadline`, `correlationId`, `support` and `supportText()`: the intent may have been executed, or may still be until `intentDeadline`, so check again before you spend again (see [When something is uncertain](#when-something-is-uncertain)). A 5xx is never read as a rejection.
 
@@ -832,7 +832,8 @@ export async function withdrawUsdt (nearIntents, recipient, amount) {
     // The debit of the balance confirms the spend (getSwidgeStatus is a second check).
     return await nearIntents.waitForConfidentialSettlement(result)
   } catch (error) {
-    // Rejected by 1Click before publishing: not executed, nothing spent, a new quote is safe.
+    // Rejected by 1Click before publishing: not executed, nothing spent. A new quote is safe, but
+    // with error.rejectedBy 'auth' (HTTP 401) fix the API key or session first.
     if (error instanceof ConfidentialSwapError && error.reason === ConfidentialSwapErrorReason.SUBMIT_REJECTED) {
       return await nearIntents.waitForConfidentialSettlement(error) // 'NOT_EXECUTED' after one read
     }
@@ -1029,7 +1030,7 @@ Fee caps: `maxNetworkFeeBps` and `maxProtocolFeeBps` (config or per `swidge` cal
 | `ProviderError` `OWNER_READ_FAILED` | `resolveConfidentialOwner`: the wallet failed to return the owner account's address (`cause`) | Retry, or check the wallet |
 | `ConfidentialSwapError` `CONFIDENTIAL_OWNER_MISMATCH` | `resolveConfidentialOwner` with `stored`: the wallet's account at the record's family and index derives another owner id (another seed or wallet). Nothing was signed or sent. | Restore the wallet the owner was created with; never drop the record to pick a new owner while funds sit with the old one |
 | `ConfidentialSwapError` `CONFIDENTIAL_INTENT_REJECTED` | A spend (`fromConfidentialBalance`): the intent 1Click generated is not exactly the expected transfer. Nothing was signed; the quote is marked used. | Do not retry blindly. Report the `correlationId`. |
-| `ConfidentialSwapError` `CONFIDENTIAL_SUBMIT_REJECTED` | A spend: 1Click rejected the signed intent before publishing it (HTTP 400, 401 or 422, for example `Signed intent simulation failed`). `outcome: 'rejected'`: it was not executed and will not execute, nothing was spent. Has `status`, `apiMessage`, `correlationId`, `id`, `depositAddress`, `intentDeadline`, `quoteResponse` and `confidentialBalanceBefore`. | Get a new quote (it is safe). `waitForConfidentialSettlement(error)` confirms `NOT_EXECUTED` with one read. |
+| `ConfidentialSwapError` `CONFIDENTIAL_SUBMIT_REJECTED` | A spend: 1Click rejected the signed intent before publishing it (HTTP 400, 401 or 422, for example `Signed intent simulation failed`). `outcome: 'rejected'`: it was not executed and will not execute, nothing was spent. Has `rejectedBy` (`'auth'` for HTTP 401: the API key or session was refused; else `'intent'`), `status`, `apiMessage`, `correlationId`, `id`, `depositAddress`, `intentDeadline`, `quoteResponse` and `confidentialBalanceBefore`. | `'intent'`: get a new quote (it is safe). `'auth'`: fix the API key or session first. `waitForConfidentialSettlement(error)` confirms `NOT_EXECUTED` with one read. |
 | `ProviderError` `INTENT_OUTCOME_UNKNOWN` | A spend: the submission of the signed intent failed without saying whether 1Click executed it (5xx, timeout, network error, any other status, malformed answer; `cause`). `outcome: 'unknown'`. Has `id`, `depositAddress`, `intentDeadline`, `correlationId`, `quoteResponse`, `confidentialBalanceBefore`, `support`, `supportText()`; 1Click may still execute it until `intentDeadline`. | Check again before a new spend (`waitForConfidentialSettlement(error)`, or `getSwidgeStatus` with the owner signed in); if still unresolved, open a ticket (see [When something is uncertain](#when-something-is-uncertain)) |
 | `ProviderError` `INTENT_SIGN_FAILED` | The wallet failed to sign the sign-in message or a spend's intent, or returned a signature in an unexpected format (`cause`) | Retry, or check the wallet |
 | `SwidgeError` `SPEND_IN_PROGRESS` | A spend while another spend of the same NEAR Confidential Balance is in progress in this process. Nothing was sent. | Wait for the first spend, read the balance, then try again |
@@ -1128,7 +1129,7 @@ Intent deadline: ...
 Reported at: ...
 ```
 
-A rejection is not uncertain: `ConfidentialSwapError` `CONFIDENTIAL_SUBMIT_REJECTED` (HTTP 400, 401 or 422 from 1Click) means the spend was not executed and will not execute, so it has no support path; get a new quote. The withdraw example in [Spend](#spend-withdraw-private-swap-and-private-send) shows both paths.
+A rejection is not uncertain: `ConfidentialSwapError` `CONFIDENTIAL_SUBMIT_REJECTED` (HTTP 400, 401 or 422 from 1Click) means the spend was not executed and will not execute, so it has no support path; get a new quote (with `rejectedBy: 'auth'`, fix the API key or session first). The withdraw example in [Spend](#spend-withdraw-private-swap-and-private-send) shows both paths.
 
 ## Known limitations
 

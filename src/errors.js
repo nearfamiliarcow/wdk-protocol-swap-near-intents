@@ -119,11 +119,21 @@ export const NearIntentsErrorReason = {
  */
 
 /**
+ * Who refused a rejected submission: 'auth' if 1Click refused the authentication (HTTP 401: the
+ * API key or session was not accepted, so the intent was not accepted either; fix the credentials
+ * before a new quote), 'intent' if it refused the signed intent itself (HTTP 400 or 422; a new
+ * quote is safe).
+ *
+ * @typedef {'auth' | 'intent'} SubmitRejectedBy
+ */
+
+/**
  * The spend a submitted NEAR Confidential Balance intent belongs to, set on the error swidge
  * throws once the signed intent was submitted.
  *
  * @typedef {Object} IntentErrorDetails
  * @property {SubmitOutcome} outcome - 'rejected' (ConfidentialSwapError CONFIDENTIAL_SUBMIT_REJECTED: not executed, nothing spent) or 'unknown' (ProviderError INTENT_OUTCOME_UNKNOWN: check again, then open a support ticket).
+ * @property {SubmitRejectedBy} [rejectedBy] - With 'outcome' 'rejected' only: 'auth' for HTTP 401 (the API key or session was refused: fix it before a new quote), else 'intent'.
  * @property {string} id - The swidge id of the spend (its deposit address); check the balance (with the owner signed in, getSwidgeStatus is a second check).
  * @property {string} depositAddress - The 1Click deposit address the signed intent transfers to.
  * @property {string} intentDeadline - The deadline of the signed intent, as its payload writes it (RFC 3339 UTC): until then 1Click can still execute it.
