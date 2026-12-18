@@ -13,8 +13,8 @@
 // limitations under the License.
 
 /**
- * The NEAR Intents support page: the "Contact support" link of near.com (read 2026-12-18). The
- * NEAR Intents docs name no support page of their own. The default of the 'supportUrl' option.
+ * The NEAR Intents support page: the "Contact support" link of near.com. The default of the
+ * 'supportUrl' option.
  */
 export const NEAR_INTENTS_SUPPORT_URL: 'https://near.com/support'
 

@@ -109,9 +109,7 @@ const OWNER_ACCOUNTS = new Map()
  * @returns {StoredSession} The frozen session.
  */
 function storedSession ({ accountId, standard, expiresAtMs, accessToken, refreshToken, refreshExpiresAtMs }) {
-  const access = accessToken
-  const refresh = refreshToken
-  return Object.freeze({ accountId, standard, expiresAtMs, refreshExpiresAtMs, accessToken: () => access, refreshToken: () => refresh })
+  return Object.freeze({ accountId, standard, expiresAtMs, refreshExpiresAtMs, accessToken: () => accessToken, refreshToken: () => refreshToken })
 }
 
 /**
@@ -188,7 +186,7 @@ const SIGN_INS = new WeakMap()
  * @template T
  * @param {IWalletAccountReadOnly} account - The wallet account that signs.
  * @param {SessionScope} scope - The session scope of the sign-in.
- * @param {() => Promise<T>} signIn - Signs in.
+ * @param {() => Promise<T>} signIn - Starts the sign-in (one wallet signature); called only when none is in flight for the account and scope.
  * @returns {Promise<T>} The outcome of the sign-in in flight.
  */
 export function shareSignIn (account, scope, signIn) {

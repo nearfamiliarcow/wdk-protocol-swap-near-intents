@@ -144,15 +144,13 @@ import { supportHint, supportIds, withSupport } from './support.js'
  * @property {string} [correlationId] - The 1Click correlation id of the submission, else of the generation, if any.
  */
 
-// Decision of 2026-12-18 (Tyler, after mainnet T7): a spend 1Click rejects before publishing will
-// not go through, so say so. T7 (a tampered signature) got HTTP 400 'Signed intent simulation
-// failed'; nothing moved and the status stayed PENDING_DEPOSIT. A 5xx is never a rejection: the
-// server may have published the intent before it failed.
+// A spend 1Click rejects before publishing will not go through, so say so. A 5xx is never a
+// rejection: the server may have published the intent before it failed.
 
 /**
  * The HTTP statuses with which 1Click rejects a signed intent before publishing it: 400 (OpenAPI,
- * POST /v0/submit-intent: 'Bad Request - Invalid signature or intent data'; mainnet T7: 'Signed
- * intent simulation failed'), 401 (OpenAPI: 'Unauthorized - API key or JWT token is invalid', a
+ * POST /v0/submit-intent: 'Bad Request - Invalid signature or intent data', e.g.
+ * 'Signed intent simulation failed'), 401 (OpenAPI: 'Unauthorized - API key or JWT token is invalid', a
  * refusal before the intent is read) and 422 (a validation refusal). Any of them is
  * ConfidentialSwapError 'CONFIDENTIAL_SUBMIT_REJECTED': not executed, will not execute.
  *

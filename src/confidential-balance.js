@@ -66,6 +66,15 @@ import { describeOwner, notOwnerError, validateOwnerRef } from './confidential-o
  * @property {string} accessToken - The access token of the read; never returned to callers of the module.
  */
 
+/**
+ * The answer of one balance request and the access token it was sent with.
+ *
+ * @internal
+ * @typedef {Object} BalanceAnswer
+ * @property {OneClickBalanceEntry[]} entries - Every entry 1Click returned, of any source.
+ * @property {string} accessToken - The access token of the request; never returned to callers of the module.
+ */
+
 /** The default validity of the signed authentication payload: 5 minutes. */
 const DEFAULT_SESSION_DEADLINE_MS = 300_000
 
@@ -85,8 +94,7 @@ export const SESSION_RENEW_MARGIN_MS = 300_000
 
 /**
  * How long the session must stay valid when a spend reads the balance before its live quote: 10
- * minutes, so it covers the quote, generate-intent, the signature and submit-intent. It fits a
- * 1Click access token of 15 minutes (expiresIn 900, measured on mainnet 2026-12-18).
+ * minutes, so it covers the quote, generate-intent, the signature and submit-intent.
  *
  * @internal
  */
@@ -94,10 +102,7 @@ export const SPEND_SESSION_MS = 600_000
 
 /**
  * The longest 'minValidityMs' ensureConfidentialSession accepts: the spend window, 10 minutes.
- * 1Click access tokens last 15 minutes and refresh tokens 7 days (measured on mainnet
- * 2026-12-18); the module uses the expiresIn 1Click returns, never a fixed lifetime. A renewed
- * token shorter than 'minValidityMs' is used as it is (see liveSession): a short server lifetime
- * never asks for a signature.
+ * A renewed token shorter than 'minValidityMs' is used as it is (see liveSession).
  *
  * @internal
  */
@@ -246,10 +251,9 @@ export async function liveSession (holder, after) {
     if (error instanceof NoSuchElementError) {
       throw await signInError(holder, false, 'The NEAR Confidential Balance session was dropped while it was renewed.')
     }
-    const status = /** @type {{ status?: number }} */ (error).status
-    if ((error instanceof OneClickApiError || error instanceof OneClickRequestError) && status !== undefined && status >= 400 && status < 500) {
+    if ((error instanceof OneClickApiError || error instanceof OneClickRequestError) && error.status !== undefined && error.status >= 400 && error.status < 500) {
       dropSession(owner, scope, session)
-      throw await signInError(holder, true, `1Click refused to renew the NEAR Confidential Balance session (HTTP ${status}).`, undefined, error)
+      throw await signInError(holder, true, `1Click refused to renew the NEAR Confidential Balance session (HTTP ${error.status}).`, undefined, error)
     }
     if (usable) return { session, obtained: 'cached' }
     throw error
@@ -507,7 +511,7 @@ export async function readBalancesWithSession ({ account, client, settings, salt
   if (foreignOwner !== undefined && settings.cacheSession === false) throw notOwnerError(foreignOwner)
   if (foreignOwner === undefined) checkReadAccount(account)
 
-  /** @type {{ entries: OneClickBalanceEntry[], accessToken: string }} */
+  /** @type {BalanceAnswer} */
   let read
   if (fixedToken !== undefined || settings.cacheSession === false) {
     // 'cacheSession' false: a token of its own, signed for this read or for the whole wait, and
