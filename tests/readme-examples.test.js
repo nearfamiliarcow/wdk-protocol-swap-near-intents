@@ -976,6 +976,7 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
         const nearIntents = keyless(new WalletAccountEvm())
         await nearIntents.authenticateConfidentialBalance()
         signMock.mockClear()
+        fetchMock.mockClear()
 
         const promise = withSignIn(nearIntents, () => nearIntents.getConfidentialBalances())
 
@@ -985,6 +986,7 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
           message: '1Click API GET /v0/account/balances failed with HTTP 404: dummy-unavailable.'
         })
         expect(signMock).not.toHaveBeenCalled()
+        expect(fetchMock.mock.calls).toEqual([[`${DEFAULT_BASE_URL}/v0/account/balances`, fetchInit('GET', { bearer: DUMMY_ACCESS_TOKEN })]])
       })
     })
 

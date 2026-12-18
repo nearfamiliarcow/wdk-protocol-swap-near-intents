@@ -372,14 +372,14 @@ describe('NearIntentsSwidgeProtocol', () => {
       const DUMMY_NEW_SALT = '0badc0de'
 
       test('should reuse the salt for 5 minutes across protocol instances', async () => {
+        const FIRST = signInPayload(EVM.accountId)
+        const SECOND = signInPayload(EVM.accountId, { at: NOW + 299_999 })
         const account = signingEvmAccount()
         await createProtocol(account).authenticateConfidentialBalance()
         jest.setSystemTime(NOW + 299_999)
 
         await createProtocol(account).authenticateConfidentialBalance()
 
-        const FIRST = signInPayload(EVM.accountId)
-        const SECOND = signInPayload(EVM.accountId, { at: NOW + 299_999 })
         expectSaltReads(1)
         expect(signMock.mock.calls).toEqual([[FIRST], [SECOND]])
         expect(fetchMock).toHaveBeenCalledTimes(3)
@@ -592,7 +592,11 @@ describe('NearIntentsSwidgeProtocol', () => {
         const promise = protocol.authenticateConfidentialBalance()
         const settled = promise.then(() => 'resolved', () => 'rejected')
         await jest.advanceTimersByTimeAsync(TIMEOUT_MS)
+        const timeouts = timeoutSpy.mock.calls
         timeoutSpy.mockRestore()
+
+        // One equal slice of the budget per NEAR RPC url: 40 ms / 2.
+        expect(timeouts).toEqual([[TIMEOUT_MS / 2], [TIMEOUT_MS / 2]])
 
         await expect(Promise.race([settled, 'pending'])).resolves.toBe('rejected')
         await expect(promise).rejects.toBeInstanceOf(ProviderError)

@@ -1626,7 +1626,8 @@ describe('NearIntentsSwidgeProtocol', () => {
       test("should sign one session for the whole wait with 'cacheSession' false, never one per poll", async () => {
         const account = evmOwner()
         routeFetch(fetchMock, { balances: balanceReads(UNCHANGED, UNCHANGED, CREDITED) })
-        const protocol = createProtocol(account, { confidentialBalance: { cacheSession: false } })
+        // A fetch of its own: the salt is read, not taken from another test's cache.
+        const protocol = createProtocol(account, { fetch: (url, init) => fetchMock(url, init), confidentialBalance: { cacheSession: false } })
         const deposit = shieldDepositOf(nextTronDepositAddress())
 
         const outcome = await protocol.waitForConfidentialSettlement(deposit, { before: BEFORE, intervalMs: 0 })
@@ -1642,15 +1643,17 @@ describe('NearIntentsSwidgeProtocol', () => {
         })
         expect(signMock).toHaveBeenCalledTimes(1)
         expect(signMock).toHaveBeenCalledWith(SIGN_IN_PAYLOAD)
-        const balanceCalls = fetchMock.mock.calls.filter(([url]) => url === BALANCES_URL)
-        expect(balanceCalls.map(([, init]) => init.headers.Authorization)).toEqual(Array(3).fill(`Bearer ${DUMMY_ACCESS_TOKEN}`))
-        expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('/v0/auth/authenticate'))).toEqual([[AUTH_URL, fetchInit('POST', { body: { signedData: evmSignedData(SIGN_IN_PAYLOAD) } })]])
+        expectFetchCalls(
+          [NEAR_RPC_URL, saltRpcInit()],
+          [AUTH_URL, fetchInit('POST', { body: { signedData: evmSignedData(SIGN_IN_PAYLOAD) } })],
+          ...Array(3).fill([BALANCES_URL, fetchInit('GET', { bearer: DUMMY_ACCESS_TOKEN })])
+        )
       })
 
       test("should throw CONFIDENTIAL_SESSION_EXPIRED with 'cacheSession' false when 1Click refuses the wait's session, and sign no new one", async () => {
         const account = evmOwner()
         routeFetch(fetchMock, { balances: balanceReads(UNCHANGED, jsonResponse({ message: 'dummy-unauthorized' }, 401)) })
-        const protocol = createProtocol(account, { confidentialBalance: { cacheSession: false } })
+        const protocol = createProtocol(account, { fetch: (url, init) => fetchMock(url, init), confidentialBalance: { cacheSession: false } })
         const deposit = shieldDepositOf(nextTronDepositAddress())
         const options = { before: BEFORE, intervalMs: 0 }
 
@@ -1673,6 +1676,11 @@ describe('NearIntentsSwidgeProtocol', () => {
         })
         expect(signMock).toHaveBeenCalledTimes(1)
         expect(signMock).toHaveBeenCalledWith(SIGN_IN_PAYLOAD)
+        expectFetchCalls(
+          [NEAR_RPC_URL, saltRpcInit()],
+          [AUTH_URL, fetchInit('POST', { body: { signedData: evmSignedData(SIGN_IN_PAYLOAD) } })],
+          ...Array(2).fill([BALANCES_URL, fetchInit('GET', { bearer: DUMMY_ACCESS_TOKEN })])
+        )
       })
 
       test("should throw a ProviderError INTENT_SIGN_FAILED with 'cacheSession' false if the wallet fails to sign the wait's session, and read nothing", async () => {
@@ -1805,6 +1813,7 @@ describe('NearIntentsSwidgeProtocol', () => {
           status: 404,
           message: `1Click has no status for the NEAR Confidential Balance operation '${id}' with this owner's session: confirm it with waitForConfidentialSettlement(), which reads the balance.`
         })
+        expectFetchCalls([`${DUMMY_PROXY_URL}/v0/status?depositAddress=${id}`, fetchInit('GET', { bearer: DUMMY_ACCESS_TOKEN })])
       })
 
       // The one test of the process's registry: an id createShieldDeposit quoted is known as a
@@ -1899,7 +1908,9 @@ describe('NearIntentsSwidgeProtocol', () => {
 
           expect(status).toEqual(mappedStatus('completed', 'SUCCESS'))
           expect(seen).toEqual(['PROCESSING', 'SUCCESS'])
-          expect(fetchMock.mock.calls.filter(([url]) => url === STATUS_URL(id))).toEqual(Array(2).fill([STATUS_URL(id), fetchInit('GET', { apiKey: DUMMY_API_KEY, bearer: DUMMY_ACCESS_TOKEN })]))
+          const statusCall = [STATUS_URL(id), fetchInit('GET', { apiKey: DUMMY_API_KEY, bearer: DUMMY_ACCESS_TOKEN })]
+          const tokensCall = [TOKENS_URL, fetchInit('GET', { apiKey: DUMMY_API_KEY })]
+          expectFetchCalls(statusCall, tokensCall, statusCall, tokensCall)
         })
 
         test('should never send the session on the status of a public swap', async () => {
@@ -1946,6 +1957,11 @@ describe('NearIntentsSwidgeProtocol', () => {
             resume: { method: 'waitForCompletion', args: [id, options] }
           })
           expect(signMock).not.toHaveBeenCalled()
+          expectFetchCalls(
+            [STATUS_URL(id), fetchInit('GET', { apiKey: DUMMY_API_KEY, bearer: DUMMY_ACCESS_TOKEN })],
+            [TOKENS_URL, fetchInit('GET', { apiKey: DUMMY_API_KEY })],
+            [STATUS_URL(id), fetchInit('GET', { apiKey: DUMMY_API_KEY })]
+          )
         })
 
         test('should renew the session once after a 401, without a signature, and read the status with the new token', async () => {
@@ -1996,7 +2012,11 @@ describe('NearIntentsSwidgeProtocol', () => {
           const error = await promise.catch((e) => e)
           const serialised = JSON.stringify({ ...error, cause: { ...error.cause } })
           for (const token of [DUMMY_ACCESS_TOKEN, REFRESHED_ACCESS_TOKEN, DUMMY_REFRESH_TOKEN]) expect(serialised).not.toContain(token)
-          expect(postedBodies(fetchMock, '/v0/auth/refresh')).toEqual([{ refreshToken: DUMMY_REFRESH_TOKEN }])
+          expectFetchCalls(
+            [STATUS_URL(id), fetchInit('GET', { apiKey: DUMMY_API_KEY, bearer: DUMMY_ACCESS_TOKEN })],
+            [REFRESH_URL, fetchInit('POST', { body: { refreshToken: DUMMY_REFRESH_TOKEN }, apiKey: DUMMY_API_KEY })],
+            [STATUS_URL(id), fetchInit('GET', { apiKey: DUMMY_API_KEY, bearer: REFRESHED_ACCESS_TOKEN })]
+          )
         })
 
         test('should have dropped the session after 1Click refused the renewed token of a status read', async () => {
@@ -2023,6 +2043,7 @@ describe('NearIntentsSwidgeProtocol', () => {
             status: 403,
             message: `1Click has no status for the NEAR Confidential Balance operation '${id}' with this owner's session: confirm it with waitForConfidentialSettlement(), which reads the balance.`
           })
+          expectFetchCalls([STATUS_URL(id), fetchInit('GET', { apiKey: DUMMY_API_KEY, bearer: DUMMY_ACCESS_TOKEN })])
         })
 
         test('should pass a 1Click 5xx with the session through as a OneClickApiError', async () => {
@@ -2033,6 +2054,8 @@ describe('NearIntentsSwidgeProtocol', () => {
           await expect(promise).rejects.toBeInstanceOf(OneClickApiError)
           await expect(promise).rejects.not.toBeInstanceOf(ConfidentialStatusUnavailableError)
           await expect(promise).rejects.toMatchObject({ reason: 'INTERNAL_SERVER_ERROR', status: 500, message: '1Click API GET /v0/status failed with HTTP 500: dummy-server-error.' })
+          // The first answer and the client's two GET retries.
+          expectFetchCalls(...Array(3).fill([STATUS_URL(id), fetchInit('GET', { apiKey: DUMMY_API_KEY, bearer: DUMMY_ACCESS_TOKEN })]))
         })
 
         test('should pass a 401 without a session through as a OneClickApiError (a refused API key)', async () => {
@@ -2044,6 +2067,7 @@ describe('NearIntentsSwidgeProtocol', () => {
           await expect(promise).rejects.toBeInstanceOf(OneClickApiError)
           await expect(promise).rejects.not.toBeInstanceOf(ConfidentialStatusUnavailableError)
           await expect(promise).rejects.toMatchObject({ reason: 'UNAUTHORIZED', status: 401, message: '1Click API GET /v0/status failed with HTTP 401: dummy-unauthorized. Check the API key.' })
+          expectFetchCalls([STATUS_URL(id), fetchInit('GET', { apiKey: DUMMY_API_KEY })])
         })
       })
 
@@ -2059,7 +2083,7 @@ describe('NearIntentsSwidgeProtocol', () => {
           status: 404,
           message: `1Click has no status for the NEAR Confidential Balance operation '${id}' with this owner's session: confirm it with waitForConfidentialSettlement(), which reads the balance.`
         })
-        expect(fetchMock).toHaveBeenCalledTimes(1)
+        expectFetchCalls([`${DUMMY_PROXY_URL}/v0/status?depositAddress=${id}`, fetchInit('GET', { bearer: DUMMY_ACCESS_TOKEN })])
       })
 
       test("should map a 404 to a ConfidentialStatusUnavailableError for an id this process did not quote, with 'confidential: true'", async () => {
@@ -2076,6 +2100,7 @@ describe('NearIntentsSwidgeProtocol', () => {
           status: 404,
           message: `1Click shows the status of the NEAR Confidential Balance operation '${id}' only with its owner's session, and this account has none for this 'baseUrl' and 'apiKey' that can be had without a signature: confirm it with waitForConfidentialSettlement(), which reads the balance.`
         })
+        expectFetchCalls([`${DUMMY_PROXY_URL}/v0/status?depositAddress=${id}`, fetchInit('GET')])
       })
 
       test("should not map a 404 to a ConfidentialStatusUnavailableError for an id this process did not quote, without 'confidential: true'", async () => {
@@ -2088,6 +2113,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expect(promise).rejects.toBeInstanceOf(NoSuchElementError)
         await expect(promise).rejects.not.toBeInstanceOf(ConfidentialStatusUnavailableError)
         await expect(promise).rejects.toMatchObject({ message: `1Click has no swap for the deposit address '${id}'.` })
+        expectFetchCalls([`${DUMMY_PROXY_URL}/v0/status?depositAddress=${id}`, fetchInit('GET')])
       })
     })
   })

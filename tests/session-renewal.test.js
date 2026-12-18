@@ -24,6 +24,7 @@ import * as nobleUtils from '@noble/hashes/utils.js'
 import {
   DEFAULT_BASE_URL,
   DUMMY_EVM_OWNER_ADDRESS,
+  DUMMY_RANDOM_BYTES,
   ENSURE_HINT,
   EVM_ADDRESS,
   NEAR_RPC_FALLBACK_URL,
@@ -33,21 +34,22 @@ import {
   REFRESHED_ACCESS_TOKEN,
   REFRESHED_EXPIRES_IN,
   contractRefresh,
+  evmSignedData,
   fetchInit,
   jsonResponse,
   loadFixture,
   postedBodies,
   routeFetch,
   signAsEvmWallet,
+  signInPayload,
   statusResponse,
   useFixedClock
 } from './support.js'
 
-const randomBytesMock = jest.fn()
-
+// The entropy source of the sign-in nonce returns fixed bytes, so every signed payload is known.
 jest.unstable_mockModule('@noble/hashes/utils.js', () => ({
   ...nobleUtils,
-  randomBytes: randomBytesMock
+  randomBytes: (length) => DUMMY_RANDOM_BYTES.slice(0, length)
 }))
 
 const {
@@ -115,7 +117,9 @@ const REFRESH_URL = `${DEFAULT_BASE_URL}/v0/auth/refresh`
 const AUTH_URL = `${DEFAULT_BASE_URL}/v0/auth/authenticate`
 
 /** The deposit address of a shield or spend whose status is read. */
-const DUMMY_DEPOSIT_ADDRESS = 'dummy-deposit-address-0000000000000000000000000000'
+const DEPOSIT_ADDRESS = 'dummy-deposit-address-0000000000000000000000000000'
+
+const STATUS_URL = `${DEFAULT_BASE_URL}/v0/status?depositAddress=${DEPOSIT_ADDRESS}`
 
 /** The balances of the balance fixture, as getConfidentialBalances returns them. */
 const BALANCES = [
@@ -157,19 +161,11 @@ function oneClickCalls () {
     .map(([url, init]) => `${init?.method ?? 'GET'} ${url}`)
 }
 
-/** The random bytes of every sign-in nonce. */
-const DUMMY_RANDOM_BYTES = Uint8Array.of(0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17)
+/** The sign-in payload the owner's wallet signs at NOW: salt 252812b3, deadline NOW + 5 min, start NOW, DUMMY_RANDOM_BYTES. */
+const PAYLOAD_AT_NOW = signInPayload(OWNER_ID)
 
-/** The sign-in payload the owner's wallet signs, with its deadline (sign-in time + 5 minutes) and nonce. */
-function signInPayload (deadline, nonce) {
-  return `{"signer_id":"${OWNER_ID}","verifying_contract":"intents.near","deadline":"${deadline}","nonce":"${nonce}","intents":[]}`
-}
-
-/** The sign-in payload signed at NOW: salt 252812b3, deadline NOW + 5 min, start NOW, DUMMY_RANDOM_BYTES. */
-const PAYLOAD_AT_NOW = signInPayload('2026-12-16T12:05:00.000Z', 'Vij2xgAlKBKzADi5KGy68RgAgFRPJrrxGBESExQVFhc=')
-
-/** The sign-in payload signed at RENEW_AT (2026-12-16T12:55:00.001Z). */
-const PAYLOAD_AT_RENEW = signInPayload('2026-12-16T13:00:00.001Z', 'Vij2xgAlKBKzQGIcgGy98RhAqremJr3xGBESExQVFhc=')
+/** The sign-in payload the owner's wallet signs at RENEW_AT. */
+const PAYLOAD_AT_RENEW = signInPayload(OWNER_ID, { at: RENEW_AT })
 
 /** Signs the owner in, then forgets the requests and the signature. */
 async function signedIn (config = {}) {
@@ -186,8 +182,6 @@ beforeEach(() => {
   ownerSignMock.mockReset()
   ownerSignMock.mockImplementation(async (text) => signAsEvmWallet(text))
   otherSignMock.mockReset()
-  randomBytesMock.mockReset()
-  randomBytesMock.mockImplementation((length) => DUMMY_RANDOM_BYTES.slice(0, length))
   routeFetch(fetchMock)
   useFixedClock()
 })
@@ -226,6 +220,10 @@ describe('NearIntentsSwidgeProtocol', () => {
         body: undefined
       })
       expect(JSON.stringify(error)).not.toContain(DUMMY_ACCESS_TOKEN)
+      expect(oneClickCalls()).toEqual([`POST ${AUTH_URL}`])
+      expect(fetchMock).toHaveBeenLastCalledWith(AUTH_URL, fetchInit('POST', { body: { signedData: evmSignedData(PAYLOAD_AT_NOW) } }))
+      expect(ownerSignMock).toHaveBeenCalledTimes(1)
+      expect(ownerSignMock).toHaveBeenCalledWith(PAYLOAD_AT_NOW)
     })
 
     test.each(MALFORMED_SIGN_IN_ANSWERS)('should keep no session after a sign-in answered with %s', async (_, body) => {
@@ -544,16 +542,18 @@ describe('NearIntentsSwidgeProtocol', () => {
       test('should throw the 1Click error of the renewal', async () => {
         const protocol = await refusedStatusSession()
 
-        const promise = protocol.getSwidgeStatus(DUMMY_DEPOSIT_ADDRESS, { confidential: true })
+        const promise = protocol.getSwidgeStatus(DEPOSIT_ADDRESS, { confidential: true })
 
         await expect(promise).rejects.toBeInstanceOf(OneClickApiError)
         await expect(promise).rejects.toMatchObject({ reason: 'INTERNAL_SERVER_ERROR', message: REFRESH_UNAVAILABLE_MESSAGE, path: '/v0/auth/refresh' })
+        expect(oneClickCalls()).toEqual([`GET ${STATUS_URL}`, `POST ${REFRESH_URL}`, `POST ${REFRESH_URL}`])
+        expect(fetchMock).toHaveBeenNthCalledWith(1, STATUS_URL, fetchInit('GET', { bearer: DUMMY_ACCESS_TOKEN }))
         expect(ownerSignMock).not.toHaveBeenCalled()
       })
 
       test('should keep the session', async () => {
         const protocol = await refusedStatusSession()
-        await protocol.getSwidgeStatus(DUMMY_DEPOSIT_ADDRESS, { confidential: true }).catch(() => {})
+        await protocol.getSwidgeStatus(DEPOSIT_ADDRESS, { confidential: true }).catch(() => {})
         routeFetch(fetchMock)
         fetchMock.mockClear()
 
@@ -570,7 +570,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       routeFetch(fetchMock, { refresh: () => jsonResponse({ message: 'dummy-unavailable' }, 503) })
       jest.setSystemTime(EXPIRING_AT)
 
-      const promise = createProtocol(account).getSwidgeStatus(DUMMY_DEPOSIT_ADDRESS, { confidential: true })
+      const promise = createProtocol(account).getSwidgeStatus(DEPOSIT_ADDRESS, { confidential: true })
 
       await expect(promise).rejects.toBeInstanceOf(OneClickApiError)
       await expect(promise).rejects.toMatchObject({ reason: 'INTERNAL_SERVER_ERROR', message: REFRESH_UNAVAILABLE_MESSAGE, path: '/v0/auth/refresh' })
@@ -811,7 +811,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(session).toEqual({ accountId: OWNER_ID, expiresAt: Math.floor(LIVE_REFRESH_END_AT / 1000) + DUMMY_AUTH_RESPONSE.expiresIn, obtained: 'signed' })
         expect(oneClickCalls()).toEqual([`POST ${AUTH_URL}`])
         expect(ownerSignMock).toHaveBeenCalledTimes(1)
-        expect(ownerSignMock).toHaveBeenCalledWith(signInPayload('2026-12-23T12:04:30.000Z', 'Vij2xgAlKBKzAIy+JXXg8xgA1FlML+DzGBESExQVFhc='))
+        expect(ownerSignMock).toHaveBeenCalledWith(signInPayload(OWNER_ID, { at: LIVE_REFRESH_END_AT }))
       })
     })
 
@@ -840,6 +840,25 @@ describe('NearIntentsSwidgeProtocol', () => {
       })
       expect(JSON.stringify(error)).not.toContain(DUMMY_ACCESS_TOKEN)
       expect(oneClickCalls()).toEqual([`POST ${AUTH_URL}`])
+      expect(fetchMock).toHaveBeenLastCalledWith(AUTH_URL, fetchInit('POST', { body: { signedData: evmSignedData(PAYLOAD_AT_NOW) } }))
+      expect(ownerSignMock).toHaveBeenCalledTimes(1)
+      expect(ownerSignMock).toHaveBeenCalledWith(PAYLOAD_AT_NOW)
+    })
+
+    test('should throw the OneClickApiError of a sign-in 1Click fails with a 5xx, after one signature, and never retry it', async () => {
+      routeFetch(fetchMock, { auth: () => jsonResponse({ message: 'dummy-unavailable' }, 500) })
+      const protocol = createProtocol(ownerAccount())
+
+      const promise = protocol.ensureConfidentialSession()
+
+      await expect(promise).rejects.toBeInstanceOf(OneClickApiError)
+      await expect(promise).rejects.toMatchObject({
+        reason: 'INTERNAL_SERVER_ERROR',
+        message: '1Click API POST /v0/auth/authenticate failed with HTTP 500: dummy-unavailable.',
+        status: 500
+      })
+      expect(oneClickCalls()).toEqual([`POST ${AUTH_URL}`])
+      expect(fetchMock).toHaveBeenLastCalledWith(AUTH_URL, fetchInit('POST', { body: { signedData: evmSignedData(PAYLOAD_AT_NOW) } }))
       expect(ownerSignMock).toHaveBeenCalledTimes(1)
       expect(ownerSignMock).toHaveBeenCalledWith(PAYLOAD_AT_NOW)
     })
@@ -879,7 +898,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       expect(session).toEqual({ accountId: OWNER_ID, expiresAt: Math.floor(REFRESH_EXPIRES_AT / 1000) + DUMMY_AUTH_RESPONSE.expiresIn, obtained: 'signed' })
       expect(oneClickCalls()).toEqual([`POST ${AUTH_URL}`])
       expect(ownerSignMock).toHaveBeenCalledTimes(1)
-      expect(ownerSignMock).toHaveBeenCalledWith(signInPayload('2027-01-15T12:05:00.000Z', 'Vij2xgAlKBKzADj7L9Xv+hgAgJZWj+/6GBESExQVFhc='))
+      expect(ownerSignMock).toHaveBeenCalledWith(signInPayload(OWNER_ID, { at: REFRESH_EXPIRES_AT }))
     })
 
     test('should ask the wallet for one signature for concurrent callers', async () => {
@@ -1054,7 +1073,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         routeFetch(fetchMock, { status: () => ++calls === 1 ? jsonResponse({ message: 'dummy-unauthorized' }, 401) : statusResponse('SUCCESS') })
         const protocol = createProtocol(otherAccount(), CONFIG)
 
-        const status = await protocol.getSwidgeStatus(DUMMY_DEPOSIT_ADDRESS, { confidential: true })
+        const status = await protocol.getSwidgeStatus(DEPOSIT_ADDRESS, { confidential: true })
 
         expect(status).toEqual({
           status: 'completed',
@@ -1081,15 +1100,18 @@ describe('NearIntentsSwidgeProtocol', () => {
         })
         const protocol = createProtocol(otherAccount(), CONFIG)
 
-        const promise = protocol.getSwidgeStatus(DUMMY_DEPOSIT_ADDRESS, { confidential: true })
+        const promise = protocol.getSwidgeStatus(DEPOSIT_ADDRESS, { confidential: true })
 
         await expect(promise).rejects.toBeInstanceOf(ConfidentialStatusUnavailableError)
         await expect(promise).rejects.toMatchObject({
-          message: `1Click no longer accepts the NEAR Confidential Balance session of the owner of this private balance, EVM account 0 on 'ethereum' (${OWNER_ID}), and it could not be renewed without a signature: call ensureConfidentialSession() on the protocol of that account (one wallet signature, at a moment the app chooses) and ask for the status of '${DUMMY_DEPOSIT_ADDRESS}' again, or confirm it with waitForConfidentialSettlement(), which reads the balance.`,
+          message: `1Click no longer accepts the NEAR Confidential Balance session of the owner of this private balance, EVM account 0 on 'ethereum' (${OWNER_ID}), and it could not be renewed without a signature: call ensureConfidentialSession() on the protocol of that account (one wallet signature, at a moment the app chooses) and ask for the status of '${DEPOSIT_ADDRESS}' again, or confirm it with waitForConfidentialSettlement(), which reads the balance.`,
           sessionSent: true,
           status: 401,
           reauth: OWNER_REAUTH
         })
+        expect(oneClickCalls()).toEqual([`GET ${STATUS_URL}`, `POST ${REFRESH_URL}`])
+        expect(fetchMock).toHaveBeenNthCalledWith(1, STATUS_URL, fetchInit('GET', { bearer: DUMMY_ACCESS_TOKEN }))
+        expect(fetchMock).toHaveBeenNthCalledWith(2, REFRESH_URL, fetchInit('POST', { body: { refreshToken: DUMMY_REFRESH_TOKEN } }))
         expect(otherSignMock).not.toHaveBeenCalled()
         expect(ownerSignMock).not.toHaveBeenCalled()
       })
