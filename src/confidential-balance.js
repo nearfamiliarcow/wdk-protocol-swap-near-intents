@@ -18,7 +18,7 @@ import { AccountRequiredError, ReadOnlyAccountRequiredError, ValueError } from '
 import { DisposalError, NoSuchElementError } from '@tetherto/wdk-wallet'
 
 import { ConfidentialSwapError, ConfidentialSwapErrorReason, OneClickApiError, copyApiDetails, mapAuthRejection } from './errors.js'
-import { getOwner, getSigningStandard, hasSigningStandard, signPayload } from './confidential-signers.js'
+import { getOwner, getSigningStandard, hasSigningStandard, ownerUnsupportedMessage, signPayload } from './confidential-signers.js'
 import { MAX_NEAR_RPC_URLS, buildAuthPayload, forgetCurrentSalt, getCurrentSalt, nearRpcUrlsOf } from './intents-nonce.js'
 import { DEFAULT_VERIFYING_CONTRACTS, MAX_INTENT_LIFETIME_MS } from './confidential-intent.js'
 import { dropIfDisposed, dropSession, readSession, sessionAccountOf } from './confidential-session.js'
@@ -299,7 +299,7 @@ export async function readBalancesWithSession ({ account, client, settings, salt
   }
 
   if (account !== undefined && !hasSigningStandard(account)) {
-    throw new ConfidentialSwapError('This account has no NEAR Confidential Balance: only EVM, Solana and Tron accounts can own one. Nothing was sent.', {
+    throw new ConfidentialSwapError(ownerUnsupportedMessage(account), {
       reason: ConfidentialSwapErrorReason.OWNER_UNSUPPORTED
     })
   }

@@ -20,13 +20,18 @@
 
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals'
 
-import { base58 } from '@scure/base'
+import { ed25519 } from '@noble/curves/ed25519.js'
+import { secp256k1 } from '@noble/curves/secp256k1.js'
+import { sha256 } from '@noble/hashes/sha2.js'
+import { keccak_256 as keccak256 } from '@noble/hashes/sha3.js'
+import { base58, hex } from '@scure/base'
 
 import NearIntentsSwidgeProtocol, {
   ConfidentialStatusUnavailableError,
   ConfidentialSwapError,
   DisposalError,
   ProviderError,
+  UnsupportedOperationError,
   ValueError,
   resolveConfidentialOwner
 } from '../index.js'
@@ -93,7 +98,30 @@ class DummyAccount {
   async quoteSendTransaction () { return { fee: 5_000n } }
   sendTransaction (tx) { return sendTransactionMock(tx) }
   transfer (options) { return transferMock(options) }
-  sign (message) { return signMock(message) }
+  sign (message) { return signMock(message, this) }
+}
+
+const utf8 = (text) => new TextEncoder().encode(text)
+
+/** Signs like wdk-wallet-tron: the 'TRON' EIP-191 style prefix, 0x r s v, v 27 or 28. */
+function signAsTronWallet (text) {
+  const message = utf8(text)
+  const hash = keccak256(new Uint8Array([...utf8(`\x19TRON Signed Message:\n${message.length}`), ...message]))
+  const recovered = secp256k1.sign(hash, sha256(utf8('dummy-tron-key')), { prehash: false, format: 'recovered' })
+  return `0x${hex.encode(recovered.subarray(1))}${(recovered[0] + 27).toString(16)}`
+}
+
+/** Signs like wdk-wallet-solana (and wdk-wallet-solana-gasless, which shares its signer): ed25519 over the UTF-8 message, hex. */
+function signAsSolanaWallet (text) {
+  return hex.encode(ed25519.sign(utf8(text), sha256(utf8('dummy-solana-key'))))
+}
+
+/** Signs a message with the throwaway key of the account's family (by its class name). */
+function signAsAccount (text, account) {
+  const name = account.constructor.name
+  if (name.startsWith('WalletAccountSolana')) return signAsSolanaWallet(text)
+  if (name.startsWith('WalletAccountTron')) return signAsTronWallet(text)
+  return signAsEvmWallet(text)
 }
 
 class WalletAccountEvm extends DummyAccount {}
@@ -103,6 +131,16 @@ class WalletAccountBtc extends DummyAccount {}
 
 /** An ERC-4337 smart account (`@tetherto/wdk-wallet-evm-erc-4337`). */
 class WalletAccountEvmErc4337 extends DummyAccount {
+  getUserOperationReceipt () {}
+}
+
+/** An EVM 7702 gasless account (`@tetherto/wdk-wallet-evm-7702-gasless`): UserOperations, but the EOA's address and signature. */
+class WalletAccountEvm7702Gasless extends DummyAccount {
+  constructor (address) {
+    super(address)
+    this._config = { delegationAddress: '0xe6Cae83BdE06E4c305530e199D7217f42808555B', isSponsored: true }
+  }
+
   getUserOperationReceipt () {}
 }
 
@@ -125,6 +163,8 @@ class WalletAccountTronGasfree extends DummyAccount {
 const ADDRESSES = {
   WalletAccountEvm: [EVM.address, EVM_1.address],
   WalletAccountEvmErc4337: [SMART_ADDRESS, EVM_1.address],
+  WalletAccountEvmPaymaster: [EVM.address],
+  WalletAccountEvm7702Gasless: [EVM.address],
   WalletAccountSolana: [SOLANA.address],
   WalletAccountSolanaGasless: [SOLANA.address],
   WalletAccountTron: [TRON.address],
@@ -175,7 +215,19 @@ async function expectRefused (promise, ErrorClass, fields) {
   expect(sendTransactionMock).not.toHaveBeenCalled()
 }
 
-const NOT_OWNER_MESSAGE = "This private balance is owned by EVM account 0 on 'ethereum' (0x724ade1293e8d4ea213920c2983b59b78bab8fad): use the protocol of that account to sign in, spend, swap, withdraw or send privately. Nothing was sent."
+// One owner rule on both paths (DESIGN-OWNER.md): the address an account reports must be the
+// key its sign() signs with. ERC-4337 (a Safe address) and Tron gas-free (a GasFree contract
+// account) are refused with the advice to register the plain wallet of the same seed.
+
+const SMART_ACCOUNT_REFUSAL = 'an ERC-4337 smart account: its address is a smart contract (a Safe), not the key it signs with'
+const GASFREE_REFUSAL = 'a Tron gas-free account: its address is a GasFree contract account, not the key it signs with'
+const PLAIN_EVM_ADVICE = 'Register the plain EVM wallet (@tetherto/wdk-wallet-evm) of the same seed for the owner, and keep this account for funding: a shield from it is a normal send.'
+const PLAIN_TRON_ADVICE = 'Register the plain Tron wallet (@tetherto/wdk-wallet-tron) of the same seed for the owner, and keep this account for funding: a shield from it is a normal send.'
+const NOT_MOVED = 'so it cannot own a private balance, and the owner is not moved to another family on its own.'
+const SMART_ACCOUNT_OWNER_MESSAGE = `EVM account 0 on 'ethereum' is ${SMART_ACCOUNT_REFUSAL}, ${NOT_MOVED} ${PLAIN_EVM_ADVICE} Set 'owner' to the account of that wallet.`
+const GASFREE_OWNER_MESSAGE = `Tron account 0 on 'tron' is ${GASFREE_REFUSAL}, ${NOT_MOVED} ${PLAIN_TRON_ADVICE} Set 'owner' to the account of that wallet.`
+
+const NOT_OWNER_MESSAGE ="This private balance is owned by EVM account 0 on 'ethereum' (0x724ade1293e8d4ea213920c2983b59b78bab8fad): use the protocol of that account to sign in, spend, swap, withdraw or send privately. Nothing was sent."
 
 beforeEach(() => {
   useFixedClock()
@@ -183,7 +235,7 @@ beforeEach(() => {
   signMock.mockReset()
   transferMock.mockReset()
   sendTransactionMock.mockReset()
-  signMock.mockImplementation(async (text) => signAsEvmWallet(text))
+  signMock.mockImplementation(async (text, account) => signAsAccount(text, account))
 })
 
 afterEach(() => {
@@ -234,12 +286,9 @@ describe('resolveConfidentialOwner', () => {
       expect(fetchMock).not.toHaveBeenCalled()
     })
 
-    const SET_OWNER = "it cannot own a private balance, and the owner is not moved to another family on its own. Set 'owner' to a plain EVM, Solana or Tron account."
-
     test.each([
-      ['an ERC-4337 smart account', { ethereum: WalletAccountEvmErc4337, solana: WalletAccountSolana }, `EVM account 0 on 'ethereum' is a smart or gasless account (evm-erc-4337): ${SET_OWNER}`],
-      ['a Solana gasless account', { solana: WalletAccountSolanaGasless }, `Solana account 0 on 'solana' is a smart or gasless account (solana-gasless): ${SET_OWNER}`],
-      ['a Tron gas-free account', { tron: WalletAccountTronGasfree, bitcoin: WalletAccountBtc }, `Tron account 0 on 'tron' is a smart or gasless account (tron-gasfree): ${SET_OWNER}`]
+      ['an ERC-4337 smart account', { ethereum: WalletAccountEvmErc4337, solana: WalletAccountSolana }, SMART_ACCOUNT_OWNER_MESSAGE],
+      ['a Tron gas-free account', { tron: WalletAccountTronGasfree, bitcoin: WalletAccountBtc }, GASFREE_OWNER_MESSAGE]
     ])('should refuse %s as the owner, without falling back to another family', async (_, wallets, message) => {
       const wdk = fakeWdk(wallets)
 
@@ -682,6 +731,96 @@ describe('confidentialBalance.owner', () => {
 
       fetchMock.mockClear()
       await expectRefused(protocol.getConfidentialBalances(), ConfidentialSwapError, { reason: 'CONFIDENTIAL_SESSION_REQUIRED' })
+    })
+  })
+})
+
+/** An EVM paymaster account of no known package: refused, the module cannot tell what it signs with. */
+class WalletAccountEvmPaymaster extends DummyAccount {
+  getPaymasterTokenBalance () {}
+}
+
+describe('gasless and smart accounts: one owner rule on both paths', () => {
+  describe('Solana gasless (its address is the key it signs with; the paymaster only pays the fee)', () => {
+    test('should be chosen as the owner by resolveConfidentialOwner', async () => {
+      const wdk = fakeWdk({ solana: WalletAccountSolanaGasless, bitcoin: WalletAccountBtc })
+
+      const owner = await resolveConfidentialOwner(wdk, { blockchains: wdk.blockchains })
+
+      expect(owner).toEqual({ accountId: SOLANA.accountId, family: 'solana', index: 0, blockchain: 'solana' })
+    })
+
+    test('should sign in as its own owner (per instance), checked like intents.near', async () => {
+      routeFetch(fetchMock)
+
+      const session = await createProtocol(new WalletAccountSolanaGasless(SOLANA.address)).authenticateConfidentialBalance()
+
+      expect(session.accountId).toBe(SOLANA.accountId)
+      expect(postedBodies(fetchMock, '/v0/auth/authenticate')[0].signedData.standard).toBe('raw_ed25519')
+    })
+
+    test("should sign in as the configured owner of 'confidentialBalance.owner'", async () => {
+      routeFetch(fetchMock)
+      const owner = { accountId: SOLANA.accountId, family: 'solana', index: 0, blockchain: 'solana' }
+
+      const session = await withOwner(new WalletAccountSolanaGasless(SOLANA.address), owner).authenticateConfidentialBalance()
+
+      expect(session.accountId).toBe(SOLANA.accountId)
+    })
+  })
+
+  describe('EVM 7702 gasless (its address is the EOA and it signs with the EOA)', () => {
+    test('should be chosen as the owner by resolveConfidentialOwner', async () => {
+      const wdk = fakeWdk({ ethereum: WalletAccountEvm7702Gasless, solana: WalletAccountSolana })
+
+      await expect(resolveConfidentialOwner(wdk, { blockchains: wdk.blockchains })).resolves.toEqual(EVM_OWNER)
+    })
+
+    test('should sign in per instance and as the configured owner, checked like intents.near', async () => {
+      routeFetch(fetchMock)
+
+      await expect(createProtocol(new WalletAccountEvm7702Gasless(EVM.address)).authenticateConfidentialBalance()).resolves.toMatchObject({ accountId: EVM.accountId })
+      await expect(withOwner(new WalletAccountEvm7702Gasless(EVM.address)).authenticateConfidentialBalance()).resolves.toMatchObject({ accountId: EVM.accountId })
+    })
+  })
+
+  describe.each([
+    ['an ERC-4337 smart account', () => new WalletAccountEvmErc4337(SMART_ADDRESS), SMART_ACCOUNT_REFUSAL, PLAIN_EVM_ADVICE],
+    ['a Tron gas-free account', () => new WalletAccountTronGasfree(TRON.address), GASFREE_REFUSAL, PLAIN_TRON_ADVICE],
+    ['an unknown gasless account', () => new WalletAccountEvmPaymaster(EVM.address), 'a gasless account of an unknown wallet package: the module cannot tell whether its address is the key it signs with', PLAIN_EVM_ADVICE]
+  ])('%s (refused as owner on both paths)', (_, account, refusal, advice) => {
+    const [name, why] = refusal.split(': ')
+
+    test.each(['getConfidentialAccountId', 'authenticateConfidentialBalance'])('should refuse %s per instance, naming the plain wallet', async (method) => {
+      await expectRefused(createProtocol(account())[method](), UnsupportedOperationError, {
+        message: `Method '${method} (${name} cannot own a NEAR Confidential Balance: ${why}. ${advice})' is not supported.`
+      })
+    })
+
+    test('should refuse a balance read per instance, naming the plain wallet', async () => {
+      await expectRefused(createProtocol(account()).getConfidentialBalances(), ConfidentialSwapError, {
+        reason: 'CONFIDENTIAL_OWNER_UNSUPPORTED',
+        message: `This account is ${refusal}, so it cannot own a NEAR Confidential Balance. ${advice} Nothing was sent.`
+      })
+    })
+
+    test('should never count as the configured owner, even at the owner id', async () => {
+      const ownerAccount = account()
+      const owner = { accountId: (await createProtocol(new WalletAccountEvm(EVM.address)).getConfidentialAccountId()), family: 'evm', index: 0 }
+      signMock.mockClear()
+
+      await expectRefused(withOwner(ownerAccount, owner).authenticateConfidentialBalance(), ConfidentialSwapError, { reason: 'CONFIDENTIAL_NOT_OWNER' })
+    })
+  })
+
+  test('should refuse an unknown gasless account as owner in resolveConfidentialOwner', async () => {
+    const wdk = fakeWdk({ ethereum: WalletAccountEvmPaymaster })
+
+    const promise = resolveConfidentialOwner(wdk, { blockchains: wdk.blockchains })
+
+    await expect(promise).rejects.toMatchObject({
+      reason: 'CONFIDENTIAL_OWNER_UNSUPPORTED',
+      message: `EVM account 0 on 'ethereum' is a gasless account of an unknown wallet package: the module cannot tell whether its address is the key it signs with, ${NOT_MOVED} ${PLAIN_EVM_ADVICE} Set 'owner' to the account of that wallet.`
     })
   })
 })

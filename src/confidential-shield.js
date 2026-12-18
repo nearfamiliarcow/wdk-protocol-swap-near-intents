@@ -22,7 +22,7 @@
 import { ReadOnlyAccountRequiredError, ValueError } from '@tetherto/wdk-wallet/protocols'
 
 import { ConfidentialSwapError, ConfidentialSwapErrorReason } from './errors.js'
-import { getOwner, getSigningStandard, hasSigningStandard } from './confidential-signers.js'
+import { getOwner, getSigningStandard, hasSigningStandard, ownerUnsupportedMessage } from './confidential-signers.js'
 import { asRecord, correlationIdOf } from './utils.js'
 
 /** @typedef {import('@tetherto/wdk-wallet').IWalletAccountReadOnly} IWalletAccountReadOnly */
@@ -128,7 +128,7 @@ export async function getBalanceOwner (account, method, action) {
   }
 
   if (!hasSigningStandard(account)) {
-    throw new ConfidentialSwapError('This account has no NEAR Confidential Balance: only EVM, Solana and Tron accounts can own one. Nothing was sent.', {
+    throw new ConfidentialSwapError(ownerUnsupportedMessage(account), {
       reason: ConfidentialSwapErrorReason.OWNER_UNSUPPORTED
     })
   }

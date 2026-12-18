@@ -63,9 +63,12 @@ export type ConfidentialOwnerWallet = {
  * 'confidentialBalance.owner' (store it: it is public data).
  *
  * The default rule is fixed: EVM account 0 if the wallet has an EVM wallet, else Solana account 0,
- * else Tron account 0. 'owner' picks another family, account index or blockchain. A smart, gasless
- * or gas-free account cannot own a private balance: it is refused, and the rule never moves on to
- * another family by itself (set 'owner'). The same seed and the same wallets give the same owner.
+ * else Tron account 0. 'owner' picks another family, account index or blockchain. An account whose
+ * address is not the key it signs with (an ERC-4337 or Safe smart account, a Tron gas-free account,
+ * a gasless account of an unknown package) cannot own a private balance: it is refused, and the
+ * rule never moves on to another family by itself (register the plain wallet of the same seed and
+ * set 'owner'). Solana gasless and EVM 7702 gasless accounts can own one. The same seed and the
+ * same wallets give the same owner.
  * Changing the owner later hides the funds of the old owner's balance from the app until they are
  * moved with a private send from the old owner.
  *
@@ -85,7 +88,7 @@ export type ConfidentialOwnerWallet = {
  * @throws {ValueError} If the WDK does not return the account of a listed blockchain (e.g. no wallet is registered for it).
  * @throws {ValueError} If 'owner' is set and none of the blockchains is a wallet of its family.
  * @throws {ValueError} If two plain accounts of the owner family have different owner ids (custom derivation paths): set 'owner.blockchain'.
- * @throws {ConfidentialSwapError} If the chosen account is a smart, gasless or gas-free account (reason CONFIDENTIAL_OWNER_UNSUPPORTED).
+ * @throws {ConfidentialSwapError} If the chosen account's address is not the key it signs with: an ERC-4337 or Safe smart account, a Tron gas-free account or a gasless account of an unknown package (reason CONFIDENTIAL_OWNER_UNSUPPORTED; the message names the plain wallet to register).
  * @throws {ConfidentialSwapError} If 'owner' is not set and no blockchain is an EVM, Solana or Tron wallet, e.g. a Bitcoin-only wallet (reason CONFIDENTIAL_OWNER_UNSUPPORTED).
  * @throws {DisposalError} If the owner account has been disposed (the wallet's error, passed through unchanged, like every WDK error of the wallet).
  * @throws {ProviderError} If the wallet fails to return the address of the owner account with an error that is not a WDK error (reason OWNER_READ_FAILED).

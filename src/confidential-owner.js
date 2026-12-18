@@ -23,8 +23,7 @@
 import { ProviderError, ValueError, WdkError } from '@tetherto/wdk-wallet/protocols'
 
 import { ConfidentialSwapError, ConfidentialSwapErrorReason, NearIntentsErrorReason } from './errors.js'
-import { getOwner, getSigningStandard, isBurnOwnerId } from './confidential-signers.js'
-import { getAccountFeeProfile } from './account-types.js'
+import { getOwner, getSigningStandard, isBurnOwnerId, ownerRefusal } from './confidential-signers.js'
 import { detectAccountFamily } from './chains.js'
 import { errorMessage } from './utils.js'
 
@@ -32,6 +31,7 @@ import { errorMessage } from './utils.js'
 
 /** @typedef {import('./near-intents-swidge-protocol.js').ConfidentialSigningStandard} ConfidentialSigningStandard */
 /** @typedef {import('./confidential-signers.js').ConfidentialOwner} ConfidentialOwner */
+/** @typedef {import('./confidential-signers.js').OwnerRefusal} OwnerRefusal */
 
 /**
  * The wallet family of a NEAR Confidential Balance owner: 'evm', 'solana' or 'tron'.
@@ -186,14 +186,30 @@ export function notOwnerError (owner) {
 }
 
 /**
- * Tells whether an account can own a NEAR Confidential Balance under the owner rule: a plain EVM,
- * Solana or Tron account. Smart, gasless and gas-free accounts cannot.
+ * Tells whether an account of an owner family can own a NEAR Confidential Balance: the same rule
+ * as the per-instance owner (ownerRefusal). Plain accounts, EVM 7702 gasless and Solana gasless
+ * accounts can;
+ * ERC-4337 smart accounts, Tron gas-free accounts and unknown gasless accounts cannot.
  *
  * @param {IWalletAccountReadOnly} account - The account.
- * @returns {boolean} True for a plain account of an owner family.
+ * @returns {boolean} True if the account can own a private balance.
  */
-function isPlainAccount (account) {
-  return getAccountFeeProfile(account).kind === 'standard'
+function canOwn (account) {
+  return ownerRefusal(account) === undefined
+}
+
+/**
+ * Builds the error of a candidate that cannot own a private balance (see canOwn).
+ *
+ * @param {Candidate} candidate - The candidate, of an owner family.
+ * @param {number} index - The account index.
+ * @returns {ConfidentialSwapError} A ConfidentialSwapError with reason CONFIDENTIAL_OWNER_UNSUPPORTED.
+ */
+function refusedOwnerError ({ blockchain, account, family }, index) {
+  const refusal = /** @type {OwnerRefusal} */ (ownerRefusal(account))
+  return new ConfidentialSwapError(`${FAMILY_NAMES[/** @type {ConfidentialOwnerFamily} */ (family)]} account ${index} on '${blockchain}' is ${refusal.name}: ${refusal.why}, so it cannot own a private balance, and the owner is not moved to another family on its own. ${refusal.advice} Set 'owner' to the account of that wallet.`, {
+    reason: ConfidentialSwapErrorReason.OWNER_UNSUPPORTED
+  })
 }
 
 /**
@@ -217,7 +233,7 @@ function ownerFamilyOf (account) {
  * @returns {Promise<boolean>} True if the account is the owner.
  */
 export async function isOwnerAccount (account, owner) {
-  if (account === undefined || !isPlainAccount(account) || ownerFamilyOf(account) !== owner.family) return false
+  if (account === undefined || !canOwn(account) || ownerFamilyOf(account) !== owner.family) return false
   const own = await getOwner(account, FAMILY_STANDARDS[owner.family])
   return own.accountId === owner.accountId
 }
@@ -280,9 +296,12 @@ function listNames (names) {
  * 'confidentialBalance.owner' (store it: it is public data).
  *
  * The default rule is fixed: EVM account 0 if the wallet has an EVM wallet, else Solana account 0,
- * else Tron account 0. 'owner' picks another family, account index or blockchain. A smart, gasless
- * or gas-free account cannot own a private balance: it is refused, and the rule never moves on to
- * another family by itself (set 'owner'). The same seed and the same wallets give the same owner.
+ * else Tron account 0. 'owner' picks another family, account index or blockchain. An account whose
+ * address is not the key it signs with (an ERC-4337 or Safe smart account, a Tron gas-free account,
+ * a gasless account of an unknown package) cannot own a private balance: it is refused, and the
+ * rule never moves on to another family by itself (register the plain wallet of the same seed and
+ * set 'owner'). Solana gasless and EVM 7702 gasless accounts can own one. The same seed and the
+ * same wallets give the same owner.
  * Changing the owner later hides the funds of the old owner's balance from the app until they are
  * moved with a private send from the old owner.
  *
@@ -302,7 +321,7 @@ function listNames (names) {
  * @throws {ValueError} If the WDK does not return the account of a listed blockchain (e.g. no wallet is registered for it).
  * @throws {ValueError} If 'owner' is set and none of the blockchains is a wallet of its family.
  * @throws {ValueError} If two plain accounts of the owner family have different owner ids (custom derivation paths): set 'owner.blockchain'.
- * @throws {ConfidentialSwapError} If the chosen account is a smart, gasless or gas-free account (reason CONFIDENTIAL_OWNER_UNSUPPORTED).
+ * @throws {ConfidentialSwapError} If the chosen account's address is not the key it signs with: an ERC-4337 or Safe smart account, a Tron gas-free account or a gasless account of an unknown package (reason CONFIDENTIAL_OWNER_UNSUPPORTED; the message names the plain wallet to register).
  * @throws {ConfidentialSwapError} If 'owner' is not set and no blockchain is an EVM, Solana or Tron wallet, e.g. a Bitcoin-only wallet (reason CONFIDENTIAL_OWNER_UNSUPPORTED).
  * @throws {DisposalError} If the owner account has been disposed (the wallet's error, passed through unchanged, like every WDK error of the wallet).
  * @throws {ProviderError} If the wallet fails to return the address of the owner account with an error that is not a WDK error (reason OWNER_READ_FAILED).
@@ -330,12 +349,8 @@ export async function resolveConfidentialOwner (wallet, options) {
     const matches = candidates.filter(candidate => candidate.family === family)
     if (matches.length === 0) continue
 
-    const unsupported = matches.find(({ account }) => !isPlainAccount(account))
-    if (unsupported !== undefined) {
-      throw new ConfidentialSwapError(`${FAMILY_NAMES[family]} account ${index} on '${unsupported.blockchain}' is a smart or gasless account (${getAccountFeeProfile(unsupported.account).kind}): it cannot own a private balance, and the owner is not moved to another family on its own. Set 'owner' to a plain EVM, Solana or Tron account.`, {
-        reason: ConfidentialSwapErrorReason.OWNER_UNSUPPORTED
-      })
-    }
+    const unsupported = matches.find(({ account }) => !canOwn(account))
+    if (unsupported !== undefined) throw refusedOwnerError(unsupported, index)
 
     const ids = []
     for (const match of matches) ids.push(await ownerIdOf(match, index))
