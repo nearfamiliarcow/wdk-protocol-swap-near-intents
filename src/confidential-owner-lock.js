@@ -79,40 +79,40 @@ async function readCandidateBalances (account, config) {
 }
 
 /**
- * Chooses and locks the owner of a wallet's NEAR Confidential Balance: one owner for every chain of
- * the wallet, so that shields from any chain land in one private balance, and an owner that never
- * changes on its own, across reinstalls, restores on a new device and wallets added later. Call it
- * after the wallets are registered, pass 'owner' to every protocol instance as
- * 'confidentialBalance.owner', and store 'ownerRecord' with the app's data (public data: no token,
- * no key). The module cannot store it: WDK protocols hold no state.
+ * Chooses and locks the one owner of a wallet's NEAR Confidential Balance, to pass to the protocol
+ * of every chain as 'confidentialBalance.owner'. The owner never changes on its own: the app stores
+ * 'ownerRecord' (public data: no token, no key) and passes it back as 'stored'; the module stores
+ * nothing. Call it after the wallets are registered.
  *
- * With 'stored' (every run after the first): returns that owner after checking that the wallet's
- * account at the record's family and index still derives its owner id. Neither the rule nor
- * discovery runs, and nothing is signed or requested.
+ * The owner, in order:
+ * 1. With 'stored': the stored owner, after a check that the wallet's account at the record's
+ *    family and index still derives its owner id. Nothing is scanned, signed or requested.
+ * 2. Without 'stored', unless 'discover' is false: discovery signs in each candidate (the 'owner'
+ *    choice, then EVM account 0, Solana account 0 and Tron account 0, once per owner id, skipping
+ *    accounts that cannot own a balance; one off-chain message signature each, no gas) and reads
+ *    its private balance. The first funded candidate is the owner, even over the 'owner' choice,
+ *    and the other funded candidates are returned in 'otherBalances'. Discovery never quotes,
+ *    spends or retries a sign-in, stops at the first failed sign-in or balance read (no owner is
+ *    chosen on partial data), and leaves the sign-ins cached as 'config' says.
+ * 3. No funded candidate, or 'discover' false: the 'owner' choice, else EVM account 0 if the wallet
+ *    has an EVM wallet, else Solana account 0, else Tron account 0. With 'discover' false nothing
+ *    is signed, and a restored wallet whose balance is under another candidate shows an empty
+ *    balance until the app passes the right record or 'owner' choice.
  *
- * Without 'stored' (first run, reinstall, restore): discovery signs in each candidate (the 'owner'
- * choice, then EVM account 0, Solana account 0 and Tron account 0, once per owner id; an off-chain
- * message signature each, no gas) and reads its private balance. Funds under exactly one candidate
- * make it the owner, even if it is not the default; funds under several pick the first of them in
- * that order, and the others come back in 'otherBalances' so the app can offer a private send to
- * merge them; no funds apply the rule. Discovery never quotes, spends or retries a sign-in, and
- * any failure of a sign-in or balance read stops it (no owner is chosen on partial data). The
- * sign-ins stay cached as 'config' says. 'discover: false' skips discovery (e.g. for a hardware
- * wallet that would prompt once per candidate): the rule then applies without looking for funds,
- * and a restored wallet whose balance is under another candidate shows an empty balance until the
- * app passes the right record or owner.
- *
- * The rule is fixed: the 'owner' choice, else EVM account 0 if the wallet has an EVM wallet, else
- * Solana account 0, else Tron account 0. An account whose address is not the key it signs with (an
- * ERC-4337 or Safe smart account, a Tron gas-free account, a gasless account of an unknown package)
- * cannot own a private balance: it is refused, and the rule never moves on to another family by
- * itself (register the plain wallet of the same seed and set 'owner'). Solana gasless and EVM 7702
- * gasless accounts can own one.
+ * An account whose address is not the key it signs with (an ERC-4337 or Safe smart account, a Tron
+ * gas-free account, a gasless account of an unknown package) cannot own a private balance: it is
+ * refused, and the rule never moves on to another family by itself (register the plain wallet of
+ * the same seed and set 'owner'). Solana gasless and EVM 7702 gasless accounts can own one.
  *
  * @example
- * const { owner, ownerRecord } = await resolveConfidentialOwner(wdk, { blockchains: ['ethereum', 'solana'], stored: savedRecord, config })
+ * // A wallet just created in the app: no discovery, no signature.
+ * const { owner, ownerRecord } = await resolveConfidentialOwner(wdk, { blockchains: ['ethereum', 'solana'], owner: { family: 'evm' }, discover: false })
  * await saveRecord(ownerRecord)
  * wdk.registerProtocol('ethereum', 'near-intents', NearIntentsSwidgeProtocol, { ...config, confidentialBalance: { owner } })
+ * // Every later launch: the saved record, checked, nothing signed.
+ * const { owner: sameOwner } = await resolveConfidentialOwner(wdk, { blockchains: ['ethereum', 'solana'], stored: await loadRecord() })
+ * // A restore without a record: discovery, funds win.
+ * const restored = await resolveConfidentialOwner(wdk, { blockchains: ['ethereum', 'solana'], owner: { family: 'evm' }, config })
  * @param {ConfidentialOwnerWallet} wallet - The WDK instance (or anything with its getAccount).
  * @param {ResolveConfidentialOwnerOptions} options - The registered blockchains, the stored record, the owner chosen by the app, and the discovery settings.
  * @returns {Promise<ResolvedConfidentialOwner>} The owner, the record to store, the other funded candidates and how the owner was chosen.
