@@ -20,7 +20,9 @@
 // session scope of the 1Click client (its base url and API key fingerprint), so a token opened
 // against one host and key is never sent to another. The access token is held in a closure,
 // never in an enumerable property; no refresh token is kept. A session is dropped when its
-// account reports 'disposed', when it expires, and on request.
+// account reports 'disposed', when it expires, and on request. The last account to open a
+// session for an owner id is also kept by that id, so that instances bound to other accounts of
+// the wallet ('confidentialBalance.owner') read the owner's balance with the owner's session.
 
 import { NoSuchElementError } from '@tetherto/wdk-wallet'
 
@@ -68,6 +70,15 @@ import { NoSuchElementError } from '@tetherto/wdk-wallet'
 const SESSIONS = new WeakMap()
 
 /**
+ * The account that last opened a session, by owner id: how a protocol instance bound to another
+ * account of the wallet ('confidentialBalance.owner') finds the owner's sessions. The sessions
+ * themselves stay keyed by that account and its session scopes.
+ *
+ * @type {Map<string, IWalletAccountReadOnly>}
+ */
+const OWNER_ACCOUNTS = new Map()
+
+/**
  * Stores the session of an account for a session scope, replacing any earlier one of that scope.
  *
  * @internal
@@ -81,6 +92,22 @@ export function saveSession (account, scope, { accountId, standard, expiresAtMs,
   const sessions = SESSIONS.get(account) ?? new Map()
   sessions.set(scope, Object.freeze({ accountId, standard, expiresAtMs, accessToken: () => token }))
   SESSIONS.set(account, sessions)
+  OWNER_ACCOUNTS.set(accountId, account)
+}
+
+/**
+ * Returns the account whose sessions belong to an owner id: the account that last opened a
+ * session for it in this process and has not dropped all its sessions since.
+ *
+ * @internal
+ * @param {string} accountId - The owner id.
+ * @returns {IWalletAccountReadOnly} The owner's account.
+ * @throws {NoSuchElementError} If no account opened a session for the owner id.
+ */
+export function sessionAccountOf (accountId) {
+  const account = OWNER_ACCOUNTS.get(accountId)
+  if (account === undefined) throw new NoSuchElementError('No account opened a NEAR Confidential Balance session for this owner.')
+  return account
 }
 
 /**
@@ -133,4 +160,7 @@ export function dropSession (account, scope) {
  */
 export function dropAllSessions (account) {
   SESSIONS.delete(account)
+  for (const [accountId, owner] of OWNER_ACCOUNTS) {
+    if (owner === account) OWNER_ACCOUNTS.delete(accountId)
+  }
 }

@@ -21,6 +21,8 @@
 // - `@tetherto/wdk-wallet-evm-erc-4337`: `getUserOperationReceipt()`. Mode from `_config`:
 //   `useNativeCoins` (gas in ETH), `isSponsored` (paymaster pays), else the `paymasterToken`.
 //   `hash` is the UserOperation hash, not the bundle transaction hash.
+// - `@tetherto/wdk-wallet-evm-7702-gasless`: the same methods and modes, told apart by its required
+//   `_config.delegationAddress`. Its address is the EOA and it signs with the EOA (not a Safe).
 // - `@tetherto/wdk-wallet-solana-gasless`: `getPaymasterTokenBalance()` and a Kora
 //   `_paymaster.getPaymentInstruction()`. Fees always in `_config.paymasterToken`.
 // - `@tetherto/wdk-wallet-ton-gasless`: `getPaymasterTokenBalance()` and `_tonApiClient.gasless`.
@@ -39,7 +41,7 @@
  *
  * @internal
  * @typedef {Object} AccountFeeProfile
- * @property {'standard' | 'evm-erc-4337' | 'solana-gasless' | 'ton-gasless' | 'tron-gasfree' | 'gasless'} kind - The detected account kind: 'standard' for a regular account, 'gasless' for a paymaster account of no specific known package.
+ * @property {'standard' | 'evm-erc-4337' | 'evm-7702-gasless' | 'solana-gasless' | 'ton-gasless' | 'tron-gasfree' | 'gasless'} kind - The detected account kind: 'standard' for a regular account, 'gasless' for a paymaster account of no specific known package.
  * @property {NetworkFeeMode} feeMode - How the account pays network fees.
  * @property {string} [feeToken] - In 'token' mode, the fee token's contract address, if the account exposes it and fees are not paid in the transferred token.
  * @property {boolean} [feeInSourceToken] - True in 'token' mode if fees are paid in the transferred token itself.
@@ -112,7 +114,7 @@ export function getAccountFeeProfile (account) {
     const useNative = read(config, 'useNativeCoins') === true
     const sponsored = read(config, 'isSponsored') === true
     return {
-      kind: 'evm-erc-4337',
+      kind: typeof read(config, 'delegationAddress') === 'string' ? 'evm-7702-gasless' : 'evm-erc-4337',
       feeMode: useNative ? 'native' : sponsored ? 'sponsored' : 'token',
       feeToken: useNative || sponsored ? undefined : paymasterToken(config),
       nativeSends: true,

@@ -22,7 +22,7 @@
 import { ReadOnlyAccountRequiredError, ValueError } from '@tetherto/wdk-wallet/protocols'
 
 import { ConfidentialSwapError, ConfidentialSwapErrorReason } from './errors.js'
-import { getOwner, getSigningStandard, hasSigningStandard } from './confidential-signers.js'
+import { getOwner, getSigningStandard, hasSigningStandard, ownerUnsupportedMessage } from './confidential-signers.js'
 import { asRecord, correlationIdOf } from './utils.js'
 
 /** @typedef {import('@tetherto/wdk-wallet').IWalletAccountReadOnly} IWalletAccountReadOnly */
@@ -128,7 +128,7 @@ export async function getBalanceOwner (account, method, action) {
   }
 
   if (!hasSigningStandard(account)) {
-    throw new ConfidentialSwapError('This account has no NEAR Confidential Balance: only EVM, Solana and Tron accounts can own one. Nothing was sent.', {
+    throw new ConfidentialSwapError(ownerUnsupportedMessage(account), {
       reason: ConfidentialSwapErrorReason.OWNER_UNSUPPORTED
     })
   }
@@ -150,7 +150,19 @@ export async function getBalanceOwner (account, method, action) {
  */
 export async function getShieldRecipient (account, recipient, method) {
   const { accountId } = await getBalanceOwner(account, method, 'shield into')
+  return checkShieldRecipient(accountId, recipient)
+}
 
+/**
+ * Returns the owner id a shield delivers to, once the 'recipient' option is checked against it.
+ *
+ * @internal
+ * @param {string} accountId - The owner id of the balance the shield delivers into.
+ * @param {string | undefined} recipient - The 'recipient' option, if set; it must be the owner id.
+ * @returns {string} The owner id.
+ * @throws {ValueError} If 'recipient' is set to another id than the owner id.
+ */
+export function checkShieldRecipient (accountId, recipient) {
   if (recipient !== undefined && recipient.toLowerCase() !== accountId) {
     throw new ValueError(`A shield delivers into the account's own NEAR Confidential Balance ('${accountId}'): remove the 'recipient' option '${recipient}'.`)
   }

@@ -66,6 +66,8 @@ export const NearIntentsErrorReason: {
   readonly SPEND_IN_PROGRESS: 'SPEND_IN_PROGRESS'
   /** The current salt of intents.near could not be read from the NEAR RPC for a sign-in; nothing was signed (ProviderError). */
   readonly NONCE_SALT_READ_FAILED: 'NONCE_SALT_READ_FAILED'
+  /** The wallet failed to return the address of the account resolveConfidentialOwner chose as the owner (ProviderError). */
+  readonly OWNER_READ_FAILED: 'OWNER_READ_FAILED'
 }
 
 /**
@@ -340,6 +342,10 @@ export const ConfidentialSwapErrorReason: {
   readonly AUTH_REJECTED: 'CONFIDENTIAL_AUTH_REJECTED'
   /** The account's wallet family has no signing standard for a NEAR Confidential Balance. */
   readonly OWNER_UNSUPPORTED: 'CONFIDENTIAL_OWNER_UNSUPPORTED'
+  /** The bound account is not the owner set in 'confidentialBalance.owner': it can shield into the owner's balance and read it, but only the owner account signs in and spends. */
+  readonly NOT_OWNER: 'CONFIDENTIAL_NOT_OWNER'
+  /** The stored owner record of resolveConfidentialOwner does not match the wallet: its account at the record's family and index derives another owner id (another seed or wallet). */
+  readonly OWNER_MISMATCH: 'CONFIDENTIAL_OWNER_MISMATCH'
   /** A NEAR Confidential Balance flow was requested with a 'quoteProvider', which cannot carry the session token. */
   readonly QUOTE_PROVIDER_UNSUPPORTED: 'CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED'
   /** The intent 1Click generated for a spend from a NEAR Confidential Balance is not exactly the expected transfer: the module refused to sign it. */

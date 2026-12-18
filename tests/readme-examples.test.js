@@ -50,7 +50,10 @@ import {
   quoteRequestBody,
   quoteResponse,
   routeFetch,
+  routeOwnerBalances,
   signAsEvmWallet,
+  signAsSolanaWallet,
+  signAsTronWallet,
   spendPayload,
   statusResponse,
   useFixedClock
@@ -70,6 +73,9 @@ import {
   transferMock
 } from './readme/wallet-evm.js'
 
+import { SOLANA_ADDRESS, quoteTransferMock as solanaQuoteTransferMock, signMock as solanaSignMock } from './readme/wallet-solana.js'
+import { signMock as tronSignMock } from './readme/wallet-tron.js'
+
 import { createNearIntents } from '../examples/setup.js'
 import { firstSwap } from '../examples/first-swap.js'
 import { backendQuotes, localKey, proxy, quoteHandler } from '../examples/auth-modes.js'
@@ -88,6 +94,7 @@ import { withdrawUsdt } from '../examples/withdraw.js'
 import { swapPrivately } from '../examples/private-swap.js'
 import { sendPrivately } from '../examples/private-send.js'
 import { bridgeNow, shieldOnEthereum, withdrawOnArbitrum } from '../examples/bridge.js'
+import { createPrivateWallet, mergeIntoOwner, moveToPrivateFromSolana } from '../examples/private-balance.js'
 
 const fetchMock = jest.fn()
 const logMock = jest.fn()
@@ -900,6 +907,117 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
           message: '1Click API GET /v0/account/balances failed with HTTP 404: dummy-unavailable.'
         })
         expect(signMock).toHaveBeenCalledTimes(1)
+      })
+    })
+
+    describe('choosing the owner', () => {
+      const OWNER_REF = { accountId: OWNER.toLowerCase(), family: 'evm', index: 0, blockchain: 'ethereum' }
+      const OWNER_RECORD = { version: 1, family: 'evm', index: 0, accountId: OWNER_REF.accountId }
+      const SOLANA_ID = 'b89974dde84f7be5b7866e9194918464fea5465ed0cb47f76bf4d9dc5c58f76a'
+      const TRON_ID = '0xf59f421e6bc5edc82a4d5e12efaba3ab92c3b326'
+      const SOL_USDT_ASSET = 'nep141:sol-c800a4bd850783ccb82c2b2c7e84175443606352.omft.near'
+      const NEAR_USDT_ASSET = 'nep141:usdt.tether-token.near'
+
+      /** The sign-ins discovery and the examples sent, by signer id, in order. */
+      function signIns () {
+        return postedBodies(fetchMock, '/v0/auth/authenticate').map(({ signedData }) => JSON.parse(signedData.payload).signer_id)
+      }
+
+      beforeEach(() => {
+        solanaQuoteTransferMock.mockReset()
+        solanaSignMock.mockReset()
+        tronSignMock.mockReset()
+        // Every account of the wallet really signs with its throwaway key.
+        mockOwner()
+        solanaSignMock.mockImplementation(async (text) => signAsSolanaWallet(text))
+        tronSignMock.mockImplementation(async (text) => signAsTronWallet(text))
+        process.env.NEAR_INTENTS_API_KEY = DUMMY_API_KEY
+      })
+
+      test('should discover on the first run, lock to the funded owner and return the record to store', async () => {
+        routeOwnerBalances(fetchMock, { [OWNER_REF.accountId]: { [NEAR_USDT_ASSET]: '5000000' } })
+
+        const { wdk, owner, ownerRecord, otherBalances } = await createPrivateWallet(SEED)
+
+        expect(owner).toEqual(OWNER_REF)
+        expect(ownerRecord).toEqual(OWNER_RECORD)
+        expect(otherBalances).toEqual([])
+        expect(signIns()).toEqual([OWNER_REF.accountId, SOLANA_ID, TRON_ID]) // one message signature per candidate, no gas
+        expect(postedBodies(fetchMock, '/v0/quote')).toEqual([])
+        for (const chain of ['ethereum', 'solana', 'tron']) {
+          expect(await (await wdk.getAccount(chain, 0)).getSwidgeProtocol('near-intents').getConfidentialAccountId()).toBe(OWNER_REF.accountId)
+        }
+      })
+
+      test('should keep the stored record on later runs: checked against the wallet, nothing signed or sent', async () => {
+        const stored = JSON.parse(JSON.stringify(OWNER_RECORD))
+
+        const { owner, ownerRecord } = await createPrivateWallet(SEED, stored)
+
+        expect(owner).toEqual(OWNER_REF)
+        expect(ownerRecord).toEqual(OWNER_RECORD)
+        expect(fetchMock).not.toHaveBeenCalled()
+        expect(signMock).not.toHaveBeenCalled()
+        expect(solanaSignMock).not.toHaveBeenCalled()
+      })
+
+      test('should find a second funded balance and merge it into the owner with a private send', async () => {
+        let liveQuote
+        routeOwnerBalances(fetchMock, {
+          [OWNER_REF.accountId]: { [NEAR_USDT_ASSET]: '5000000' },
+          [TRON_ID]: { [NEAR_USDT_ASSET]: '2000000' }
+        }, {
+          quote: (request) => {
+            liveQuote = quoteResponse(request, { depositAddress: request.dry ? undefined : nextSpendDepositAddress() })
+            return liveQuote
+          },
+          generateIntent: () => generateIntentResponse(spendPayload(liveQuote, TRON_ID), 'tip191')
+        })
+        const { wdk, owner, otherBalances } = await createPrivateWallet(SEED)
+        expect(otherBalances).toEqual([{ accountId: TRON_ID, family: 'tron', index: 0, blockchain: 'tron', balances: [{ token: NEAR_USDT_ASSET, amount: 2_000_000n }] }])
+        tronSignMock.mockClear()
+        getAddressMock.mockResolvedValue('0x724ade1293E8D4EA213920C2983B59B78bab8Fad') // EIP-55, as wdk-wallet-evm returns it
+
+        const sends = await mergeIntoOwner(wdk, owner, otherBalances[0])
+
+        expect(sends).toHaveLength(1)
+        expect(postedBodies(fetchMock, '/v0/quote')).toEqual([expect.objectContaining({
+          dry: false,
+          originAsset: NEAR_USDT_ASSET,
+          destinationAsset: NEAR_USDT_ASSET,
+          amount: '2000000',
+          depositType: 'CONFIDENTIAL_INTENTS',
+          refundTo: TRON_ID,
+          recipient: OWNER_REF.accountId,
+          recipientType: 'CONFIDENTIAL_INTENTS'
+        })])
+        expect(postedBodies(fetchMock, '/v0/submit-intent')[0].signedData.standard).toBe('tip191')
+        expect(tronSignMock).toHaveBeenCalledTimes(1) // the intent only: the discovery sign-in is reused
+      })
+
+      test('should sign in with the owner and quote a move to private from Solana into the owner balance', async () => {
+        routeOwnerBalances(fetchMock, { [OWNER_REF.accountId]: { [NEAR_USDT_ASSET]: '5000000' } })
+        solanaQuoteTransferMock.mockResolvedValue({ fee: 5_000n })
+        const { wdk, owner } = await createPrivateWallet(SEED)
+        signMock.mockClear()
+        solanaSignMock.mockClear()
+
+        const { privateAddress, balances, toTokenAmountMin } = await moveToPrivateFromSolana(wdk, owner, 5_000_000n)
+
+        expect(privateAddress).toBe(OWNER_REF.accountId)
+        expect(balances).toEqual([{ token: NEAR_USDT_ASSET, amount: 5_000_000n }])
+        expect(toTokenAmountMin).toBe(4_944_241n) // the recorded dry quote
+        expect(signMock).toHaveBeenCalledTimes(1)
+        expect(solanaSignMock).not.toHaveBeenCalled()
+        expect(fetchMock).toHaveBeenCalledWith(`${DEFAULT_BASE_URL}/v0/account/balances`, fetchInit('GET', { apiKey: DUMMY_API_KEY, bearer: `dummy-session-${OWNER_REF.accountId}` }))
+        expect(postedBodies(fetchMock, '/v0/quote')).toEqual([expect.objectContaining({
+          dry: true,
+          originAsset: SOL_USDT_ASSET,
+          destinationAsset: SOL_USDT_ASSET,
+          refundTo: SOLANA_ADDRESS,
+          recipient: OWNER_REF.accountId,
+          recipientType: 'CONFIDENTIAL_INTENTS'
+        })])
       })
     })
 

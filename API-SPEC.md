@@ -42,7 +42,7 @@ It does not describe how the module is built. Anything not listed here is not pu
 | `default` (`NearIntentsSwidgeProtocol`) | class | 3, 11 |
 | `ConfidentialStatusUnavailableError`, `ConfidentialSwapError`, `OneClickApiError`, `OneClickRequestError`, `QuoteAlreadyUsedError`, `QuoteExpiredError`, `QuoteVerificationError`, `WaitAbortedError` | error classes | 6 |
 | `QuoteVerificationErrorReason`, `ConfidentialSwapErrorReason`, `NearIntentsErrorReason` | reason enums (value and type) | 6 |
-| `verifyQuoteSignature`, `DEFAULT_QUOTE_SIGNING_PUBLIC_KEY`, `isValidAddress` | helpers | 8 |
+| `verifyQuoteSignature`, `DEFAULT_QUOTE_SIGNING_PUBLIC_KEY`, `isValidAddress`, `resolveConfidentialOwner` | helpers | 8, 11.1.1 |
 | Module typedefs (sections 5 and 11) and error option types (section 6) | types | 5, 6, 11 |
 | WDK classes, enums and types | re-exports | 9 |
 
@@ -128,7 +128,8 @@ Throws:
 | `QuoteVerificationError` | `QUOTE_MISMATCH` | The echoed request or the quoted amounts do not match the request. |
 | `ConfidentialSwapError` | `CONFIDENTIAL_AUTHENTICATION_REQUIRED`, `CONFIDENTIAL_FLEX_INPUT_UNSUPPORTED` | 1Click refuses a confidential quote. |
 | `ConfidentialSwapError` | `CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED`, `CONFIDENTIAL_AUTHENTICATION_REQUIRED` | `toConfidentialBalance` or `fromConfidentialBalance` is set with a `quoteProvider`, or without `apiKey` or `baseUrl`. No request. |
-| `ConfidentialSwapError` | `CONFIDENTIAL_OWNER_UNSUPPORTED` | `toConfidentialBalance` or `fromConfidentialBalance` is set and the account cannot own a NEAR Confidential Balance. No request. |
+| `ConfidentialSwapError` | `CONFIDENTIAL_OWNER_UNSUPPORTED` | `toConfidentialBalance` or `fromConfidentialBalance` is set, `confidentialBalance.owner` is not, and the account cannot own a NEAR Confidential Balance. No request. |
+| `ConfidentialSwapError` | `CONFIDENTIAL_NOT_OWNER` | `fromConfidentialBalance` is set, `confidentialBalance.owner` is set, and the bound account is not that owner (11.1.1). No request. |
 | `ConfidentialSwapError` | `CONFIDENTIAL_SESSION_REQUIRED` | `toConfidentialBalance` or `fromConfidentialBalance` is set and 1Click requires user authentication for the quote. |
 | `OneClickApiError` (a `ProviderError`) | see 6.3 | The 1Click API fails (network, timeout, 401, 403, 429, 5xx, malformed body). |
 | `ProviderError` | `QUOTE_PROVIDER_ERROR` | The configured `quoteProvider` throws (other than a confidentiality refusal). |
@@ -193,7 +194,8 @@ Throws:
 | `InvalidTokenError` | | The from or to token is not listed by 1Click on its chain. |
 | `QuoteVerificationError` | `INVALID_RESPONSE`, `INVALID_SIGNATURE`, `QUOTE_MISMATCH`, `INVALID_DEPOSIT_ADDRESS` | The live quote fails verification. Nothing is sent. |
 | `ConfidentialSwapError` | see 6.2 | 1Click refuses a confidential quote. Nothing is sent. |
-| `ConfidentialSwapError` | `CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED`, `CONFIDENTIAL_AUTHENTICATION_REQUIRED`, `CONFIDENTIAL_OWNER_UNSUPPORTED` | `toConfidentialBalance` or `fromConfidentialBalance` is set with a `quoteProvider`, without `apiKey` or `baseUrl`, or with an account that cannot own a NEAR Confidential Balance. No request. |
+| `ConfidentialSwapError` | `CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED`, `CONFIDENTIAL_AUTHENTICATION_REQUIRED`, `CONFIDENTIAL_OWNER_UNSUPPORTED` | `toConfidentialBalance` or `fromConfidentialBalance` is set with a `quoteProvider`, without `apiKey` or `baseUrl`, or (with no `confidentialBalance.owner`) with an account that cannot own a NEAR Confidential Balance. No request. |
+| `ConfidentialSwapError` | `CONFIDENTIAL_NOT_OWNER` | `fromConfidentialBalance` is set, `confidentialBalance.owner` is set, and the bound account is not that owner (11.1.1). No request. |
 | `ConfidentialSwapError` | `CONFIDENTIAL_SESSION_REQUIRED` | `toConfidentialBalance` is set and 1Click requires user authentication for the quote. Nothing is sent. |
 | `ConfidentialSwapError` | `CONFIDENTIAL_SESSION_REQUIRED`, `CONFIDENTIAL_SESSION_EXPIRED`, `CONFIDENTIAL_AUTH_REJECTED` | `fromConfidentialBalance` is set and the balance cannot be read with a valid session (`CONFIDENTIAL_AUTH_REJECTED` with `cacheSession: false` only), or 1Click refuses the session on the live quote. Nothing is quoted or signed. |
 | `ConfidentialSwapError` | `CONFIDENTIAL_INTENT_REJECTED` | `fromConfidentialBalance` is set and the intent 1Click generated is not exactly the expected transfer (section 11.11). Nothing is signed; the deposit address stays marked used. |
@@ -424,7 +426,7 @@ Every option is optional. Invalid values throw `ValueError` from the constructor
 | `quoteSigningPublicKey` | `string` | `DEFAULT_QUOTE_SIGNING_PUBLIC_KEY` | The 1Click quote signing key, `'ed25519:<base58>'`. Lets integrators follow a key rotation without a release. |
 | `maxQuoteAgeMs` | `number` | `120000` (2 min) | Max. age of a live quote when its deposit is sent, or when the intent of a spend from the NEAR Confidential Balance is signed. A positive integer. For a spend this, not the intent deadline, protects the quoted price (11.11). |
 | `maxAmountFeeMultiplier` | `number` | `1.5` | The multiple of the network fee estimate a max. send keeps for gas. From 1 to 100. |
-| `confidentialBalance` | `NearIntentsConfidentialBalanceConfig` | every field at its default | The NEAR Confidential Balance settings (section 11.3): `sessionDeadlineMs` (an integer from 1 to 3600000, default 300000), `nonceSalt` (8 hex characters, default: the current salt read from `intents.near`), `nearRpcUrl` (an https url or a list of 1 to 5, default `['https://rpc.fastnear.com', 'https://rpc.mainnet.near.org']`), `cacheSession` (default `true`), `maxIntentLifetimeMs` (an integer from 1 to 345600000, default 345600000), `verifyingContracts` (one or both of `intents.near` and `intents.far`, default both; an empty list throws `ValueError`). |
+| `confidentialBalance` | `NearIntentsConfidentialBalanceConfig` | every field at its default | The NEAR Confidential Balance settings (section 11.3): `sessionDeadlineMs` (an integer from 1 to 3600000, default 300000), `nonceSalt` (8 hex characters, default: the current salt read from `intents.near`), `nearRpcUrl` (an https url or a list of 1 to 5, default `['https://rpc.fastnear.com', 'https://rpc.mainnet.near.org']`), `cacheSession` (default `true`), `maxIntentLifetimeMs` (an integer from 1 to 345600000, default 345600000), `verifyingContracts` (one or both of `intents.near` and `intents.far`, default both; an empty list throws `ValueError`), `owner` (the one owner of the wallet's balance, from `resolveConfidentialOwner`, section 11.1.1; default: the bound account). |
 
 ### 4.1 Per-call options
 
@@ -732,7 +734,9 @@ No error message, field or `body` ever contains the API key, a NEAR Confidential
 | `SESSION_REQUIRED` | `'CONFIDENTIAL_SESSION_REQUIRED'` | The account has no NEAR Confidential Balance session (section 11). |
 | `SESSION_EXPIRED` | `'CONFIDENTIAL_SESSION_EXPIRED'` | The session has expired, or 1Click answered 401 to its token. |
 | `AUTH_REJECTED` | `'CONFIDENTIAL_AUTH_REJECTED'` | 1Click refused the signed sign-in payload. |
-| `OWNER_UNSUPPORTED` | `'CONFIDENTIAL_OWNER_UNSUPPORTED'` | The account's family has no NEAR Confidential Balance signing standard. |
+| `OWNER_UNSUPPORTED` | `'CONFIDENTIAL_OWNER_UNSUPPORTED'` | The account cannot own a NEAR Confidential Balance: its family has no signing standard, or its address is not the key it signs with (ERC-4337 or Safe, Tron gas-free, unknown gasless; 11.4), on the account itself or as the chosen account of `resolveConfidentialOwner`; or a wallet with no EVM, Solana or Tron wallet. |
+| `NOT_OWNER` | `'CONFIDENTIAL_NOT_OWNER'` | `confidentialBalance.owner` is set and the bound account is not that owner: sign-in, spends and a balance read with `cacheSession: false` are refused before any request (11.1.1). |
+| `OWNER_MISMATCH` | `'CONFIDENTIAL_OWNER_MISMATCH'` | `resolveConfidentialOwner` with `stored`: the wallet's account at the record's family and index derives another owner id (another seed or wallet). Nothing signed or sent; no fallback (11.1.2). |
 | `QUOTE_PROVIDER_UNSUPPORTED` | `'CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED'` | A shield or a spend was requested with a `quoteProvider`, which never receives the session token. |
 | `INTENT_REJECTED` | `'CONFIDENTIAL_INTENT_REJECTED'` | The intent 1Click generated for a spend is not exactly the expected transfer; the module refused to sign it (section 11.11). |
 | `SIGNATURE_REJECTED` | `'CONFIDENTIAL_SIGNATURE_REJECTED'` | 1Click refused the signed intent of a spend: a failed signature verification, an invalid nonce or a failed timestamp validation. Not executed. |
@@ -763,6 +767,7 @@ No error message, field or `body` ever contains the API key, a NEAR Confidential
 | `INTENT_OUTCOME_UNKNOWN` | `ProviderError` | The submission of a spend's signed intent failed without telling whether 1Click executed it. Has `IntentErrorDetails`. |
 | `SPEND_IN_PROGRESS` | `SwidgeError` | Another spend from the same NEAR Confidential Balance is in progress in this process; nothing was requested. |
 | `NONCE_SALT_READ_FAILED` | `ProviderError` | A sign-in could not read the current salt of `intents.near` from the NEAR RPC; nothing was signed. |
+| `OWNER_READ_FAILED` | `ProviderError` | `resolveConfidentialOwner`: the wallet failed to return the address of the owner account with an error that is not a WDK error. |
 
 `SwidgeError` also uses the WDK `SwidgeErrorReason` values `INSUFFICIENT_BALANCE`, `INSUFFICIENT_TOKEN_BALANCE` and `COULD_NOT_MET_THRESHOLD` (the base library's spelling).
 
@@ -801,8 +806,9 @@ Methods with no base definition (module additions):
 | `waitForCompletion` | `ValueError`, `NoSuchElementError` (incl. `ConfidentialStatusUnavailableError`), `ProviderError` (incl. `OneClickApiError`), `TimeoutError`, `WaitAbortedError`. |
 | `reportDepositTransaction` | `ValueError` (incl. `OneClickRequestError`), `ProviderError` (incl. `OneClickApiError`). |
 | `getConfidentialAccountId` | `ReadOnlyAccountRequiredError`, `UnsupportedOperationError`. |
-| `authenticateConfidentialBalance` | `AccountRequiredError`, `DisposalError`, `UnsupportedOperationError`, `SwidgeError` (`POLICY_VIOLATION`), `ProviderError` (`INTENT_SIGN_FAILED`, `NONCE_SALT_READ_FAILED`), `ConfidentialSwapError` (`CONFIDENTIAL_AUTH_REJECTED`), `OneClickApiError`. |
-| `getConfidentialBalances` | `ConfidentialSwapError` (`CONFIDENTIAL_OWNER_UNSUPPORTED`, `CONFIDENTIAL_SESSION_REQUIRED`, `CONFIDENTIAL_SESSION_EXPIRED`), `DisposalError`, `OneClickApiError`; with `cacheSession: false` also the sign-in errors of `authenticateConfidentialBalance`. |
+| `authenticateConfidentialBalance` | `AccountRequiredError`, `DisposalError`, `UnsupportedOperationError`, `SwidgeError` (`POLICY_VIOLATION`), `ProviderError` (`INTENT_SIGN_FAILED`, `NONCE_SALT_READ_FAILED`), `ConfidentialSwapError` (`CONFIDENTIAL_AUTH_REJECTED`, `CONFIDENTIAL_NOT_OWNER`), `OneClickApiError`. |
+| `getConfidentialBalances` | `ConfidentialSwapError` (`CONFIDENTIAL_OWNER_UNSUPPORTED`, `CONFIDENTIAL_SESSION_REQUIRED`, `CONFIDENTIAL_SESSION_EXPIRED`, `CONFIDENTIAL_NOT_OWNER`), `DisposalError`, `OneClickApiError`; with `cacheSession: false` also the sign-in errors of `authenticateConfidentialBalance`. |
+| `resolveConfidentialOwner` (function) | `ValueError`, `ConfidentialSwapError` (`CONFIDENTIAL_OWNER_UNSUPPORTED`, `CONFIDENTIAL_OWNER_MISMATCH`), `DisposalError` and other WDK errors of the wallet (unchanged), `ProviderError` (`OWNER_READ_FAILED`); with discovery, also the errors of `authenticateConfidentialBalance` and `getConfidentialBalances`, unchanged. |
 | `waitForConfidentialSettlement` | `ValueError`, `ReadOnlyAccountRequiredError`, `UnsupportedOperationError`, `WaitAbortedError`, and the errors of `getConfidentialBalances` (a transient `OneClickApiError` only if no read succeeded before `timeoutMs`). Never `TimeoutError`: a timeout is the `TIMEOUT` outcome. |
 | `createShieldDeposit` | `ReadOnlyAccountRequiredError`, `DisposalError`, `ValueError` (incl. `OneClickRequestError`), `InvalidTokenError`, `ConfidentialSwapError` (`CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED`, `CONFIDENTIAL_AUTHENTICATION_REQUIRED`, `CONFIDENTIAL_OWNER_UNSUPPORTED`, `CONFIDENTIAL_SESSION_REQUIRED`), `QuoteVerificationError`, `QuoteExpiredError`, `QuoteAlreadyUsedError`, `OneClickApiError`. |
 | `clearConfidentialSession` | none. |
@@ -879,6 +885,41 @@ Tells whether an address has a valid format for a 1Click chain (length, alphabet
 
 Returns: `true` if the format is valid for the chain, `false` otherwise. Never throws.
 
+### 8.4 `resolveConfidentialOwner`
+
+```ts
+function resolveConfidentialOwner (wallet: ConfidentialOwnerWallet, options: ResolveConfidentialOwnerOptions): Promise<ResolvedConfidentialOwner>
+```
+
+Chooses and locks the one owner of a wallet's NEAR Confidential Balance (sections 11.1.1 and 11.1.2). Reads accounts through `wallet.getAccount` and their addresses; reads no key. With `stored`, signs nothing and sends no request. Without it, discovery signs in each candidate and reads its balance, unless `discover` is false.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `wallet` | `ConfidentialOwnerWallet` | The WDK instance, or any object with `getAccount(blockchain, index?)`. |
+| `options.blockchains` | `string[]` | The blockchain names the app registered, non-empty, no blank or repeated name. |
+| `options.stored` | `ConfidentialOwnerRecord` (optional) | The `ownerRecord` of an earlier run. Its owner is returned after a check; neither the rule nor discovery runs. |
+| `options.discover` | `boolean` (optional) | `false` skips discovery and applies the rule without signing. Default: discovery runs when no record is stored. |
+| `options.config` | `NearIntentsSwidgeProtocolConfig` (optional) | The protocol config discovery signs in and reads with (`apiKey` or `baseUrl`; `confidentialBalance.owner` is ignored). Required for discovery. |
+| `options.owner` | `ConfidentialOwnerChoice` (optional) | `{ family: 'evm' \| 'solana' \| 'tron', index?: number, blockchain?: string }`; default: the rule of 11.1.1. With discovery, the first candidate; with `stored`, it must name the stored family and index. |
+
+Returns: `ResolvedConfidentialOwner`:
+
+| Field | Type | Description |
+|---|---|---|
+| `owner` | `ConfidentialOwnerRef` | `{ accountId, family, index, blockchain? }`: pass it as `confidentialBalance.owner` to every chain. |
+| `ownerRecord` | `ConfidentialOwnerRecord` | `{ version: 1, family, index, accountId }`: public, JSON-safe; store it and pass it back as `stored`. |
+| `otherBalances` | `ConfidentialOwnerBalance[]` | Funded candidates discovery did not choose: `{ accountId, family, index, blockchain?, balances: ConfidentialBalanceEntry[] }`, in the order of the rule. Empty with `stored`, without discovery, or with at most one funded candidate. |
+| `source` | `'stored' \| 'funds' \| 'rule'` | How the owner was chosen. |
+
+| Error | When |
+|---|---|
+| `ValueError` | Invalid options or `stored` record; `stored` and `owner` naming different owners; discovery without `config`; the WDK does not return a listed account (the WDK error is the `cause`); an override or stored family the wallet lacks; two plain accounts of the family with different owner ids. |
+| `ConfidentialSwapError` `CONFIDENTIAL_OWNER_MISMATCH` | `stored`: the account at the record's family and index derives another owner id (another seed or wallet). No fallback. |
+| Discovery errors, unchanged | Those of `authenticateConfidentialBalance` and `getConfidentialBalances` (e.g. `ConfidentialSwapError` `CONFIDENTIAL_AUTH_REJECTED` or `CONFIDENTIAL_AUTHENTICATION_REQUIRED`, `SwidgeError` `POLICY_VIOLATION`, `ProviderError` `NONCE_SALT_READ_FAILED` or `INTENT_SIGN_FAILED`, `OneClickApiError`). Discovery stops at the first; no owner is chosen. |
+| `ConfidentialSwapError` `CONFIDENTIAL_OWNER_UNSUPPORTED` | The chosen account's address is not the key it signs with (ERC-4337 or Safe, Tron gas-free, unknown gasless; 11.4); or no listed wallet is EVM, Solana or Tron. |
+| WDK errors of the wallet (e.g. `DisposalError`) | Passed through unchanged from `getAddress`. |
+| `ProviderError` `OWNER_READ_FAILED` | `getAddress` failed with an error that is not a WDK error (`cause`). |
+
 ## 9. Re-exported WDK API
 
 So integrators can import everything from this package, it re-exports (same classes and types as `@tetherto/wdk-wallet`):
@@ -930,7 +971,60 @@ Funding from another account is `createShieldDeposit` (11.8). Why it never sends
 - It signs nothing either: the owner id is derived from the bound account's address, and a shield needs no intent signature (1Click credits the balance when the deposit arrives). A read-only owner account is enough.
 - One quote, one payment still holds: the deposit address is marked used in this process, and a second `createShieldDeposit` that received the same address throws `QuoteAlreadyUsedError`.
 
-So the protocol still signs only with its host account, holds no keys, and custodies one NEAR Confidential Balance per instance: the host account's.
+So the protocol still signs only with its host account, holds no keys, and custodies one NEAR Confidential Balance per instance: the host account's, or the configured owner's (11.1.1).
+
+#### 11.1.1 One owner per wallet (`confidentialBalance.owner`)
+
+Problem: WDK registers the protocol per chain, so without a setting a wallet on EVM and Solana has two balances, and a shield from the Solana account lands in a Solana-owned balance. The goal is one private balance per wallet, owned by one canonical key and reachable from every chain.
+
+Options weighed:
+
+| Option | Verdict |
+|---|---|
+| Resolve the owner account through WDK core from inside the protocol | Not possible: core builds each protocol as `new Protocol(account, ...config)` (`@tetherto/wdk` `_buildProtocol`), with no reference to the WDK instance, the wallet managers or sibling accounts. Signing with a sibling account would also make it a second signer (M8). |
+| Pass the owner account object in the config | Rejected: a second signer in the instance (M8). |
+| A public owner reference in the config, chosen once by the app | Chosen. |
+
+The choice:
+
+1. `resolveConfidentialOwner(wallet, { blockchains, stored?, config?, discover?, owner? })` (exported function, 8.4). The app calls it after it registers its wallets, with the WDK instance (any object with WDK's `getAccount(blockchain, index)`) and the blockchain names it registered. It reads the listed accounts and their addresses, and reads no key. With the stored record of an earlier run it signs nothing and sends no request; without one it runs discovery (11.1.2). It returns `owner`, a `ConfidentialOwnerRef` `{ accountId, family, index, blockchain }`, and `ownerRecord` for the app to store.
+   - Default rule, fixed: EVM account 0 if any listed blockchain is an EVM wallet, else Solana account 0, else Tron account 0.
+   - Override `owner: { family: 'evm' | 'solana' | 'tron', index = 0, blockchain? }`. `blockchain` limits the read to one chain of the family.
+   - Refused, `ConfidentialSwapError` `CONFIDENTIAL_OWNER_UNSUPPORTED`: a chosen account whose address is not the key it signs with (ERC-4337 and Safe, Tron gas-free, gasless of an unknown package; the rule of 11.4, the same as per instance; Solana gasless and EVM 7702 gasless are allowed), with a message naming the plain wallet of the same seed to register; and a wallet with no EVM, Solana or Tron wallet (Bitcoin only, TON only). The rule never falls back to another family when the first family's account is refused: that would move the owner silently when the wallet changes.
+   - `ValueError`: two plain accounts of the chosen family with different owner ids (custom derivation paths; set `owner.blockchain`), an override family the wallet does not have, and invalid options.
+2. `confidentialBalance.owner: ConfidentialOwnerRef`, the same value for the protocol of every chain. The constructor checks the format: the family, the index (0 to 2147483647), a lowercase owner id of the family's format (`0x` and 40 hex characters for EVM and Tron, 64 hex characters for Solana), not a burn id (`isBurnOwnerId`), a non-blank `blockchain` if set. It cannot know whether the app controls the id.
+3. Each instance compares the reference with its bound account. The bound account is the owner if it can own a balance (11.4) and is of the reference's family, and its owner id is the reference's `accountId`.
+
+| Method | Owner instance | Other instance (another account, a Bitcoin or smart account, or none) |
+|---|---|---|
+| `getConfidentialAccountId` | owner id | owner id; no account needed |
+| shield (`toConfidentialBalance`, `createShieldDeposit`) | into the owner's balance | into the owner's balance; the deposit is the bound account's own send (`createShieldDeposit` needs no account) |
+| `getConfidentialBalances`, `waitForConfidentialSettlement` | its own session | the owner account's session, found by owner id and session scope (same `baseUrl` and API key); `CONFIDENTIAL_SESSION_REQUIRED` naming the owner if there is none or the owner account is disposed; `CONFIDENTIAL_NOT_OWNER` with `cacheSession: false` |
+| shield and spend quotes | carry its own session, if any | carry the owner's session, if any (same scope) |
+| `getSwidgeStatus`, `waitForCompletion` of a shield or spend (11.16) | its own session, if any | the owner account's cached session, under the rules of a balance read (owner-id index, same scope, none with `cacheSession: false`); never signs. Without one, `ConfidentialStatusUnavailableError` `sessionSent: false` naming the owner account; a 401 drops the owner's session |
+| `authenticateConfidentialBalance` | signs in | `CONFIDENTIAL_NOT_OWNER`, nothing signed |
+| spends (`fromConfidentialBalance`) | sign one intent | `CONFIDENTIAL_NOT_OWNER`, before any request |
+
+Without `owner`, nothing changes: the bound account is the owner.
+
+Why this is the cleanest WDK fit:
+
+- M8 holds: an instance signs only with its own account, and only the owner account's instance ever signs for the owner. Nothing in the reference can sign.
+- The reference is public data (the owner id is the owner's address). It can be stored and passed to every chain's config, and survives restarts without reading accounts again.
+- The rule runs once, in one place, so all instances agree. Same seed, same registered wallets, same owner id (seed recovery).
+- The session store keeps its scope rule: a token goes only to clients of the base url and API key that opened it. The only addition is an index from owner id to the account that last opened a session for it, cleared with that account's sessions.
+
+Limits: the default depends on the registered wallets (an app that adds an EVM wallet to a Solana-only wallet gets a new default owner); the lock of 11.1.2 keeps the owner from changing. Changing the owner hides the old owner's balance until it is moved with a private send from the old owner (no helper: a private send already does it with every check). Confidential is not anonymous: the owner id is a public address, and shields and withdraws are public transfers.
+
+#### 11.1.2 Locking the owner
+
+Goal: the owner never changes silently, across a reinstall, a restore on a new device, or a wallet that adds a chain. Full design: `DESIGN-OWNER.md`, "Locking the owner".
+
+- State is the app's: WDK protocols are stateless and the module stores nothing. `resolveConfidentialOwner` returns `ownerRecord` (`{ version: 1, family, index, accountId }`, public, JSON-safe) for the app to persist.
+- `stored`: validated, then the wallet's account at that family and index must derive the record's owner id; that owner is returned (`source: 'stored'`), no signature, no request, the rule never re-applied. Another id: `CONFIDENTIAL_OWNER_MISMATCH`; no wallet of the family: `ValueError`; the account can no longer own a balance: `CONFIDENTIAL_OWNER_UNSUPPORTED`. Never a fallback.
+- No `stored`: discovery. Candidates once per owner id, in this order: the `owner` choice, EVM account 0, Solana account 0, Tron account 0 (accounts that cannot own a balance are skipped). Each signs in through a protocol instance bound to its own account and its balance is read (one signature each). One funded candidate is the owner even if it is not the default (`source: 'funds'`); several: the first in the order, the others in `otherBalances`; none: the rule (`source: 'rule'`). No quote, no spend, no sign-in retry; the first failure is thrown and no owner is chosen. Sessions stay cached per the config.
+- `discover: false`: the rule, no signature. Risk: a restore without the record misses a balance under another candidate (shown as empty until the app passes the right record or `owner`; not lost).
+- Merging: the app offers a private send from each `otherBalances` entry to the owner, signed by that entry's account through an instance without `owner` (README example `mergeIntoOwner`).
 
 ### 11.2 Methods
 
@@ -1078,8 +1172,11 @@ Returns: `Promise<ShieldDeposit>`, the deposit to pay.
 | `cacheSession` | `boolean` | `true` | `true` keeps the access token per account, base url and API key until it expires; `false` keeps none and signs a new session for every balance read. |
 | `maxIntentLifetimeMs` | `number` | `345600000` (96 h) | The longest time from now to the deadline of a spend intent the account signs, in ms; a later deadline is refused (11.11). An integer from 1 to 345600000, else `ValueError`. Seen on mainnet (2026-12-17): the quote deadline of a spend is the requested deadline plus 72 hours, and the intent deadline equals the quote deadline. 96 hours is the maximum the NEAR Intents docs give for 1Click's generated payloads. A lower value refuses every spend whose intent 1Click dates further out. |
 | `verifyingContracts` | `ConfidentialVerifyingContract[]` | `['intents.near', 'intents.far']` | The verifying contracts a spend intent may name (11.11). A non-empty list of `'intents.near'` and `'intents.far'` (the type allows only these; an empty list throws `ValueError`). Set one to pin it; the default is pinned once the first signed spend on mainnet (live test L4) shows which one 1Click uses. |
+| `owner` | `ConfidentialOwnerRef` | none: the bound account is the owner | The one owner of the wallet's balance, as `resolveConfidentialOwner` returns it; the same value on every chain (11.1.1). Format checked in the constructor, else `ValueError`. |
 
 `ConfidentialVerifyingContract`: `'intents.near' | 'intents.far'`.
+
+`ConfidentialOwnerRef`: `{ accountId: string, family: ConfidentialOwnerFamily, index: number, blockchain?: string }`. `ConfidentialOwnerFamily`: `'evm' | 'solana' | 'tron'`. `ConfidentialOwnerChoice`: `{ family, index?, blockchain? }`. `ResolveConfidentialOwnerOptions`: `{ blockchains: string[], owner?: ConfidentialOwnerChoice, stored?: ConfidentialOwnerRecord, discover?: boolean, config?: NearIntentsSwidgeProtocolConfig }`. `ConfidentialOwnerWallet`: `{ getAccount (blockchain: string, index?: number): Promise<IWalletAccountReadOnly> }`. `ConfidentialOwnerRecord`: `{ version: 1, family: ConfidentialOwnerFamily, index: number, accountId: string }`. `ConfidentialOwnerBalance`: `{ accountId, family, index, blockchain?, balances: ConfidentialBalanceEntry[] }`. `ResolvedConfidentialOwner`: `{ owner: ConfidentialOwnerRef, ownerRecord: ConfidentialOwnerRecord, otherBalances: ConfidentialOwnerBalance[], source: 'stored' | 'funds' | 'rule' }`.
 
 `ConfidentialSession`:
 
@@ -1171,7 +1268,17 @@ Returns: `Promise<ShieldDeposit>`, the deposit to pay.
 | `WalletAccountSolana` (and read-only) | `raw_ed25519` | hex of the 32-byte public key (64 characters) | `ed25519:` + base58 of the 64-byte signature, plus `public_key: 'ed25519:' + address` |
 | `WalletAccountTron` (and read-only) | `tip191` | `0x` + the 20 address bytes (the `41` prefix of the base58check address dropped) | as erc191 |
 
-Refused before any request: ERC-4337 smart accounts (their `sign` is a contract signature), Bitcoin, TON, Aptos and accounts whose family is not recognised. The family comes from the wallet class name, as for the source chain.
+Rule (DESIGN-OWNER, "Gasless and smart accounts"): an account can own a balance only if intents.near would verify its `sign` output for the address it reports, i.e. the address is the key it signs with. The owner never needs gas (sign-in and spends are off-chain signatures), so gasless wallets lose nothing. One rule (`ownerRefusal`) for the per-instance owner and for `resolveConfidentialOwner` / `confidentialBalance.owner`:
+
+| Account kind | Owner | Evidence (published package) |
+|---|---|---|
+| Solana gasless (`WalletAccountSolanaGasless`) | yes, `raw_ed25519` | address and `sign` from the plain Solana signer; the paymaster only pays the fee |
+| EVM 7702 gasless (`WalletAccountEvm7702Gasless`, detected by `_config.delegationAddress`) | yes, `erc191` | address is the EOA, `sign` is the EOA's |
+| ERC-4337 / Safe (`WalletAccountEvmErc4337`) | no | address is the Safe, `sign` is a Safe signature |
+| Tron gas-free (`WalletAccountTronGasfree`) | no | address is the GasFree contract account, `sign` uses the owner key |
+| gasless of an unknown package (`getPaymasterTokenBalance` only) | no (fail closed) | not known |
+
+Refused before any request: the "no" kinds above, with `UnsupportedOperationError` (`getConfidentialAccountId`, `authenticateConfidentialBalance`) or `ConfidentialSwapError` `CONFIDENTIAL_OWNER_UNSUPPORTED` (balance reads, shields, spends, `resolveConfidentialOwner`), whose message names the plain wallet of the same seed to register for the owner and says the account can still fund the balance; and Bitcoin, TON (also TON gasless), Aptos and accounts whose family is not recognised. The family comes from the wallet class name, as for the source chain.
 
 ### 11.5 Session lifetime
 
@@ -1404,6 +1511,7 @@ What the 1Click OpenAPI spec (the copy reviewed on 2026-12-17) says:
 What the module does:
 
 - `getSwidgeStatus` sends the account's valid cached session (from `authenticateConfidentialBalance`, same `baseUrl` and `apiKey`) as `Authorization: Bearer` next to `X-API-Key` for an id this process quoted as a shield or spend (a process-wide registry of ids and expiry times, kept 7 days after the quote deadline, at most 10,000), or any id with `confidential: true`. The status maps like a public swap (3.5). Public swaps never carry the session. A status read never signs a new session (with `cacheSession: false` there is none to send). The token is a request secret: never in errors or logs.
+- With `confidentialBalance.owner` set, an instance bound to another account sends the owner account's cached session instead, found as for a balance read (11.1.1: owner-id index, same scope, none with `cacheSession: false` on that instance). It never signs. Without an owner session, its error message names the owner account to sign in with; a 401 drops the owner's session.
 - Without a session (another instance or scope, signed out, expired, disposed), the 404 is `ConfidentialStatusUnavailableError` with `sessionSent: false`, whose message says to sign the owner in or use `waitForConfidentialSettlement`. With the session, a 404 or 403 is `ConfidentialStatusUnavailableError` with `sessionSent: true` (use the balance), and a 401 drops the session and is the same error (sign in again, or use the balance). `waitForCompletion` throws it at once, without `notFoundGraceMs`. Any other 404 stays a plain `NoSuchElementError`.
 - `waitForConfidentialSettlement` (11.2) stays the confirmation the module relies on, from the owner's balance and the verified quote. It does not read the status: the status is undocumented for these quotes, and the two are independent checks (rationale in 12).
 - The spend errors `CONFIDENTIAL_SIGNATURE_REJECTED` and `INTENT_OUTCOME_UNKNOWN` tell the caller to confirm from the balance (`waitForConfidentialSettlement(error)`) before a new quote, with `getSwidgeStatus(id)` as a second check when the owner is signed in.

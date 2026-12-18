@@ -114,6 +114,9 @@ class WalletAccountEvmErc4337 extends DummyWalletAccount {
   getUserOperationReceipt () {}
 }
 
+/** The refusal of an ERC-4337 account as owner: its address is a Safe, not its signing key. */
+const SMART_ACCOUNT_MESSAGE = 'This account is an ERC-4337 smart account: its address is a smart contract (a Safe), not the key it signs with, so it cannot own a NEAR Confidential Balance. Register the plain EVM wallet (@tetherto/wdk-wallet-evm) of the same seed for the owner, and keep this account for funding: a shield from it is a normal send. Nothing was sent.'
+
 /** The owners of the throwaway keys of confidential-balance.test.js. */
 const EVM = { address: '0x724ADE1293E8D4EA213920C2983B59B78BAB8FAD', accountId: '0x724ade1293e8d4ea213920c2983b59b78bab8fad' }
 const TRON = { address: 'TYMwLWunNTpkJVrqmezAqo8y532H1ntbtT', accountId: '0xf59f421e6bc5edc82a4d5e12efaba3ab92c3b326' }
@@ -452,17 +455,14 @@ describe('NearIntentsSwidgeProtocol', () => {
     })
 
     test.each([
-      ['a Bitcoin account', WalletAccountBtc],
-      ['an ERC-4337 account', WalletAccountEvmErc4337]
-    ])('should throw a ConfidentialSwapError CONFIDENTIAL_OWNER_UNSUPPORTED for %s, with zero requests', async (_, Account) => {
+      ['a Bitcoin account', WalletAccountBtc, 'This account has no NEAR Confidential Balance: only EVM, Solana and Tron accounts can own one. Nothing was sent.'],
+      ['an ERC-4337 account', WalletAccountEvmErc4337, SMART_ACCOUNT_MESSAGE]
+    ])('should throw a ConfidentialSwapError CONFIDENTIAL_OWNER_UNSUPPORTED for %s, with zero requests', async (_, Account, message) => {
       const protocol = createProtocol(new Account())
 
       const promise = protocol.quoteSwidge(SHIELD)
 
-      await expectRefused(promise, ConfidentialSwapError, {
-        reason: 'CONFIDENTIAL_OWNER_UNSUPPORTED',
-        message: 'This account has no NEAR Confidential Balance: only EVM, Solana and Tron accounts can own one. Nothing was sent.'
-      })
+      await expectRefused(promise, ConfidentialSwapError, { reason: 'CONFIDENTIAL_OWNER_UNSUPPORTED', message })
       expect(getAddressMock).not.toHaveBeenCalled()
     })
 
@@ -742,10 +742,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       const promise = protocol.swidge(SHIELD)
 
-      await expectRefused(promise, ConfidentialSwapError, {
-        reason: 'CONFIDENTIAL_OWNER_UNSUPPORTED',
-        message: 'This account has no NEAR Confidential Balance: only EVM, Solana and Tron accounts can own one. Nothing was sent.'
-      })
+      await expectRefused(promise, ConfidentialSwapError, { reason: 'CONFIDENTIAL_OWNER_UNSUPPORTED', message: SMART_ACCOUNT_MESSAGE })
     })
 
     test('should throw a ConfidentialSwapError CONFIDENTIAL_SESSION_REQUIRED if 1Click requires user authentication, and send nothing', async () => {

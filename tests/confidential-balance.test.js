@@ -97,6 +97,9 @@ class WalletAccountEvmErc4337 extends DummyAccount {
   getUserOperationReceipt (hash) { return getUserOperationReceiptMock(hash) }
 }
 
+/** Why an ERC-4337 account cannot own a NEAR Confidential Balance, in the UnsupportedOperationError. */
+const SMART_ACCOUNT_REASON = 'an ERC-4337 smart account cannot own a NEAR Confidential Balance: its address is a smart contract (a Safe), not the key it signs with. Register the plain EVM wallet (@tetherto/wdk-wallet-evm) of the same seed for the owner, and keep this account for funding: a shield from it is a normal send.'
+
 class WalletAccountReadOnlyEvm {
   getAddress () { return getAddressMock() }
 }
@@ -237,16 +240,16 @@ describe('NearIntentsSwidgeProtocol', () => {
       ['a Bitcoin account', WalletAccountBtc],
       ['a TON account', WalletAccountTon],
       ['an Aptos account', WalletAccountAptos],
-      ['an ERC-4337 account', WalletAccountEvmErc4337],
+      ['an ERC-4337 account', WalletAccountEvmErc4337, SMART_ACCOUNT_REASON],
       ['an unknown account', DummyWalletAccount]
-    ])('should throw an UnsupportedOperationError for %s, with zero requests', async (_, Account) => {
+    ])('should throw an UnsupportedOperationError for %s, with zero requests', async (_, Account, reason = 'only EVM, Solana and Tron accounts own a NEAR Confidential Balance') => {
       const protocol = createProtocol(new Account())
 
       const promise = protocol.getConfidentialAccountId()
 
       await expect(promise).rejects.toBeInstanceOf(UnsupportedOperationError)
       await expect(promise).rejects.toMatchObject({
-        message: "Method 'getConfidentialAccountId (only EVM, Solana and Tron accounts own a NEAR Confidential Balance)' is not supported."
+        message: `Method 'getConfidentialAccountId (${reason})' is not supported.`
       })
       expect(getAddressMock).not.toHaveBeenCalled()
       expect(fetchMock).not.toHaveBeenCalled()
@@ -781,16 +784,16 @@ describe('NearIntentsSwidgeProtocol', () => {
     })
 
     test.each([
-      ['a Bitcoin account', WalletAccountBtc],
-      ['an ERC-4337 account', WalletAccountEvmErc4337]
-    ])('should throw an UnsupportedOperationError for %s before signing', async (_, Account) => {
+      ['a Bitcoin account', WalletAccountBtc, 'only EVM, Solana and Tron accounts own a NEAR Confidential Balance'],
+      ['an ERC-4337 account', WalletAccountEvmErc4337, SMART_ACCOUNT_REASON]
+    ])('should throw an UnsupportedOperationError for %s before signing', async (_, Account, reason) => {
       const protocol = createProtocol(new Account())
 
       const promise = protocol.authenticateConfidentialBalance()
 
       await expect(promise).rejects.toBeInstanceOf(UnsupportedOperationError)
       await expect(promise).rejects.toMatchObject({
-        message: "Method 'authenticateConfidentialBalance (only EVM, Solana and Tron accounts own a NEAR Confidential Balance)' is not supported."
+        message: `Method 'authenticateConfidentialBalance (${reason})' is not supported.`
       })
       expect(signMock).not.toHaveBeenCalled()
       expect(fetchMock).not.toHaveBeenCalled()

@@ -108,16 +108,76 @@ const DEAD_THEN_ZEROS = /^dead0+$/
 const SIGN_CONTRACT = ['DisposalError']
 
 /**
- * Tells whether an account can own a NEAR Confidential Balance: EVM, Solana and Tron accounts
- * can; ERC-4337 smart accounts and every other family (Bitcoin, TON, Aptos, unknown) cannot.
+ * Why an account of an owner family cannot own a NEAR Confidential Balance.
+ *
+ * @internal
+ * @typedef {Object} OwnerRefusal
+ * @property {string} name - What the account is, e.g. 'an ERC-4337 smart account'.
+ * @property {string} why - Why intents.near would not verify its signature for its address.
+ * @property {string} advice - What to register for the owner instead, and what the account is still good for.
+ */
+
+/**
+ * The account kinds (account-types.js) of an owner family that cannot own a NEAR Confidential
+ * Balance: intents.near verifies a signature for the address the account reports, and the
+ * address of these accounts is not the key their sign() signs with (DESIGN-OWNER.md, checked in
+ * the published packages). A Solana gasless account can: it reports and signs with the key of
+ * the plain Solana wallet, and the paymaster only pays the transaction fee. So can an EVM 7702
+ * gasless account: its address is the EOA and it signs with the EOA. An unknown paymaster
+ * account is refused (fail closed). Sign-ins and spends are off-chain signatures, so no owner
+ * ever needs a gas feature.
+ */
+const REFUSED_KINDS = Object.freeze({
+  'evm-erc-4337': { name: 'an ERC-4337 smart account', why: 'its address is a smart contract (a Safe), not the key it signs with' },
+  'tron-gasfree': { name: 'a Tron gas-free account', why: 'its address is a GasFree contract account, not the key it signs with' },
+  gasless: { name: 'a gasless account of an unknown wallet package', why: 'the module cannot tell whether its address is the key it signs with' }
+})
+
+/** The plain wallet package of each owner family, named in the refusal advice. */
+const PLAIN_WALLETS = Object.freeze({ evm: 'EVM wallet (@tetherto/wdk-wallet-evm)', sol: 'Solana wallet (@tetherto/wdk-wallet-solana)', tron: 'Tron wallet (@tetherto/wdk-wallet-tron)' })
+
+/**
+ * Tells why an account of an owner family cannot own a NEAR Confidential Balance, if it cannot:
+ * the one owner rule of both the per-instance owner and resolveConfidentialOwner.
  *
  * @internal
  * @param {IWalletAccountReadOnly} account - The wallet account.
- * @returns {boolean} True if the account's family has a signing standard.
+ * @returns {OwnerRefusal | undefined} The refusal, or undefined if the account is not a refused kind or not of an owner family (the family is checked apart).
+ */
+export function ownerRefusal (account) {
+  const kind = getAccountFeeProfile(account).kind
+  const family = detectAccountFamily(account) ?? ''
+  if (!Object.hasOwn(REFUSED_KINDS, kind) || !Object.hasOwn(PLAIN_WALLETS, family)) return undefined
+  return {
+    ...REFUSED_KINDS[/** @type {keyof typeof REFUSED_KINDS} */ (kind)],
+    advice: `Register the plain ${PLAIN_WALLETS[/** @type {keyof typeof PLAIN_WALLETS} */ (family)]} of the same seed for the owner, and keep this account for funding: a shield from it is a normal send.`
+  }
+}
+
+/**
+ * Tells whether an account can own a NEAR Confidential Balance: plain EVM, Solana and Tron
+ * accounts, EVM 7702 gasless and Solana gasless accounts can; ERC-4337 smart accounts, Tron gas-free accounts,
+ * unknown gasless accounts and every other family (Bitcoin, TON, Aptos, unknown) cannot.
+ *
+ * @internal
+ * @param {IWalletAccountReadOnly} account - The wallet account.
+ * @returns {boolean} True if the account can own a NEAR Confidential Balance.
  */
 export function hasSigningStandard (account) {
-  if (getAccountFeeProfile(account).kind === 'evm-erc-4337') return false
-  return Object.hasOwn(STANDARDS, detectAccountFamily(account) ?? '')
+  return Object.hasOwn(STANDARDS, detectAccountFamily(account) ?? '') && ownerRefusal(account) === undefined
+}
+
+/**
+ * Builds the message of a refused owner account for a ConfidentialSwapError.
+ *
+ * @internal
+ * @param {IWalletAccountReadOnly} account - The wallet account, which cannot own a balance.
+ * @returns {string} The message.
+ */
+export function ownerUnsupportedMessage (account) {
+  const refusal = ownerRefusal(account)
+  if (refusal === undefined) return 'This account has no NEAR Confidential Balance: only EVM, Solana and Tron accounts can own one. Nothing was sent.'
+  return `This account is ${refusal.name}: ${refusal.why}, so it cannot own a NEAR Confidential Balance. ${refusal.advice} Nothing was sent.`
 }
 
 /**
@@ -132,7 +192,10 @@ export function hasSigningStandard (account) {
  */
 export function getSigningStandard (account, method) {
   if (!hasSigningStandard(account)) {
-    throw new UnsupportedOperationError(`${method} (only EVM, Solana and Tron accounts own a NEAR Confidential Balance)`)
+    const refusal = ownerRefusal(account)
+    throw new UnsupportedOperationError(refusal === undefined
+      ? `${method} (only EVM, Solana and Tron accounts own a NEAR Confidential Balance)`
+      : `${method} (${refusal.name} cannot own a NEAR Confidential Balance: ${refusal.why}. ${refusal.advice})`)
   }
   return STANDARDS[/** @type {string} */ (detectAccountFamily(account))]
 }
