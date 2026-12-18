@@ -23,6 +23,7 @@ import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globa
 import { base58 } from '@scure/base'
 
 import NearIntentsSwidgeProtocol, {
+  ConfidentialStatusUnavailableError,
   ConfidentialSwapError,
   DisposalError,
   ProviderError,
@@ -38,11 +39,13 @@ import {
   TEST_SIGNING_PUBLIC_KEY,
   balanceReads,
   fetchInit,
+  jsonResponse,
   loadFixture,
   postedBodies,
   quoteResponse,
   routeFetch,
   signAsEvmWallet,
+  statusResponse,
   useFixedClock
 } from './support.js'
 
@@ -588,7 +591,7 @@ describe('confidentialBalance.owner', () => {
       await expectRefused(withOwner(new WalletAccountSolana(SOLANA.address)).getConfidentialBalances(), ConfidentialSwapError, { reason: 'CONFIDENTIAL_SESSION_REQUIRED' })
     })
 
-    test('should confirm a shield of another account in the owner balance', async () => {
+    test('should confirm a shield of another account in the owner balance (status unused)', async () => {
       const before = { [NEAR_USDT_ASSET]: '5000000' }
       const after = { [NEAR_USDT_ASSET]: '10000000' }
       routeFetch(fetchMock, { quote: (request) => quoteResponseFor(request), balances: balanceReads(after) })
@@ -599,6 +602,86 @@ describe('confidentialBalance.owner', () => {
       const outcome = await protocol.waitForConfidentialSettlement(deposit, { before: [{ token: NEAR_USDT_ASSET, amount: BigInt(before[NEAR_USDT_ASSET]) }], intervalMs: 0, timeoutMs: 0 })
 
       expect(outcome.status).toBe('SETTLED')
+    })
+  })
+
+  // 1Click shows the status of a shield or spend only with the owner's session (API-SPEC 11.16).
+  // An instance bound to another account uses the owner's cached session under the rules of a
+  // balance read (owner-id index, same scope, not with 'cacheSession' false), and never signs.
+  describe('status from another account', () => {
+    const STATUS_URL = (id) => `${DUMMY_PROXY_URL}/v0/status?depositAddress=${id}`
+    const STATUS_404 = () => jsonResponse({ message: 'Deposit address not found' }, 404)
+
+    /** A shield deposit of the Solana instance into the EVM owner's balance, with a status handler. */
+    async function foreignShield (status, { signIn = true, settings = {}, config = {} } = {}) {
+      routeFetch(fetchMock, { quote: (request) => quoteResponseFor(request), status })
+      const owner = new WalletAccountEvm(EVM.address)
+      if (signIn) await withOwner(owner).authenticateConfidentialBalance()
+      const protocol = createProtocol(new WalletAccountSolana(SOLANA.address), { ...config, confidentialBalance: { owner: EVM_OWNER, ...settings } })
+      const deposit = await protocol.createShieldDeposit({ fromChain: 'solana', fromToken: SOL_USDT_ASSET, toToken: NEAR_USDT_ASSET, toChain: 'near', fromTokenAmount: 5_000_000n, refundAddress: SOLANA.address })
+      fetchMock.mockClear()
+      signMock.mockClear()
+      return { owner, protocol, deposit }
+    }
+
+    test("should send the owner's session with the status of a shield, signing nothing", async () => {
+      const { protocol, deposit } = await foreignShield(() => statusResponse('SUCCESS'))
+
+      await expect(protocol.getSwidgeStatus(deposit.id)).resolves.toMatchObject({ status: 'completed', rawStatus: 'SUCCESS' })
+
+      expect(fetchMock).toHaveBeenCalledWith(STATUS_URL(deposit.id), fetchInit('GET', { bearer: DUMMY_ACCESS_TOKEN }))
+      expect(signMock).not.toHaveBeenCalled()
+    })
+
+    test("should send the owner's session from an instance with no account, with confidential: true", async () => {
+      const { deposit } = await foreignShield(() => statusResponse('SUCCESS'))
+
+      await expect(withOwner(undefined).getSwidgeStatus(deposit.id, { confidential: true })).resolves.toMatchObject({ status: 'completed' })
+
+      expect(fetchMock).toHaveBeenCalledWith(STATUS_URL(deposit.id), fetchInit('GET', { bearer: DUMMY_ACCESS_TOKEN }))
+    })
+
+    test('should send no session and name the owner account when the owner has none', async () => {
+      const { protocol, deposit } = await foreignShield(STATUS_404, { signIn: false })
+
+      const promise = protocol.getSwidgeStatus(deposit.id)
+
+      await expect(promise).rejects.toBeInstanceOf(ConfidentialStatusUnavailableError)
+      await expect(promise).rejects.toMatchObject({
+        sessionSent: false,
+        status: 404,
+        message: `1Click shows the status of the NEAR Confidential Balance operation '${deposit.id}' only with its owner's session, and the owner of this private balance, EVM account 0 on 'ethereum' (${EVM.accountId}), has none for this 'baseUrl' and 'apiKey': call authenticateConfidentialBalance() on the protocol of that account and ask again, or confirm it with waitForConfidentialSettlement(), which reads the balance.`
+      })
+      expect(fetchMock).toHaveBeenCalledWith(STATUS_URL(deposit.id), fetchInit('GET'))
+      expect(signMock).not.toHaveBeenCalled()
+    })
+
+    test("should not send the owner's session with 'cacheSession' false, like a balance read", async () => {
+      const { protocol, deposit } = await foreignShield(STATUS_404, { settings: { cacheSession: false } })
+
+      await expect(protocol.getSwidgeStatus(deposit.id)).rejects.toMatchObject({ sessionSent: false })
+
+      expect(fetchMock).toHaveBeenCalledWith(STATUS_URL(deposit.id), fetchInit('GET'))
+      expect(signMock).not.toHaveBeenCalled()
+    })
+
+    test("should not send the owner's session to another base url", async () => {
+      const { deposit } = await foreignShield(STATUS_404)
+      routeFetch(fetchMock, { status: STATUS_404 })
+      const other = createProtocol(new WalletAccountSolana(SOLANA.address), { baseUrl: OTHER_PROXY_URL, confidentialBalance: { owner: EVM_OWNER } })
+
+      await expect(other.getSwidgeStatus(deposit.id)).rejects.toMatchObject({ sessionSent: false })
+
+      expect(fetchMock).toHaveBeenCalledWith(`${OTHER_PROXY_URL}/v0/status?depositAddress=${deposit.id}`, fetchInit('GET'))
+    })
+
+    test("should drop the owner's session on a 401", async () => {
+      const { protocol, deposit } = await foreignShield(() => jsonResponse({ message: 'Invalid token' }, 401))
+
+      await expect(protocol.getSwidgeStatus(deposit.id)).rejects.toMatchObject({ name: 'ConfidentialStatusUnavailableError', sessionSent: true, status: 401 })
+
+      fetchMock.mockClear()
+      await expectRefused(protocol.getConfidentialBalances(), ConfidentialSwapError, { reason: 'CONFIDENTIAL_SESSION_REQUIRED' })
     })
   })
 })

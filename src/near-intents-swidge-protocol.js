@@ -43,7 +43,7 @@ import {
   copyApiDetails
 } from './errors.js'
 import { dropAllSessions, dropIfDisposed, dropSession, saveSession, sessionAccountOf } from './confidential-session.js'
-import { isOwnerAccount, notOwnerError } from './confidential-owner.js'
+import { describeOwner, isOwnerAccount, notOwnerError } from './confidential-owner.js'
 import {
   activeSessionToken,
   getConfidentialOwner,
@@ -1597,10 +1597,13 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * or with 'confidential: true'), the account's valid session from
    * {@link authenticateConfidentialBalance} goes with the request as 'Authorization: Bearer',
    * next to the API key: 1Click shows their status only to the owner (observed live, mainnet,
-   * 2026-12-17; not in the 1Click OpenAPI). The status then maps like a public swap. Without a
-   * session, 1Click answers 404, which is a ConfidentialStatusUnavailableError that says to sign
-   * the owner in or use {@link waitForConfidentialSettlement}; a 404 or 403 with the session, or a
-   * 401 (the session is dropped), is one too. No new session is signed for a status read.
+   * 2026-12-17; not in the 1Click OpenAPI). The status then maps like a public swap. With
+   * 'confidentialBalance.owner' set and another bound account, the owner account's session goes
+   * instead, if the owner signed in in this process with the same base url and API key (not with
+   * 'cacheSession' false), as for a balance read. Without a session, 1Click answers 404, which is
+   * a ConfidentialStatusUnavailableError that says to sign the owner in or use
+   * {@link waitForConfidentialSettlement}; a 404 or 403 with the session, or a 401 (the session is
+   * dropped), is one too. No new session is signed for a status read.
    *
    * @param {string} id - The swidge id returned by swidge: the deposit address, or '<address>#<memo>' when the quote had a memo.
    * @param {NearIntentsSwidgeStatusOptions} [options] - The source and destination chains to label the transactions with (default: the chains of the quoted assets), and whether the id is a confidential operation.
@@ -1616,17 +1619,20 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
 
     // 1Click answers the status of a shield or spend only with the owner's session next to the
     // API key (observed live, mainnet, 2026-12-17; not in the OpenAPI). The valid cached session
-    // goes with it, like a balance read; a status read never signs a new one.
+    // goes with it, like a balance read; a status read never signs a new one. An instance bound
+    // to another account than 'confidentialBalance.owner' uses the owner's cached session, under
+    // the rules of a balance read.
     const confidential = options.confidential === true || isConfidentialId(id)
     const scope = this._client.sessionScope()
-    const accessToken = confidential ? findOptional(() => activeSessionToken(this._account, scope)) : undefined
+    const session = confidential ? await this._statusSession() : undefined
+    const accessToken = session?.account !== undefined ? findOptional(() => activeSessionToken(session.account, scope)) : undefined
 
     let response
     try {
       response = await this._client.getExecutionStatus(depositAddress, depositMemo, accessToken)
     } catch (error) {
-      if (confidential) {
-        const unavailable = this._confidentialStatusError(id, error, accessToken !== undefined)
+      if (session !== undefined) {
+        const unavailable = this._confidentialStatusError(id, error, accessToken !== undefined ? session.account : undefined, session.foreignOwner)
         if (unavailable) throw unavailable
       }
       if (error instanceof OneClickApiError && error.status === 404) {
@@ -2022,21 +2028,27 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @private
    * @param {string} id - The swidge id of the shield or spend.
    * @param {unknown} error - The error of the status request.
-   * @param {boolean} sessionSent - True if the owner's session went with the request.
+   * @param {IWalletAccountReadOnly | undefined} sessionAccount - The account whose session went with the request, if one did.
+   * @param {ConfidentialOwnerRef | undefined} foreignOwner - The configured owner, if the bound account is not it.
    * @returns {ConfidentialStatusUnavailableError | undefined} The error to throw, or undefined if the error is not one of these.
    */
-  _confidentialStatusError (id, error, sessionSent) {
+  _confidentialStatusError (id, error, sessionAccount, foreignOwner) {
     if (!(error instanceof OneClickApiError)) return undefined
 
+    const sessionSent = sessionAccount !== undefined
     const confirm = 'confirm it with waitForConfidentialSettlement(), which reads the balance'
+    const owner = foreignOwner !== undefined ? `the owner of this private balance, ${describeOwner(foreignOwner)},` : 'this account'
+    const signIn = foreignOwner !== undefined ? 'call authenticateConfidentialBalance() on the protocol of that account' : 'sign the owner in with authenticateConfidentialBalance()'
     let message
     if (error.status === 404 && !sessionSent) {
-      message = `1Click shows the status of the NEAR Confidential Balance operation '${id}' only with its owner's session, and this account has none for this 'baseUrl' and 'apiKey': sign the owner in with authenticateConfidentialBalance() and ask again, or ${confirm}.`
+      message = `1Click shows the status of the NEAR Confidential Balance operation '${id}' only with its owner's session, and ${owner} has none for this 'baseUrl' and 'apiKey': ${signIn} and ask again, or ${confirm}.`
     } else if (sessionSent && (error.status === 404 || error.status === 403)) {
       message = `1Click has no status for the NEAR Confidential Balance operation '${id}' with this owner's session: ${confirm}.`
     } else if (sessionSent && error.status === 401) {
-      dropSession(/** @type {IWalletAccountReadOnly} */ (this._account), this._client.sessionScope())
-      message = `1Click no longer accepts the NEAR Confidential Balance session of this account: call authenticateConfidentialBalance() again and ask for the status of '${id}' again, or ${confirm}.`
+      dropSession(sessionAccount, this._client.sessionScope())
+      message = foreignOwner !== undefined
+        ? `1Click no longer accepts the NEAR Confidential Balance session of the owner of this private balance, ${describeOwner(foreignOwner)}: call authenticateConfidentialBalance() on the protocol of that account and ask for the status of '${id}' again, or ${confirm}.`
+        : `1Click no longer accepts the NEAR Confidential Balance session of this account: call authenticateConfidentialBalance() again and ask for the status of '${id}' again, or ${confirm}.`
     } else {
       return undefined
     }
@@ -2140,6 +2152,22 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     const foreignOwner = await this._foreignOwner()
     if (foreignOwner === undefined) return this._account
     return findOptional(() => sessionAccountOf(foreignOwner.accountId))
+  }
+
+  /**
+   * Returns the account whose cached session the status request of a shield or spend may carry,
+   * under the rules of a balance read: the bound account; or, if the bound account is not the
+   * configured owner, the owner's account through the owner-id index (none with 'cacheSession'
+   * false). The session scope is checked when the token is read. Signs nothing.
+   *
+   * @private
+   * @returns {Promise<{ account: IWalletAccountReadOnly | undefined, foreignOwner: ConfidentialOwnerRef | undefined }>} The account, if any, and the configured owner if the bound account is not it.
+   */
+  async _statusSession () {
+    const foreignOwner = await this._foreignOwner()
+    if (foreignOwner === undefined) return { account: this._account, foreignOwner }
+    if (this._config.confidentialBalance?.cacheSession === false) return { account: undefined, foreignOwner }
+    return { account: findOptional(() => sessionAccountOf(foreignOwner.accountId)), foreignOwner }
   }
 
   /**

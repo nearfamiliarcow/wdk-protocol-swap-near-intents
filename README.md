@@ -627,6 +627,7 @@ What each protocol instance does once `owner` is set:
 | `getConfidentialAccountId()` | owner id | owner id (also with no account bound) |
 | shield: `swidge` / `quoteSwidge` with `toConfidentialBalance`, `createShieldDeposit` | into the owner's balance | into the owner's balance; the deposit is sent from this account |
 | `getConfidentialBalances()`, `waitForConfidentialSettlement()` | with its own session | with the owner's session, if the owner account signed in in this process with the same `baseUrl` and `apiKey`; else `CONFIDENTIAL_SESSION_REQUIRED`, naming the owner account. With `cacheSession: false`, `CONFIDENTIAL_NOT_OWNER` (it cannot sign) |
+| `getSwidgeStatus()`, `waitForCompletion()` of a shield or spend | with its own session | with the owner's session, under the same rule as a balance read; it never signs. Without one, `ConfidentialStatusUnavailableError` (`sessionSent: false`), naming the owner account |
 | `authenticateConfidentialBalance()` | signs in | `CONFIDENTIAL_NOT_OWNER`, nothing signed |
 | spend: withdraw, private swap, private send (`fromConfidentialBalance`) | signs one intent | `CONFIDENTIAL_NOT_OWNER`, before any request |
 
@@ -640,7 +641,7 @@ Limits:
 
 - Confidential, not anonymous. The owner id is the public address of the owner account (the "private address" is not a secret), and every move into the balance (a shield) and out of it (a withdraw) is a public transfer on its chain. 1Click sees every operation.
 - The constructor checks the owner's format (lowercase id of its family, account index, no burn id), but it cannot know whether your app controls that id. Pass only what `resolveConfidentialOwner` returned.
-- A non-owner instance reads the balance only with a session the owner account opened in the same process. It never signs for the owner.
+- A non-owner instance reads the balance and the 1Click status of a shield or spend only with a session the owner account opened in the same process. It never signs for the owner.
 
 Suggested wording for your users:
 

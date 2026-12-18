@@ -365,6 +365,7 @@ For reviewers. Approved by Tyler on 2026-12-17. Full text: `DESIGN-OWNER.md` (no
 - Errors (M3, E-rules): `resolveConfidentialOwner` is a module-added function, so it throws its own `WdkError` subclasses: `ValueError`, `ConfidentialSwapError` `CONFIDENTIAL_OWNER_UNSUPPORTED`, WDK errors of the wallet unchanged, other wallet failures as `ProviderError` `OWNER_READ_FAILED` with the `cause`. `quoteSwidge` and `swidge` throw the new reason on `ConfidentialSwapError`, a `ProviderError` subclass they already declare. Every new `@throws` has a test (`tests/confidential-owner.test.js`) through the public API only.
 - Types (TD1): `types/src/confidential-owner.d.ts` written by hand, exported from `types/index.d.ts`; `tests/types/usage.ts` passes a real `WDK` instance as the wallet.
 - Without `owner`, behaviour is unchanged (every earlier test passes as is).
+- Status after the merge of main (fix/status-session): a non-owner instance sends the owner account's cached session on `GET /v0/status` for a shield or spend, found like a balance read (owner-id index, same scope, not with `cacheSession: false`). It never signs; a 401 drops the owner's session; without a session the `ConfidentialStatusUnavailableError` names the owner account. Six tests in `tests/confidential-owner.test.js` (four failed before).
 
 ## Mainnet findings: auth, deposit report, status, submit refusal (2026-12-17, harness T2, T7, T12, T16)
 
