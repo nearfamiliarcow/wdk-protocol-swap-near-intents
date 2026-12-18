@@ -734,7 +734,7 @@ No error message, field or `body` ever contains the API key, a NEAR Confidential
 | `SESSION_REQUIRED` | `'CONFIDENTIAL_SESSION_REQUIRED'` | The account has no NEAR Confidential Balance session (section 11). |
 | `SESSION_EXPIRED` | `'CONFIDENTIAL_SESSION_EXPIRED'` | The session has expired, or 1Click answered 401 to its token. |
 | `AUTH_REJECTED` | `'CONFIDENTIAL_AUTH_REJECTED'` | 1Click refused the signed sign-in payload. |
-| `OWNER_UNSUPPORTED` | `'CONFIDENTIAL_OWNER_UNSUPPORTED'` | The account's family has no NEAR Confidential Balance signing standard; from `resolveConfidentialOwner`, also a smart, gasless or gas-free owner account, or a wallet with no EVM, Solana or Tron wallet. |
+| `OWNER_UNSUPPORTED` | `'CONFIDENTIAL_OWNER_UNSUPPORTED'` | The account cannot own a NEAR Confidential Balance: its family has no signing standard, or its address is not the key it signs with (ERC-4337 or Safe, Tron gas-free, unknown gasless; 11.4), on the account itself or as the chosen account of `resolveConfidentialOwner`; or a wallet with no EVM, Solana or Tron wallet. |
 | `NOT_OWNER` | `'CONFIDENTIAL_NOT_OWNER'` | `confidentialBalance.owner` is set and the bound account is not that owner: sign-in, spends and a balance read with `cacheSession: false` are refused before any request (11.1.1). |
 | `QUOTE_PROVIDER_UNSUPPORTED` | `'CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED'` | A shield or a spend was requested with a `quoteProvider`, which never receives the session token. |
 | `INTENT_REJECTED` | `'CONFIDENTIAL_INTENT_REJECTED'` | The intent 1Click generated for a spend is not exactly the expected transfer; the module refused to sign it (section 11.11). |
@@ -903,7 +903,7 @@ Returns: `ConfidentialOwnerRef` `{ accountId: string, family: ConfidentialOwnerF
 | Error | When |
 |---|---|
 | `ValueError` | Invalid options; the WDK does not return a listed account (the WDK error is the `cause`); an override family the wallet lacks; two plain accounts of the family with different owner ids. |
-| `ConfidentialSwapError` `CONFIDENTIAL_OWNER_UNSUPPORTED` | The chosen account is a smart, gasless or gas-free account; or no listed wallet is EVM, Solana or Tron. |
+| `ConfidentialSwapError` `CONFIDENTIAL_OWNER_UNSUPPORTED` | The chosen account's address is not the key it signs with (ERC-4337 or Safe, Tron gas-free, unknown gasless; 11.4); or no listed wallet is EVM, Solana or Tron. |
 | WDK errors of the wallet (e.g. `DisposalError`) | Passed through unchanged from `getAddress`. |
 | `ProviderError` `OWNER_READ_FAILED` | `getAddress` failed with an error that is not a WDK error (`cause`). |
 
@@ -977,10 +977,10 @@ The choice:
 1. `resolveConfidentialOwner(wallet, { blockchains, owner? })` (exported function). The app calls it once, after it registers its wallets, with the WDK instance (any object with WDK's `getAccount(blockchain, index)`) and the blockchain names it registered. It reads each listed account and the chosen account's address. It signs nothing, reads no key and sends no request. It returns `ConfidentialOwnerRef`: `{ accountId, family, index, blockchain }`.
    - Default rule, fixed: EVM account 0 if any listed blockchain is an EVM wallet, else Solana account 0, else Tron account 0.
    - Override `owner: { family: 'evm' | 'solana' | 'tron', index = 0, blockchain? }`. `blockchain` limits the read to one chain of the family.
-   - Refused, `ConfidentialSwapError` `CONFIDENTIAL_OWNER_UNSUPPORTED`: a chosen account that is a smart, gasless or gas-free account (ERC-4337 and Safe through 4337, Solana gasless, TON gasless, Tron gas-free, by `account-types.js` duck typing), and a wallet with no EVM, Solana or Tron wallet (Bitcoin only, TON only). The rule never falls back to another family when the first family's account is refused: that would move the owner silently when the wallet changes.
+   - Refused, `ConfidentialSwapError` `CONFIDENTIAL_OWNER_UNSUPPORTED`: a chosen account whose address is not the key it signs with (ERC-4337 and Safe, Tron gas-free, gasless of an unknown package; the rule of 11.4, the same as per instance; Solana gasless and EVM 7702 gasless are allowed), with a message naming the plain wallet of the same seed to register; and a wallet with no EVM, Solana or Tron wallet (Bitcoin only, TON only). The rule never falls back to another family when the first family's account is refused: that would move the owner silently when the wallet changes.
    - `ValueError`: two plain accounts of the chosen family with different owner ids (custom derivation paths; set `owner.blockchain`), an override family the wallet does not have, and invalid options.
 2. `confidentialBalance.owner: ConfidentialOwnerRef`, the same value for the protocol of every chain. The constructor checks the format: the family, the index (0 to 2147483647), a lowercase owner id of the family's format (`0x` and 40 hex characters for EVM and Tron, 64 hex characters for Solana), not a burn id (`isBurnOwnerId`), a non-blank `blockchain` if set. It cannot know whether the app controls the id.
-3. Each instance compares the reference with its bound account. The bound account is the owner if it is a plain account (fee profile `standard`) of the reference's family and its owner id is the reference's `accountId`.
+3. Each instance compares the reference with its bound account. The bound account is the owner if it can own a balance (11.4) and is of the reference's family, and its owner id is the reference's `accountId`.
 
 | Method | Owner instance | Other instance (another account, a Bitcoin or smart account, or none) |
 |---|---|---|
@@ -1245,7 +1245,17 @@ Returns: `Promise<ShieldDeposit>`, the deposit to pay.
 | `WalletAccountSolana` (and read-only) | `raw_ed25519` | hex of the 32-byte public key (64 characters) | `ed25519:` + base58 of the 64-byte signature, plus `public_key: 'ed25519:' + address` |
 | `WalletAccountTron` (and read-only) | `tip191` | `0x` + the 20 address bytes (the `41` prefix of the base58check address dropped) | as erc191 |
 
-Refused before any request: ERC-4337 smart accounts (their `sign` is a contract signature), Bitcoin, TON, Aptos and accounts whose family is not recognised. The family comes from the wallet class name, as for the source chain.
+Rule (DESIGN-OWNER, "Gasless and smart accounts"): an account can own a balance only if intents.near would verify its `sign` output for the address it reports, i.e. the address is the key it signs with. The owner never needs gas (sign-in and spends are off-chain signatures), so gasless wallets lose nothing. One rule (`ownerRefusal`) for the per-instance owner and for `resolveConfidentialOwner` / `confidentialBalance.owner`:
+
+| Account kind | Owner | Evidence (published package) |
+|---|---|---|
+| Solana gasless (`WalletAccountSolanaGasless`) | yes, `raw_ed25519` | address and `sign` from the plain Solana signer; the paymaster only pays the fee |
+| EVM 7702 gasless (`WalletAccountEvm7702Gasless`, detected by `_config.delegationAddress`) | yes, `erc191` | address is the EOA, `sign` is the EOA's |
+| ERC-4337 / Safe (`WalletAccountEvmErc4337`) | no | address is the Safe, `sign` is a Safe signature |
+| Tron gas-free (`WalletAccountTronGasfree`) | no | address is the GasFree contract account, `sign` uses the owner key |
+| gasless of an unknown package (`getPaymasterTokenBalance` only) | no (fail closed) | not known |
+
+Refused before any request: the "no" kinds above, with `UnsupportedOperationError` (`getConfidentialAccountId`, `authenticateConfidentialBalance`) or `ConfidentialSwapError` `CONFIDENTIAL_OWNER_UNSUPPORTED` (balance reads, shields, spends, `resolveConfidentialOwner`), whose message names the plain wallet of the same seed to register for the owner and says the account can still fund the balance; and Bitcoin, TON (also TON gasless), Aptos and accounts whose family is not recognised. The family comes from the wallet class name, as for the source chain.
 
 ### 11.5 Session lifetime
 
