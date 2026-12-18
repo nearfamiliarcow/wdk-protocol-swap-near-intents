@@ -1082,7 +1082,7 @@ Returns the owner id of the bound account's NEAR Confidential Balance (11.4). Wo
 authenticateConfidentialBalance (): Promise<ConfidentialSession>
 ```
 
-Reads the current salt of `intents.near` for the payload nonce (unless `nonceSalt` is set; see below), signs a sign-in payload with `account.sign(payload)` and exchanges it at `POST /v0/auth/authenticate` for a User-Session access token and a refresh token. Never retried. The answer must have every field of `AuthenticateResponseDto` (fail closed): `accessToken`, `expiresIn` (60 to 86400 s), `refreshToken` and `refreshExpiresIn` (finite, at least 60 s; kept for at most 30 days). With `cacheSession` (default) both tokens are kept for the account (11.5) and the access token is renewed without a signature (11.2.1); with `cacheSession: false` both are dropped at once. Returns the owner id, the signing standard and the expiry; never a token. Apps should prefer `ensureConfidentialSession`, which signs only when it must.
+Reads the current salt of `intents.near` for the payload nonce (unless `nonceSalt` is set; see below), signs a sign-in payload with `account.sign(payload)` and exchanges it at `POST /v0/auth/authenticate` for a User-Session access token and a refresh token. Never retried. The answer must have every field of `AuthenticateResponseDto` (fail closed): `accessToken`, `expiresIn` (60 to 86400 s), `refreshToken` and `refreshExpiresIn` (finite, at least 60 s; kept for at most 30 days). Observed on mainnet (2026-12-18, 11.2.3): `expiresIn` 900 (15 minutes), `refreshExpiresIn` 604800 (7 days), HTTP 201; any 2xx is accepted, and the module uses the lifetimes of the answer, never fixed ones. With `cacheSession` (default) both tokens are kept for the account (11.5) and the access token is renewed without a signature (11.2.1); with `cacheSession: false` both are dropped at once. Returns the owner id, the signing standard and the expiry; never a token. Apps should prefer `ensureConfidentialSession`, which signs only when it must.
 
 The salt read is a read-only NEAR RPC view call through the configured `fetch`: `POST` to each url of `nearRpcUrl` in turn (headers `Accept` and `Content-Type: application/json`) with the JSON-RPC id `'wdk-near-intents-salt'`, the method `query`, `request_type: 'call_function'`, `finality: 'final'`, `account_id: 'intents.near'`, `method_name: 'current_salt'`, `args_base64: 'e30='`. The answer's `result.result` bytes must decode to a JSON string of 8 lowercase hex characters. A view call changes nothing, so it may be repeated: a url that answers HTTP 429 or 5xx, times out or cannot be reached is retried once after `retryDelayMs` (capped at 1 second; 0 retries at once), then the next url is tried. Each url gets an equal share of the instance's `timeoutMs`, its retry and wait included, so the whole read ends within `timeoutMs`. Any other HTTP status, an answer that is not JSON, or one that holds no salt ends the read at once (fail closed): no retry, no other url. The default list is `https://rpc.fastnear.com`, then `https://rpc.mainnet.near.org` (deprecated by NEAR for production and rate limited: it answered HTTP 429 in mainnet test T12, 2026-12-17). We did not check NEAR's current list of recommended public RPCs; production integrators should set their own provider. The salt is cached in memory for 5 minutes per `fetch` function and url list, shared by every protocol instance with the same pair (a single url and a list of only that url share it); a failed read is not cached; a refused sign-in (`CONFIDENTIAL_AUTH_REJECTED`) drops the cached salt so the next sign-in reads it again. There is no built-in fallback salt: the contract rotates its salt, and a stale one makes every sign-in fail.
 
@@ -1103,7 +1103,7 @@ The salt read is a read-only NEAR RPC view call through the configured `fetch`: 
 ensureConfidentialSession (options?: EnsureConfidentialSessionOptions): Promise<EnsuredConfidentialSession>
 ```
 
-The re-login helper: the app calls it at a moment it controls (opening the private balance or history screen, before a spend, after an error with `reauth`). It makes sure the owner's session stays valid for `minValidityMs` (integer, 0 to 1800000, default 300000), signing at most once:
+The re-login helper: the app calls it at a moment it controls (opening the private balance or history screen, before a spend, after an error with `reauth`). It makes sure the owner's session stays valid for `minValidityMs` (integer, 0 to 600000, default 300000), signing at most once. The cap is the spend window (10 minutes), which a 15-minute access token covers; the former cap of 30 minutes was longer than the token 1Click issues (11.2.3). If a renewal returns a token whose `expiresIn` is shorter than `minValidityMs`, that token is used as it is and `expiresAt` reports its real expiry: a short server lifetime never asks for a signature and is not an error.
 
 | Session | What happens | `obtained` |
 |---|---|---|
@@ -1115,7 +1115,7 @@ Returns `{ accountId, expiresAt, obtained }` (`EnsuredConfidentialSession`); nev
 
 | Error | When |
 |---|---|
-| `ValueError` | `minValidityMs` is not an integer from 0 to 1800000; or `cacheSession` is false (no session is kept). No request. |
+| `ValueError` | `minValidityMs` is not an integer from 0 to 600000; or `cacheSession` is false (no session is kept). No request. |
 | `DisposalError` | The bound account has been disposed. No request, nothing signed. |
 | `ConfidentialSwapError` `CONFIDENTIAL_NOT_OWNER` | Bound account is not the configured owner, and the owner has no session of this process that can be renewed without a signature. Has `reauth` (the owner). Nothing signed. |
 | `OneClickApiError` | The renewal failed with a 5xx, a timeout or a network error (retried once) or a malformed answer. The session is kept; nothing is signed. |
@@ -1129,10 +1129,30 @@ Returns `{ accountId, expiresAt, obtained }` (`EnsuredConfidentialSession`); nev
 - Retried once on a 5xx, a timeout or a network error; never on a 4xx. Any 4xx (401: invalid or expired refresh token) ends the session (dropped) and the caller gets the re-login signal (11.2.2). A refresh token past its expiry (30 seconds early) ends the session without a request.
 - If a renewal fails transiently, a token still valid for more than 30 seconds is used for a read; `ensureConfidentialSession` and spends do not use it (they need the full validity) and throw the `OneClickApiError`.
 - Non-owner instances (11.1.1) may renew the owner's session through the owner-id index, under the same scope rules; they never sign.
+- Lifetimes come from 1Click, never from a constant: the access token expires `expiresIn` seconds after the answer (sign-in or renewal), the refresh token `refreshExpiresIn` seconds after the sign-in (kept at most 30 days; a renewal does not move it). A renewed token is used whatever its `expiresIn` (at least 60 s), even one shorter than the validity the caller needs (`minValidityMs`, a spend's 10 minutes, the 5-minute margin): the next request renews again, without a signature. A short server lifetime never ends a session, never fails a request and never asks for a signature.
+- Both HTTP 200 and 201 (any 2xx) are accepted from `POST /v0/auth/authenticate` and `POST /v0/auth/refresh`; mainnet answers 201 (11.2.3).
 
 ##### 11.2.2 The re-login signal
 
 When no session can be had without a signature, every session request throws one signal: `ConfidentialSwapError` `CONFIDENTIAL_SESSION_REQUIRED` (no session) or `CONFIDENTIAL_SESSION_EXPIRED` (not renewable, or refused even renewed) from balance reads, confidential quotes, spends and `waitForConfidentialSettlement`; `ConfidentialStatusUnavailableError` (a `NoSuchElementError`, as the base status contract declares) from `getSwidgeStatus` and `waitForCompletion`. Each carries `reauth: { ownerId, family, accountIndex? }` (`ConfidentialReauth`: the account that must sign; `accountIndex` when `confidentialBalance.owner` gives it) and a message that says to call `ensureConfidentialSession()` on that account and try again. A wait that stops this way never signs; its error also carries `progress` (the last observation or status, if any) and `resume` (`WaitResume`: `{ method, args }`, the same call and arguments; a settlement wait's options include `before`). With `cacheSession: false`, or without an account that can own a balance, `reauth` is undefined.
+
+##### 11.2.3 Token lifetimes and refresh behaviour (observed live)
+
+Observed live on mainnet, 2026-12-18 (test C17, read only: sign-in, renewals and balance reads; nothing quoted, spent or sent). The module relies on none of these values: it uses the `expiresIn` and `refreshExpiresIn` each answer carries.
+
+| Fact | Observed |
+|---|---|
+| Access token lifetime | Sign-in `expiresIn` 900 s (15 minutes). |
+| Refresh token lifetime | Sign-in `refreshExpiresIn` 604800 s (7 days). |
+| `POST /v0/auth/refresh` answer | HTTP 201 with exactly `{ accessToken, expiresIn }`, `expiresIn` 900. |
+| Refresh token rotation | None: the same refresh token renews again (not single-use). |
+| Old access token after a renewal | Still accepted. |
+| Garbage refresh token | HTTP 401 `invalid refresh token`. |
+| Garbage access token on `GET /v0/account/balances` | HTTP 401 `Invalid or expired token`. |
+| `GET /v0/tokens` | Does not check the API key. |
+| `ensureConfidentialSession` | Signed once (`'signed'`), then renewed with no signature (`'refreshed'`). |
+
+Consequences for the module: `minValidityMs` is capped at 600000 (10 minutes, the spend window) so a fresh 15-minute token satisfies it; with the default 5-minute margin a session renews about every 10 minutes while in use, and the user signs again only after 7 days, on a refused renewal, or after sign-out.
 
 #### `getConfidentialBalances`
 
@@ -1361,7 +1381,7 @@ Refused before any request: the "no" kinds above, with `UnsupportedOperationErro
 - The access token is kept in memory only, keyed by the wallet account object and by the session scope of the 1Click client: its base url and a fingerprint of its API key. Every protocol instance of that account with the same `baseUrl` and `apiKey` (WDK core builds a new one on every `getSwidgeProtocol` call) shares it. An instance with another `baseUrl` (a partner proxy, a test server) or another or no `apiKey` never receives it and must sign in itself. It is never on the protocol instance.
 - The API key fingerprint is a SHA-256 of the key with a module-specific prefix. It is non-reversible, held in a private field and a module-level map only, and never logged, returned, serialised or put in an error. A random per-process key was not used because the fingerprint is only compared inside the process and the API key is already high entropy.
 - The access token lifetime 1Click returns (`expiresIn`) must be 60 to 86400 seconds (1 minute to 24 hours). Anything else, including `1e400` (read as Infinity), is a failed sign-in (`OneClickApiError` `INVALID_RESPONSE`) and no session is kept: a server number cannot keep a token in memory for the life of the process.
-- The refresh token is kept with it, in a closure, and renews the access token without a signature (11.2.1). The session (both tokens) is dropped when the refresh token expires (as 1Click sets `refreshExpiresIn`, at most 30 days after the sign-in, 30 seconds early; a renewal does not extend it), when a renewal gets a 4xx or 1Click refuses the renewed token (for that scope), on `clearConfidentialSession()` (every scope), and on the first use after the account reports `disposed` (through `account.dispose()` or the wallet manager's `dispose()`, every scope). Then `ensureConfidentialSession()` signs in again.
+- The refresh token is kept with it, in a closure, and renews the access token without a signature (11.2.1). The session (both tokens) is dropped when the refresh token expires (as 1Click sets `refreshExpiresIn`: 7 days on mainnet, 2026-12-18, 11.2.3; kept at most 30 days after the sign-in, 30 seconds early; a renewal does not extend it), when a renewal gets a 4xx or 1Click refuses the renewed token (for that scope), on `clearConfidentialSession()` (every scope), and on the first use after the account reports `disposed` (through `account.dispose()` or the wallet manager's `dispose()`, every scope). Then `ensureConfidentialSession()` signs in again.
 
 Why the scope: before it, a second protocol instance of the same account pointed at another `baseUrl` found the first instance's session and sent `Authorization: Bearer <token>` to that host, which could then read the private balance until the token expired.
 
