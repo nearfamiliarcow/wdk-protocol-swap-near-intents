@@ -1,6 +1,6 @@
 # WDK review (phase 14, 2026-12-16)
 
-The six WDK review skills (saved copies in `../contributing/skills/`: `wdk-review-module`, `wdk-review-errors`, `wdk-review-dts`, `wdk-review-jsdocs`, `wdk-review-tests`, `code-of-conduct`) run against this repository at the phase 14h commits. Not published: `.npmignore` and the `files` list in `package.json` keep it out of the package (`npm pack --dry-run`: 32 files, none of the internal docs). Contract: installed `@tetherto/wdk-wallet` 1.0.0-beta.28, `src/protocols/swidge-protocol.js`. The latest release was not checked (`npm view` needs the network).
+The six WDK review skills (saved copies in `../contributing/skills/`: `wdk-review-module`, `wdk-review-errors`, `wdk-review-dts`, `wdk-review-jsdocs`, `wdk-review-tests`, `code-of-conduct`) run against this repository at the phase 14h commits. Not published: `.npmignore` and the `files` list in `package.json` keep it out of the package (`npm pack --dry-run`: 32 files, none of the internal docs). Contract: installed `@tetherto/wdk-wallet` 1.0.0-beta.28, `src/protocols/swidge-protocol.js`, the latest release (`npm view`, checked in the rc10 pass, 2026-12-18).
 
 Columns: **Before** = start of phase 13 (commit 920da10). **After 13** = end of phase 13 (commit b0cd335). **Now** = this commit. Counts marked `~` come from one manual read and are estimates.
 
@@ -8,14 +8,16 @@ How "now" was checked: mechanical rules with greps over `src/`, `index.js`, `typ
 
 ## Summary: violation counts per skill
 
-| Skill | Before | After 13 | Now | Notes |
-|---|---|---|---|---|
-| wdk-review-module (M1 to M25) | 9 FAIL | 3 FAIL | 0 FAIL, 1 Cannot comply (M18) | 22 PASS, 3 N/A |
-| wdk-review-errors (E1 to E8) | 12 | 7 | 0 | |
-| wdk-review-dts (TD1 to TD9) | 32 | 12 | 0 | |
-| wdk-review-jsdocs (R1 to R35) | 293 | ~321 | 0 | 3 R34 sites fixed in this pass |
-| wdk-review-tests (R1 to R11 and conventions) | ~720 sites | ~620 sites | 0 found | Integration conventions: see Cannot comply |
-| code-of-conduct (P, C, T) | C004 32, C003 4 groups, C005 FAIL, T001 to T005 FAIL | C004 ~30, C003 2 groups, C005 FAIL, T001 to T005 FAIL | 0 FAIL | P001 N/A, P002 waiting on Tether (API-SPEC.md) |
+| Skill | Before | After 13 | Phase 14 | rc10 pass 1 (dc92a3a..653ce02) | Now (after rc10, 2026-12-18) | Notes |
+|---|---|---|---|---|---|---|
+| wdk-review-module (M1 to M25) | 9 FAIL | 3 FAIL | 0 FAIL, 1 Cannot comply (M18) | 1 FAIL (M6) | 0 FAIL, 1 Cannot comply (M18) | 22 PASS, 3 N/A. M13 and M16 checked against the registry (PASS); M18 waiver open with Tether |
+| wdk-review-errors (E1 to E8) | 12 | 7 | 0 | 1 (E4) | 0 | |
+| wdk-review-dts (TD1 to TD9) | 32 | 12 | 0 | 1 (TD3) | 0 | |
+| wdk-review-jsdocs (R1 to R35) | 293 | ~321 | 0 | 14, plus R32 in the shipped CHANGELOG | 0 | |
+| wdk-review-tests (R1 to R11 and conventions) | ~720 sites | ~620 sites | 0 found | 13 findings, ~150 sites | 0 | Integration conventions: see Cannot comply 1 |
+| code-of-conduct (P, C, T) | C004 32, C003 4 groups, C005 FAIL, T001 to T005 FAIL | C004 ~30, C003 2 groups, C005 FAIL, T001 to T005 FAIL | 0 FAIL | C001 2 in src, ~25 sites in tests | 0 FAIL, 1 Cannot comply (C001 refresh retry, Cannot comply 2) | P001 N/A, P002 waiting on Tether (API-SPEC.md) |
+
+Full CI at the end of rc10: 1599 tests, 99.52% lines, 97.61% branches; lint, check:types, test:bare and test:bare-packed pass. Details per pass in "Independent review pass rc10"; open items in "Open with Tether (after rc10)".
 
 Branch `shield/s1` (NEAR Confidential Balance slice 1, 2026-12-16): the six skills were rerun on every file the slice changed; 0 new findings after the fixes listed in "NEAR Confidential Balance slice 1" below. M20 moves from N/A to PASS (the slice adds per-account state).
 
@@ -46,10 +48,10 @@ Known upstream issue, being fixed by 1Click: quotes with Bitcoin on either side 
 | M9 Honest status | PASS | PASS | PASS | Unknown status is `pending` (src/status.js); invalid id `ValueError`, 404 `NoSuchElementError` (for a shield or spend the owner's session goes with the request; without a usable one, `ConfidentialStatusUnavailableError`, a subclass naming `waitForConfidentialSettlement`), failures `ProviderError`. |
 | M10 Fee caps | PASS | PASS | PASS | `checkFeeCaps` (src/fees.js) throws `MaximumFeeExceededError`; a set `maxNetworkFeeBps` with no estimate fails closed (`_prepareDeposit`). |
 | M11, M12 | N/A | N/A | N/A | Protocol module. |
-| M13 Name | PASS | PASS | PASS | `wdk-protocol-swidge-near-intents`. `npm view ... maintainers` NOT RUN (no network). |
+| M13 Name | PASS | PASS | PASS | `wdk-protocol-swidge-near-intents`. rc10: `npm view @defuse-protocol/wdk-protocol-swidge-near-intents maintainers` answers 404 (name free). |
 | M14 Lint and types | FAIL | FAIL | PASS | `npm run lint` clean; `npm run check:types` clean; `types/` hand-written and synced with the JSDoc in this pass (no `build:types` script). |
 | M15 Dependencies | PASS | PASS | PASS | `@noble/curves`, `@noble/hashes`, `@scure/base`, `@tetherto/wdk-wallet` (src), `bare-wdk-runtime` (bare.js). |
-| M16 Packed install | NOT RUN | PASS | PASS | `npm run test:bare-packed`: offline install with `@tetherto/wdk@1.0.0-beta.24`, "one @tetherto/wdk-wallet (1.0.0-beta.28)". Not checked against the latest `@tetherto/wdk` (no network). |
+| M16 Packed install | NOT RUN | PASS | PASS | `npm run test:bare-packed`: offline install with `@tetherto/wdk@1.0.0-beta.24`, "one @tetherto/wdk-wallet (1.0.0-beta.28)". rc10: the skill's install with `@tetherto/wdk@latest` (1.0.0-beta.24, the latest release) from the registry: one `@tetherto/wdk-wallet` 1.0.0-beta.28. |
 | M17 Tests | PASS | PASS | PASS | `npm test`: 770 passed (848 on shield/s1, 916 on shield/s2, 1055 on shield/s3). `grep -rnE "(test\|it)\.todo" tests`: 0. All 22 reasons the module sets have a test (27 on shield/s1, with the 5 new ones; 28 on shield/s2 with `CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED`; 31 on shield/s3 with `CONFIDENTIAL_INTENT_REJECTED`, `CONFIDENTIAL_SIGNATURE_REJECTED`, `INTENT_OUTCOME_UNKNOWN`). |
 | M18 Main flow on a fork or testnet | FAIL | FAIL | Cannot comply | See "Cannot comply". |
 | M19 Bare runtime, packed | FAIL | PASS | PASS | `tests/bare/packed-flow.js` (quote, swidge, status; on shield/s2 also the NEAR Confidential Balance sign-in, balance read and a shield quote with the session as Bearer; on shield/s3 also a withdraw from the balance: balance read, live quote with Bearer, generate-intent, a signature over the exact payload that recovers to the owner, submit-intent) from the installed tarball with `bare`. |
@@ -458,6 +460,48 @@ WDK rules checked on every changed file:
 
 Checks: `npm run test:coverage` 1548 passed, 99.52% lines, 97.61% branches (thresholds 99 / 94). `npm run lint`, `npm run check:types`, `npm run test:bare` and `npm run test:bare-packed` pass. No live call.
 
+## Independent review pass rc10 (branch review/rc10, 2026-12-18)
+
+Scope: every file changed in `dc92a3a..653ce02` (49 files: rejected spends, tracking audit, support path, silent session refresh, `ensureConfidentialSession`, module follow-ups, token lifetime, owner guide). Method: three independent reviewers read the six skills in full and reviewed the range (errors and module; jsdocs and dts; tests and code-of-conduct), against the installed `@tetherto/wdk-wallet` 1.0.0-beta.28, which is the latest release (`npm view`, below). Fixes in small commits on `review/rc10`, then fresh reviewers reran all six skills on everything the pass changed until no finding was left (passes 2 to 6; passes 4 to 6 covered only the test commits after pass 3, the only changes left). Test fixes were made by two fixers on disjoint files; every commit ran the full suite.
+
+| Skill | Pass 1 | Pass 2 | Pass 3 | Passes 4, 5, 6 (the test commits after pass 3 only) | Now |
+|---|---|---|---|---|---|
+| wdk-review-module | 1 (M6: four public types missing from `index.js`) | 1 (M17: the split `cacheSession: false` tags of `waitForConfidentialSettlement` had no test) | 0 | n/a (no src change) | 0 FAIL; M13, M16 PASS (below); M18 Cannot comply |
+| wdk-review-errors | 1 (E4: `ensureConfidentialSession` did not declare the `OneClickApiError` of a sign-in that fails after the signature) | 0 | 0 | n/a (no src change) | 0 |
+| wdk-review-dts | 1 (TD3, same site as M6) | 0 | 0 | n/a (no types change) | 0 |
+| wdk-review-jsdocs | 14 (R32 dates, "measured" and "observed live" notes and test labels in JSDoc and `types/` x9 sites; R32 error-class description; R13/R23 `progress` and `WaitResume.args` typed `unknown`; R13 repeated family union; R17 merged `cacheSession: false` tags x2; R28 `reauth` promised where unset, `expiresAt` "1Click renews", `DepositErrorDetails.outcome`, sign-in failure; R28 tautologies x7; R2 `@template {object}`; R11 inline imports; R25 inline types x2; R34 `[supportUrl]`), plus R32 in the shipped CHANGELOG (a person's name, harness ids, `API-SPEC` and `DESIGN-OWNER` references) | 2 (R28 the sign-in failure tag named only `INVALID_RESPONSE`; R32 harness ids in the shipped README waiver) | 1, not taken (see below) | n/a (no src or docs change) | 0 |
+| wdk-review-tests | 13 findings, about 150 sites (R1 x4, R2 x1, R3 x3, R5 28 sites, R6 25 sites, naming, constants placement, Bare smoke) | 13 (R1 x2, R2 x3, R3 x4, R4 x1 not taken, R5 x2, R6 x2, naming) | 3 (R2 unasserted entropy mock, R2 request lists, naming) | 4 (R2 x2, entropy stub fixed in the module factory, constants placement), then 2 (R2 call lists, comma spacing), then 0 | 0 |
+| code-of-conduct | 2 in `src/` (C001 parameter copies in `storedSession`, fixed; C001 two retry policies, see Cannot comply 2), about 25 C001 sites in tests (duplicated constants, magic numbers, dead `test.each` columns, orphaned JSDoc) | 0 separate (T001, T003 counted under tests) | 2 (C001 helpers duplicated from `tests/support.js`, T001 constants built after the act) | 2 (T004, C001; same sites as tests), then 1 (C001 literal nonce length), then 0 | 0. P001 noted as before; P002 waiting on Tether |
+
+What changed, by commit:
+
+- `419a7e5` jsdoc, types: `index.js` declares `EnsureConfidentialSessionOptions`, `EnsuredConfidentialSession`, `ConfidentialReauth`, `WaitResume`; `WaitResume` is the union `CompletionWaitResume | SettlementWaitResume` with typed `args` (new public types, exported from `index.js` and `types/index.d.ts`, used in `tests/types/usage.ts`); `progress` typed; `ConfidentialReauth.family` is `ConfidentialOwnerFamily`.
+- `c05c536` jsdoc, types: E4, R17, R28, R32, R2, R25, R34 fixes in `src/near-intents-swidge-protocol.js`, `confidential-balance.js`, `confidential-session.js`, `confidential-spend.js`, `one-click-client.js`, `support.js` and their declarations (TD1, by hand).
+- `f116d07`, `c80d615`, `122e5e3` docs: the shipped CHANGELOG and README without names, harness ids or references to unshipped notes; the M18 waiver with the 2026-12-18 runs; AGENTS.md allows the entropy mock.
+- `4573aa7`, `31c158f`, `538efca`, `d842615`, `509da13`, `c1ffea6` tests: exact values, one act per test, no SUT output fed into another method (hand-built settlement targets; the public status option `confidential: true` instead of the process registry, plus one registry test each for shields and spends), exact sign-in payloads (`randomBytes` of `@noble/hashes` mocked over the real module, as `confidential-balance.test.js` already did), every rejection with class, reason and message, and five new M17 tests (`ensureConfidentialSession` sign-in without a refresh token and with a 5xx; `getConfidentialBalances` and `waitForConfidentialSettlement` with `cacheSession: false`: session refused, sign failure, salt read failure).
+
+Reviewer disagreements and how they were settled:
+
+- Pass 2, tests R4 (exact `JSON.stringify(protocol)` strings list private field names): not changed. The test reads no `_` member; serialising the instance is what a caller can do, and the exact string is the strongest proof that no token or API key leaks (R1 forbids the weaker `not.toContain`). Same decision as the s7 pass.
+- Pass 3, jsdocs R32 (the shipped CHANGELOG names files in `examples/`, which `files` does not ship): not changed. The examples are public files of the GitHub repository and the shipped README names them throughout; they make sense outside the organization. Internal notes (API-SPEC, DESIGN-OWNER, REVIEW-WDK, PLAN-AUDIT, AGENTS) are no longer named in shipped docs.
+- Pass 1, code-of-conduct C001 (`refreshSession` has its own one-retry loop next to the GET retries of `_request`): see Cannot comply 2.
+
+Tests fail first (wdk-review-tests): each commit's new and changed tests (and README and examples, which the README test compares) were run against the `src/`, `index.js` and `bare.js` of the commit before it, in detached worktrees under the ignored `tmp/ff/` (removed after). Each commit's own tests passed on its own code first.
+
+| Commit | Change | Tests run | Fail on the code before |
+|---|---|---|---|
+| `237b03b` | settlement `status` is the only outcome field | shield, spend, README examples (481) | 6 (every outcome that still had `state`) |
+| `935a25d` | 401 from submit-intent: `rejectedBy: 'auth'` | spend, README examples (369) | 9 (every `rejectedBy` and 401 message test) |
+| `24d37b8` | `supportUrl` option | balance, shield, spend, constructor, status, swidge, README examples (883) | 14 |
+| `54c6bd1` | status answer for another swap fails closed | status, README examples (154) | 4 of the 6 foreign-status tests; the other 2 (no memo check without a memo, recovery on a retry) guard behaviour that already held |
+| `fe9ba8f` | `minValidityMs` capped at 10 minutes | shield, spend, session renewal (490) | 4 (every cap test); the new shield and spend tests of short renewed tokens pass before too: they document behaviour that already held, as the commit message says |
+
+M13 and M16 (`npm view`, 2026-12-18): `npm view @defuse-protocol/wdk-protocol-swidge-near-intents` answers 404, so the name is free (no maintainers to confirm). Latest releases: `@tetherto/wdk` 1.0.0-beta.24, `@tetherto/wdk-wallet` 1.0.0-beta.28, `@tetherto/wdk-wallet-evm` 1.0.0-beta.29, `@tetherto/wdk-wallet-solana` 1.0.0-beta.24, `@tetherto/wdk-wallet-tron` 1.0.0-beta.21, `bare-wdk-runtime` 3.0.2. Each equals what `package.json` pins or ranges over and what is installed, so there was nothing newer to test against and `package.json` is unchanged; the full suite ran on these versions. `@tetherto/wdk-wallet-evm` also has an `rc` tag, 2.0.0-rc.1, which depends on `@tetherto/wdk-wallet` from a GitHub fork branch (`claudiovb/wdk-wallet#poc-signer`), not a release: not tested. M16 as the skill writes it (in the ignored `tmp/m16`, `npm install --prefix` instead of `cd`): the packed tarball with `@tetherto/wdk@latest` and `@tetherto/wdk-wallet-evm@latest` from the registry installs, and `npm ls` shows one `@tetherto/wdk-wallet` 1.0.0-beta.28, deduped. PASS.
+
+Package contents (`npm pack --dry-run`): 45 files, 234.1 kB: `package.json`, `README.md`, `LICENSE`, `NOTICE`, `CHANGELOG.md`, `SECURITY.md`, `index.js`, `bare.js`, 30 files in `src/`, and `types/index.d.ts` plus 6 declarations in `types/src/`. None of the internal notes ships (`PLAN-AUDIT.md`, `DESIGN-OWNER.md`, `REVIEW-WDK.md`, `AGENTS.md`, `API-SPEC.md`, `CLAUDE.md`), nor `examples/`, `tests/` or `scripts/`: the `files` list allows only code, types, NOTICE, CHANGELOG and SECURITY, and `.npmignore` lists each note as well. No change needed. The WDK skills do not ask for any of these notes to ship.
+
+Checks at the end of the pass: `npm run test:coverage` 1599 passed (1548 at main), 99.52% lines, 97.61% branches, 98.94% statements, 99.03% functions (thresholds 99 / 94). `npm run lint`, `npm run check:types`, `npm run test:bare` and `npm run test:bare-packed` pass. No live 1Click call; network reads were the npm registry only.
+
 ## Cannot comply
 
 These rules cannot be met without breaking a hard safety rule. The safety rule is kept; each item goes to Tether as a question.
@@ -467,9 +511,25 @@ These rules cannot be met without breaking a hard safety rule. The safety rule i
    - Skill text (tests, Environment): "Run on a local fork at a known block number (hardhat or an equivalent tool). Only when the chain or provider cannot be forked, run on a live testnet in a fully automated environment, with no manual steps (e.g., a faucet sends the needed tokens when the tests start). Never run against mainnet."
    - Code reference: `tests/core-evm.test.js` runs the flow through the real `@tetherto/wdk` and `@tetherto/wdk-wallet-evm` with an in-process EIP-1193 stub and an injected `fetch`; `tests/bare/packed-flow.js` runs it from the packed Bare entry.
    - Reason: 1Click exists only on mainnet. There is no 1Click testnet, and a chain fork does not include the 1Click solvers, so a deposit on a fork is never swapped. The only real main flow is a mainnet live quote plus a deposit, which the skill forbids ("never mainnet") and which breaks the hard rules "no live sends in tests" and "never send a live quote (dry:false) or any transaction". Question for Tether: is an approved waiver with the stubbed Core path and the packed Bare flow acceptable, as M19 allows for Bare?
-   - Waiver (2026-12-18): written in README "Live tests on mainnet (waiver of WDK M18)", where M19 expects a waiver. NEAR Intents and 1Click have no testnet and a fork cannot run the 1Click relay, so live tests run on mainnet with small amounts, from a separate harness outside the package: runs T0 to T25 on 2026-12-17 and C1 to C7 on 2026-12-18. Safety rules: spending caps, one quote one send, a live quote is never retried. The package tests use fakes only. Still open for Tether's approval.
+   - Waiver (2026-12-18): written in README "Live tests on mainnet (waiver of WDK M18)", where M19 expects a waiver. NEAR Intents and 1Click have no testnet and a fork cannot run the 1Click relay, so live tests run on mainnet with small amounts, from a separate harness outside the package: runs T0 to T25 on 2026-12-17 and C1 to C17 on 2026-12-18. Safety rules: spending caps, one quote one send, a live quote is never retried. The package tests use fakes only. Still open for Tether's approval.
+   - Runs of 2026-12-18 added in this pass (rc10), facts from the harness README and the 1Click question list (`../questions-for-1click.md`), each run started only after the one before it passed or was accepted: C8 and C10 funded the Solana and EVM owners (shields from Solana and Base; `POST /v0/deposit/submit` HTTP 500 for C8, C10 and C13a, each still credited); C9 restore discovery (funds only under the non-default Solana owner); C11 and C12 two funded owners, the merge by private send (`mergeIntoOwner`) and discovery after it; C13 a Tron owner (shield into it from Solana, withdraw of all of it by the Tron owner instance, no Tron transaction); C14 a rejected spend (altered signature, submit-intent HTTP 400 `Signed intent simulation failed`, nothing moved, status `PENDING_DEPOSIT` through a 15 minute watch); C16 clean up (EVM owner withdrew its USDT to Solana and its USDC to Base); C15 run last, an underpaid shield (0.5 USDT for a 1 USDT quote) whose refund is pending until its deposit deadline 2026-12-21T22:16:24.993Z (10 minutes were asked for); C17 session renewal, read only (access token 900 s on sign-in and renewal, refresh token 604800 s, refresh HTTP 201 with exactly `{ accessToken, expiresIn }`, refresh token not rotated and reusable, old access token still valid after a renewal). Per-run results beyond these are in the harness ledger, not in this repository.
 
-Nothing else is left as FAIL. Open with Tether, not violations: P002 consensus on `API-SPEC.md`; M13 maintainer check and M16 against the latest `@tetherto/wdk` need the network.
+2. **code-of-conduct C001 (duplicated code), raised in pass 1 of rc10: two retry policies in the 1Click client.**
+   - Skill text: "Write cleaner, more readable, more maintainable code by avoiding every code smell ... Common offenders: magic numbers, duplicated code, long methods, large classes, and feature envy."
+   - Code reference: `src/one-click-client.js` `_request` retries only GET requests (`const maxAttempts = method === 'GET' ? this.retries + 1 : 1`); `refreshSession` has its own loop that retries `POST /v0/auth/refresh` once on a 5xx, a timeout or a network error.
+   - The reviewer's fix: a retry-policy option on `_request` (POST, once). Not done: it would make a POST retry reachable through the shared request path that also sends `POST /v0/quote`, `POST /v0/submit-intent` and `POST /v0/auth/authenticate`. Today "never retry `POST /v0/quote`" (each live quote creates a deposit address) and "never retry `POST /v0/auth/authenticate`" hold by construction, because `_request` cannot retry a POST at all. The refresh signs nothing and opens no deposit address, so its one retry is kept apart, where no other POST can reach it. Question for Tether: is the separate, single-purpose retry acceptable?
+
+Nothing else is left as FAIL.
+
+### Open with Tether (after rc10)
+
+- M18 waiver (Cannot comply 1): approval of the mainnet harness in place of a fork or testnet run. One live run is still pending: the refund of the underpaid shield (C15), due at its deposit deadline 2026-12-21T22:16:24.993Z.
+- C001 separate refresh retry (Cannot comply 2).
+- P002: consensus on `API-SPEC.md`, the public API spec (includes the API changes since: `ensureConfidentialSession`, `reauth`, `resume`, `rejectedBy`, `supportUrl`, and this pass's `CompletionWaitResume` and `SettlementWaitResume`).
+- M13: the name `@defuse-protocol/wdk-protocol-swidge-near-intents` is free on npm (404); who publishes it is for Defuse Labs and Tether to agree.
+- Not WDK rules, for 1Click (asked separately in `../questions-for-1click.md`): the owner session on `GET /v0/status` for confidential quotes is undocumented; `POST /v0/deposit/submit` HTTP 500 on every shield; whether a submit-intent HTTP 400 or 422 can never execute; the 72 hour deadline on shield quotes.
+
+M13 and M16 are closed: checked against the registry in rc10 (see "Independent review pass rc10").
 
 ## Safety rules checked in this pass
 

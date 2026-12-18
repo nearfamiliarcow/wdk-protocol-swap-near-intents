@@ -246,7 +246,7 @@ function prefixedHash (prefix, text) {
  */
 export const DUMMY_RANDOM_BYTES = Uint8Array.of(0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17)
 
-/** How many random bytes the sign-in nonce asks the entropy source for (the module's nonce layout). */
+/** The length of the random tail of a sign-in or intent nonce (the module's nonce layout). */
 export const NONCE_RANDOM_LENGTH = 7
 
 /** Writes a time in ms as nanoseconds, u64 little endian. */
