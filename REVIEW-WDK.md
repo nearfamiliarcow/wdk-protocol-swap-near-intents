@@ -416,6 +416,27 @@ WDK rules checked on every changed file:
 
 Checks: `npm run test:coverage` 1474 passed, 99.48% lines, 97.68% branches (thresholds 99 / 94). `npm run lint`, `npm run check:types`, `npm run test:bare` and `npm run test:bare-packed` pass. No independent skill pass by other reviewers yet. No live 1Click call; network reads were near.com and docs.near-intents.org pages only (support URL search).
 
+## Keeping the user signed in: refresh token, ensureConfidentialSession, reauth (branch fix/tracking-errors, 2026-12-18)
+
+For reviewers. Approved by Tyler 2026-12-18: status without a session gives a clear "sign in" error plus a helper the app calls at a moment it controls, which signs in at most once. Supersedes the "No refresh token is kept" rule.
+
+| Change | Where |
+|---|---|
+| The refresh token of `POST /v0/auth/authenticate` is kept in the session closure (never on the instance, in results, errors, logs or JSON; a request secret; dropped with the session; not kept with `cacheSession: false`). The sign-in answer must have every field of `AuthenticateResponseDto` (fail closed). | `src/one-click-client.js` (`authenticate`), `src/confidential-session.js` (`saveSession`), `src/confidential-balance.js` (`openConfidentialSession`) |
+| Silent renewal at `POST /v0/auth/refresh` (`refreshSession`): within 5 minutes of expiry (spends: 10), and once after a 401 on a balance read, status read or dry confidential quote, then the request once more. One renewal in flight per session (`renewSession`). One retry on 5xx, timeout or network error, never on a 4xx; a 4xx or an expired refresh token ends the session. A live quote is never sent twice. `RefreshResponseDto` checked strictly. | `src/one-click-client.js`, `src/confidential-session.js`, `src/confidential-balance.js` (`liveSession`, `withSession`, `optionalSession`), `src/near-intents-swidge-protocol.js` (`_readStatus`, `_requestQuote`, `_runSpend`) |
+| `ensureConfidentialSession({ minValidityMs })`: cached, refreshed (no signature) or one sign-in (shared by concurrent callers, `shareSignIn`). Non-owner instances renew through the owner-id index, never sign, else `CONFIDENTIAL_NOT_OWNER` naming the owner. | `src/near-intents-swidge-protocol.js`, `src/confidential-session.js` |
+| One re-login signal: `CONFIDENTIAL_SESSION_REQUIRED` / `CONFIDENTIAL_SESSION_EXPIRED` (or `ConfidentialStatusUnavailableError` for status) with `reauth: { ownerId, family, accountIndex? }`; waits add `progress` and `resume`. A spend re-checks the session before generate-intent and stops with nothing signed. | `src/errors.js`, `src/confidential-balance.js` (`signInError`), `src/confidential-shield.js` (`sessionDemand`), `types/src/errors.d.ts` |
+
+WDK rules checked on every changed file:
+
+- Errors (E1 to E5): no new error class; new fields only. `ensureConfidentialSession` has no base definition: its own `@throws` is its contract (`ValueError`, `DisposalError`, `ConfidentialSwapError`, `OneClickApiError`, and the sign-in errors). Base-contract methods throw what they threw before: `getSwidgeStatus` and `waitForCompletion` keep `ConfidentialStatusUnavailableError` (a `NoSuchElementError`) and `OneClickApiError` (a `ProviderError`) for a transient renewal failure; `quoteSwidge` and `swidge` keep `ConfidentialSwapError` (a `ProviderError`). Every refresh failure is matched selectively (4xx ends the session; transient passes through as the client's `OneClickApiError`); `NoSuchElementError` from a session dropped mid-renewal becomes `CONFIDENTIAL_SESSION_REQUIRED`.
+- JSDoc (R1 to R35): every new function has a description, `@param`, `@returns`, `@throws`; the public methods' docs no longer point to `authenticateConfidentialBalance` for recovery.
+- `.d.ts` (TD1 to TD9): hand-edited; `ensureConfidentialSession`, `EnsureConfidentialSessionOptions`, `EnsuredConfidentialSession`, `ConfidentialReauth`, `WaitResume` and the new error fields declared and exported from `types/index.d.ts`; `tests/types/usage.ts` uses each.
+- Tests (R1 to R11): public API only, `fetch` and the wallet mocked, no network. New `tests/session-renewal.test.js` plus updated balance, shield, spend, owner and README tests. Each new rule fails on the code before the change: the new and changed tests were run against 7f7d5a9's `src/` in an ignored scratch copy (91 failures, every rule test among them; the rest are existing tests whose messages changed).
+- Safety: signature fail-closed unchanged; one quote one send unchanged (a live quote is never retried, also not after a 401); API key private; no POST retried except the refresh (it signs nothing and opens no deposit address); no live call.
+
+Checks: `npm run test:coverage` 1532 passed, 99.51% lines, 97.63% branches. `npm run lint`, `npm run check:types`, `npm run test:bare` and `npm run test:bare-packed` pass. The OpenAPI shapes come from `../spec/openapi.yaml` (the public spec could not be fetched in this session).
+
 ## Cannot comply
 
 These rules cannot be met without breaking a hard safety rule. The safety rule is kept; each item goes to Tether as a question.
@@ -443,5 +464,6 @@ Nothing else is left as FAIL. Open with Tether, not violations: P002 consensus o
 - shield/s5: the red-team fixes keep the signature fail-closed (the intent check refuses more, never less), one quote one send, the API key private (its fingerprint never leaves the client module), and no POST retried; the session token is scoped to its base url and API key (see "NEAR Confidential Balance red-team fixes").
 - shield/s6: a Tron `T...` recipient is accepted only with a valid base58check checksum, and the burn id check runs on the decoded owner id (the Tron zero address is refused); the signed intent still goes to the quote's deposit address.
 - confidential-confirm: `waitForConfidentialSettlement` only reads the balance; no quote, intent, sign-in or deposit on any path, and nothing resent on `TIMEOUT` or abort (tests assert the request list).
-- status-session: the owner's session goes to `/v0/status` only for shield and spend ids, only from the same scope (base url and API key), never for public swaps or to a `quoteProvider`. No new sign-in for a status read. The token never appears in errors (test: a 401 that echoes it). A 401 drops the session.
+- status-session: the owner's session goes to `/v0/status` only for shield and spend ids, only from the same scope (base url and API key), never for public swaps or to a `quoteProvider`. No new sign-in for a status read. The token never appears in errors (test: a 401 that echoes it). A 401 renews the session once; a second 401 drops it.
+- refresh: the refresh token is a closure value and a request secret, never in output (tests: refresh 401 echoing it, `JSON.stringify` of protocol, results and errors). Only `authenticateConfidentialBalance` and `ensureConfidentialSession` (and `cacheSession: false` reads) ever sign in; waits, reads, quotes and spends never prompt (tests assert `sign` is not called).
 - No network in unit tests; no push.
