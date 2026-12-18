@@ -60,6 +60,10 @@ import NearIntentsSwidgeProtocol, {
   type SupportIds,
   type SupportInfo,
   type ConfidentialSigningStandard,
+  type ConfidentialReauth,
+  type EnsureConfidentialSessionOptions,
+  type EnsuredConfidentialSession,
+  type WaitResume,
   type NearIntentsSwidgeStatusOptions
 } from '../../types/index.js'
 
@@ -95,6 +99,32 @@ export async function confidentialBalance (): Promise<void> {
   })
   void ConfidentialSwapErrorReason.SESSION_REQUIRED
   void new UnsupportedOperationError('getConfidentialAccountId')
+}
+
+// Keeping the user signed in: ensure the session at a moment the app controls, and on an error
+// with 'reauth', ensure it on that account and try again (a wait resumes with 'resume').
+export async function keepSignedIn (protocol: NearIntentsSwidgeProtocol, shield: NearIntentsSwidgeResult): Promise<void> {
+  const options: EnsureConfidentialSessionOptions = { minValidityMs: 600_000 }
+  const ensured: EnsuredConfidentialSession = await protocol.ensureConfidentialSession(options)
+  const obtained: 'cached' | 'refreshed' | 'signed' = ensured.obtained
+  const expiresAt: number = ensured.expiresAt
+  await protocol.ensureConfidentialSession()
+  try {
+    await protocol.waitForConfidentialSettlement(shield)
+  } catch (error) {
+    if (error instanceof ConfidentialSwapError && error.reauth !== undefined) {
+      const reauth: ConfidentialReauth = error.reauth
+      const family: 'evm' | 'solana' | 'tron' = reauth.family
+      const index: number | undefined = reauth.accountIndex
+      const resume: WaitResume | undefined = error.resume
+      void (reauth.ownerId + family + String(index) + String(resume?.method) + String(error.progress))
+    }
+    if (error instanceof ConfidentialStatusUnavailableError && error.reauth !== undefined) void (error.resume?.args.length)
+  }
+  void new ConfidentialSwapError('x', { reason: ConfidentialSwapErrorReason.SESSION_EXPIRED, reauth: { ownerId: 'x', family: 'evm', accountIndex: 0 } })
+  void new ConfidentialStatusUnavailableError('x', { id: 'x', reauth: { ownerId: 'x', family: 'tron' } })
+  void obtained
+  void expiresAt
 }
 
 // One owner for every chain of the wallet, locked: resolved through WDK core, stored by the app,

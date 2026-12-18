@@ -213,6 +213,32 @@ export type ConfidentialSwapErrorOptions = {
   reason: ConfidentialSwapErrorReason
   /** The rejection of 1Click or of the quote provider, if any. */
   cause?: unknown
+  /** The account that must sign in again, for CONFIDENTIAL_SESSION_REQUIRED and CONFIDENTIAL_SESSION_EXPIRED when no session can be had without a signature (default: none). */
+  reauth?: ConfidentialReauth
+}
+
+/**
+ * The account that must sign in before a NEAR Confidential Balance request can go on: call
+ * ensureConfidentialSession() on the protocol bound to it, then try again.
+ */
+export type ConfidentialReauth = {
+  /** The owner id of the balance. */
+  ownerId: string
+  /** The wallet family of the account that signs. */
+  family: 'evm' | 'solana' | 'tron'
+  /** The account index of the account that signs, when the module knows it (from 'confidentialBalance.owner'; WDK accounts do not report their index). */
+  accountIndex?: number
+}
+
+/**
+ * How to resume a wait that stopped because no session could be had without a signature: after
+ * ensureConfidentialSession(), call 'method' on the same protocol with 'args'.
+ */
+export type WaitResume = {
+  /** The wait to call again. */
+  method: 'waitForCompletion' | 'waitForConfidentialSettlement'
+  /** Its arguments: the id or result, and the options (for a settlement wait, with 'before' set). */
+  args: unknown[]
 }
 
 /** The options of a {@link WaitAbortedError}. */
@@ -229,6 +255,8 @@ export type ConfidentialStatusUnavailableErrorOptions = {
   sessionSent?: boolean
   /** The 1Click error (404, or 401 or 403 with the session), if any. */
   cause?: unknown
+  /** The account that must sign in again, when the owner has no session that can be had without a signature (default: none). */
+  reauth?: ConfidentialReauth
 }
 
 /**
@@ -404,6 +432,12 @@ export class ConfidentialSwapError extends ProviderError {
   body: string | undefined
   /** The 'message' field of the 1Click error response, if known. */
   apiMessage: string | undefined
+  /** The account that must sign in again (CONFIDENTIAL_SESSION_REQUIRED or CONFIDENTIAL_SESSION_EXPIRED, when no session can be had without a signature): call ensureConfidentialSession() on its protocol and try again. Undefined otherwise. */
+  reauth: ConfidentialReauth | undefined
+  /** For a settlement wait that stopped for a sign-in: the last observation of the balance, if a read succeeded (operation, id, debit, credit, balances, reads). Undefined otherwise. */
+  progress: unknown
+  /** For a wait that stopped for a sign-in: the call that resumes it. Undefined otherwise. */
+  resume: WaitResume | undefined
 }
 
 /**
@@ -424,8 +458,8 @@ export class WaitAbortedError extends WdkError {
  * An error that tells the caller that 1Click gave no status for a NEAR Confidential Balance
  * operation (a shield or a spend). GET /v0/status answers HTTP 404 for their deposit addresses
  * unless the owner's User-Session goes with the partner API key (observed live, mainnet,
- * 2026-12-17; not in the 1Click OpenAPI). Without 'sessionSent', sign the owner in with
- * authenticateConfidentialBalance and ask again; either way, waitForConfidentialSettlement
+ * 2026-12-17; not in the 1Click OpenAPI). With 'reauth', sign that account in with
+ * ensureConfidentialSession and ask again; either way, waitForConfidentialSettlement
  * confirms the operation from the balance. A {@link NoSuchElementError}, as the base status
  * contract declares.
  */
@@ -446,4 +480,13 @@ export class ConfidentialStatusUnavailableError extends NoSuchElementError {
    * unless 1Click refused the session (HTTP 401); confirm from the balance.
    */
   sessionSent: boolean
+
+  /** The account that must sign in again, when the owner has no session that can be had without a signature: call ensureConfidentialSession() on its protocol and ask again. Undefined otherwise. */
+  reauth: ConfidentialReauth | undefined
+
+  /** For waitForCompletion stopped for a sign-in: the last status it read, if any. Undefined otherwise. */
+  progress: unknown
+
+  /** For waitForCompletion stopped for a sign-in: the call that resumes it. Undefined otherwise. */
+  resume: WaitResume | undefined
 }

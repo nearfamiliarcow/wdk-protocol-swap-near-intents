@@ -58,6 +58,8 @@ export type {
   ConfidentialSigningStandard,
   ConfidentialVerifyingContract,
   DepositHashType,
+  EnsureConfidentialSessionOptions,
+  EnsuredConfidentialSession,
   MaxSwidgeAmountOptions,
   NearIntentsActionRequired,
   NearIntentsConfidentialBalanceConfig,
@@ -94,6 +96,7 @@ export type {
 } from './src/near-intents-swidge-protocol.js'
 
 export type {
+  ConfidentialReauth,
   ConfidentialStatusUnavailableErrorOptions,
   ConfidentialSwapErrorOptions,
   DepositErrorDetails,
@@ -106,7 +109,8 @@ export type {
   QuoteAlreadyUsedErrorOptions,
   QuoteExpiredErrorOptions,
   QuoteVerificationErrorOptions,
-  WaitAbortedErrorOptions
+  WaitAbortedErrorOptions,
+  WaitResume
 } from './src/errors.js'
 
 export {

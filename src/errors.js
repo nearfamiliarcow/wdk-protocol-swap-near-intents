@@ -213,7 +213,7 @@ export const NearIntentsErrorReason = {
  * @typedef {Object} ConfidentialReauth
  * @property {string} ownerId - The owner id of the balance.
  * @property {'evm' | 'solana' | 'tron'} family - The wallet family of the account that signs.
- * @property {number} [accountIndex] - The account index of the account that signs, when the module knows it ('confidentialBalance.owner', or the bound account's 'index').
+ * @property {number} [accountIndex] - The account index of the account that signs, when the module knows it (from 'confidentialBalance.owner'; WDK accounts do not report their index).
  */
 
 /**
@@ -657,8 +657,8 @@ export class WaitAbortedError extends WdkError {
  * An error that tells the caller that 1Click gave no status for a NEAR Confidential Balance
  * operation (a shield or a spend). GET /v0/status answers HTTP 404 for their deposit addresses
  * unless the owner's User-Session goes with the partner API key (observed live, mainnet,
- * 2026-12-17; not in the 1Click OpenAPI). Without 'sessionSent', sign the owner in with
- * authenticateConfidentialBalance and ask again; either way, waitForConfidentialSettlement
+ * 2026-12-17; not in the 1Click OpenAPI). With 'reauth', sign that account in with
+ * ensureConfidentialSession and ask again; either way, waitForConfidentialSettlement
  * confirms the operation from the balance. A {@link NoSuchElementError}, as the base status
  * contract declares.
  */
