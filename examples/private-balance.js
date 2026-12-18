@@ -12,34 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import WDK from '@tetherto/wdk'
-import WalletManagerEvm from '@tetherto/wdk-wallet-evm'
-import WalletManagerSolana from '@tetherto/wdk-wallet-solana'
-import WalletManagerTron from '@tetherto/wdk-wallet-tron'
-import NearIntentsSwidgeProtocol, { resolveConfidentialOwner } from '@defuse-protocol/wdk-protocol-swidge-near-intents'
+import NearIntentsSwidgeProtocol from '@defuse-protocol/wdk-protocol-swidge-near-intents'
 
-const CHAINS = ['ethereum', 'solana', 'tron']
 const SOL_USDT = 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB' // USDT on Solana
 
-// One private balance for the whole wallet, with an owner that never changes on its
-// own. 'savedRecord' is the ownerRecord your app stored on an earlier run, or undefined on the
-// first run, after a reinstall or on a new device: then each candidate owner signs in once (a
-// message signature, no gas) and the one that already holds funds is kept. Store the returned
-// ownerRecord (public data): the module cannot store anything itself.
-export async function createPrivateWallet (seedPhrase, savedRecord) {
-  const wdk = new WDK(seedPhrase)
-    .registerWallet('ethereum', WalletManagerEvm, { provider: 'https://ethereum-rpc.publicnode.com' })
-    .registerWallet('solana', WalletManagerSolana, { rpcUrl: 'https://api.mainnet-beta.solana.com' })
-    .registerWallet('tron', WalletManagerTron, { provider: 'https://api.trongrid.io' })
-
-  const config = { apiKey: process.env.NEAR_INTENTS_API_KEY }
-  const { owner, ownerRecord, otherBalances } = await resolveConfidentialOwner(wdk, { blockchains: CHAINS, stored: savedRecord, config })
-
-  for (const chain of CHAINS) wdk.registerProtocol(chain, 'near-intents', NearIntentsSwidgeProtocol, { ...config, confidentialBalance: { owner } })
-
-  // Save ownerRecord now. otherBalances lists other private balances of this wallet (offer a merge).
-  return { wdk, owner, ownerRecord, otherBalances }
-}
+// 'wdk', 'owner' and 'otherBalances' come from walletCreated, walletLaunched or walletRestored
+// (examples/choose-owner.js).
 
 // Merges another private balance of the wallet (an entry of otherBalances) into the
 // owner's: one private send per token, signed by the account that owns that balance.

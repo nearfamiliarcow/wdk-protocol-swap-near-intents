@@ -96,7 +96,8 @@ import { withdrawUsdt } from '../examples/withdraw.js'
 import { swapPrivately } from '../examples/private-swap.js'
 import { sendPrivately } from '../examples/private-send.js'
 import { bridgeNow, shieldOnEthereum, withdrawOnArbitrum } from '../examples/bridge.js'
-import { createPrivateWallet, mergeIntoOwner, moveToPrivateFromSolana } from '../examples/private-balance.js'
+import { walletCreated, walletLaunched, walletRestored } from '../examples/choose-owner.js'
+import { mergeIntoOwner, moveToPrivateFromSolana } from '../examples/private-balance.js'
 
 const fetchMock = jest.fn()
 const logMock = jest.fn()
@@ -990,10 +991,24 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
         process.env.NEAR_INTENTS_API_KEY = DUMMY_API_KEY
       })
 
-      test('should discover on the first run, lock to the funded owner and return the record to store', async () => {
+      test('should choose the app\'s owner for a wallet just created: no discovery, nothing signed or sent', async () => {
+        const { wdk, owner, ownerRecord } = await walletCreated(SEED)
+
+        expect(owner).toEqual(OWNER_REF)
+        expect(ownerRecord).toEqual(OWNER_RECORD)
+        expect(fetchMock).not.toHaveBeenCalled()
+        expect(signMock).not.toHaveBeenCalled()
+        expect(solanaSignMock).not.toHaveBeenCalled()
+        expect(tronSignMock).not.toHaveBeenCalled()
+        for (const chain of ['ethereum', 'solana', 'tron']) {
+          expect(await (await wdk.getAccount(chain, 0)).getSwidgeProtocol('near-intents').getConfidentialAccountId()).toBe(OWNER_REF.accountId)
+        }
+      })
+
+      test('should discover on a restore, lock to the funded owner and return the record to store', async () => {
         routeOwnerBalances(fetchMock, { [OWNER_REF.accountId]: { [NEAR_USDT_ASSET]: '5000000' } })
 
-        const { wdk, owner, ownerRecord, otherBalances } = await createPrivateWallet(SEED)
+        const { wdk, owner, ownerRecord, otherBalances } = await walletRestored(SEED)
 
         expect(owner).toEqual(OWNER_REF)
         expect(ownerRecord).toEqual(OWNER_RECORD)
@@ -1005,13 +1020,32 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
         }
       })
 
-      test('should keep the stored record on later runs: checked against the wallet, nothing signed or sent', async () => {
-        const stored = JSON.parse(JSON.stringify(OWNER_RECORD))
+      test('should let funds win over the app\'s owner choice on a restore', async () => {
+        routeOwnerBalances(fetchMock, { [SOLANA_ID]: { [NEAR_USDT_ASSET]: '5000000' } })
 
-        const { owner, ownerRecord } = await createPrivateWallet(SEED, stored)
+        const { owner, ownerRecord, otherBalances } = await walletRestored(SEED)
+
+        expect(owner).toEqual({ accountId: SOLANA_ID, family: 'solana', index: 0, blockchain: 'solana' })
+        expect(ownerRecord).toEqual({ version: 1, family: 'solana', index: 0, accountId: SOLANA_ID })
+        expect(otherBalances).toEqual([])
+      })
+
+      test('should apply the app\'s owner choice on a restore that finds no funds', async () => {
+        routeOwnerBalances(fetchMock, {})
+
+        const { owner, otherBalances } = await walletRestored(SEED)
 
         expect(owner).toEqual(OWNER_REF)
-        expect(ownerRecord).toEqual(OWNER_RECORD)
+        expect(otherBalances).toEqual([])
+        expect(signIns()).toEqual([OWNER_REF.accountId, SOLANA_ID, TRON_ID])
+      })
+
+      test('should keep the stored record on every later launch: checked against the wallet, nothing signed or sent', async () => {
+        const stored = JSON.parse(JSON.stringify(OWNER_RECORD))
+
+        const { owner } = await walletLaunched(SEED, stored)
+
+        expect(owner).toEqual(OWNER_REF)
         expect(fetchMock).not.toHaveBeenCalled()
         expect(signMock).not.toHaveBeenCalled()
         expect(solanaSignMock).not.toHaveBeenCalled()
@@ -1029,7 +1063,7 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
           },
           generateIntent: () => generateIntentResponse(spendPayload(liveQuote, TRON_ID), 'tip191')
         })
-        const { wdk, owner, otherBalances } = await createPrivateWallet(SEED)
+        const { wdk, owner, otherBalances } = await walletRestored(SEED)
         expect(otherBalances).toEqual([{ accountId: TRON_ID, family: 'tron', index: 0, blockchain: 'tron', balances: [{ token: NEAR_USDT_ASSET, amount: 2_000_000n }] }])
         tronSignMock.mockClear()
         getAddressMock.mockResolvedValue('0x724ade1293E8D4EA213920C2983B59B78bab8Fad') // EIP-55, as wdk-wallet-evm returns it
@@ -1054,7 +1088,7 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
       test('should sign in with the owner and quote a move to private from Solana into the owner balance', async () => {
         routeOwnerBalances(fetchMock, { [OWNER_REF.accountId]: { [NEAR_USDT_ASSET]: '5000000' } })
         solanaQuoteTransferMock.mockResolvedValue({ fee: 5_000n })
-        const { wdk, owner } = await createPrivateWallet(SEED)
+        const { wdk, owner } = await walletRestored(SEED)
         signMock.mockClear()
         solanaSignMock.mockClear()
 

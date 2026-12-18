@@ -101,9 +101,9 @@ import { errorMessage } from './utils.js'
  *
  * @typedef {Object} ResolveConfidentialOwnerOptions
  * @property {string[]} blockchains - The blockchain names the app registered its wallets under, as passed to the WDK's registerWallet.
- * @property {ConfidentialOwnerChoice} [owner] - The owner chosen by the app (default: EVM account 0 if the wallet has an EVM wallet, else Solana account 0, else Tron account 0). With discovery, it is the first candidate.
- * @property {ConfidentialOwnerRecord} [stored] - The record of an earlier run: its owner is returned after a check, and neither the rule nor discovery runs.
- * @property {boolean} [discover] - False to skip discovery and apply the rule without signing (default: true when no record is stored).
+ * @property {ConfidentialOwnerChoice} [owner] - The owner chosen by the app, e.g. its main chain (default: EVM account 0 if the wallet has an EVM wallet, else Solana account 0, else Tron account 0). It is the owner when no candidate is funded or discovery is off; with discovery it is the first candidate, and a funded candidate wins over it. With 'stored', it must name the stored family and index.
+ * @property {ConfidentialOwnerRecord} [stored] - The record of an earlier run: its owner is returned after a check, nothing is signed or requested, and neither the rule nor discovery runs.
+ * @property {boolean} [discover] - False to skip discovery and apply the rule without signing, e.g. for a wallet just created in the app or a hardware wallet (default: true when no record is stored).
  * @property {NearIntentsSwidgeProtocolConfig} [config] - The protocol config discovery signs in and reads balances with ('apiKey' or 'baseUrl'; 'confidentialBalance.owner' is ignored). Required for discovery.
  */
 

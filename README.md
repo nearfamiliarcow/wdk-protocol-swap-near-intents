@@ -6,6 +6,16 @@ How a swap works: the module asks 1Click for a quote. 1Click returns a signed qu
 
 Package: `@defuse-protocol/wdk-protocol-swidge-near-intents`. Default export: `NearIntentsSwidgeProtocol`, a `SwidgeProtocol` from `@tetherto/wdk-wallet`.
 
+Contents:
+
+- [Install](#install), [Quick start](#quick-start), [Configuration](#configuration), [Supported chains and operations](#supported-chains-and-operations)
+- [NEAR Confidential Balance](#near-confidential-balance)
+  - [Keeping the user signed in](#keeping-the-user-signed-in)
+  - [Choosing the owner](#choosing-the-owner): the integrator guide (which account owns the private balance, and what to pass when a wallet is created, launched or restored)
+  - [Shield](#shield), [Spend](#spend-withdraw-private-swap-and-private-send), [Private send](#private-send), [Confirming a shield or spend](#confirming-a-shield-or-spend)
+- [Fees and caps](#fees-and-caps), [Errors](#errors), [When something is uncertain](#when-something-is-uncertain), [Known limitations](#known-limitations)
+- [Disposal and state](#disposal-and-state), [Migration](#migration), [Supported WDK versions](#supported-wdk-versions), [Development and tests](#development-and-tests), [Support](#support), [License](#license)
+
 ## Install
 
 ```bash
@@ -604,16 +614,92 @@ export async function withSignIn (ownerProtocol, call) {
 
 ### Choosing the owner
 
-A WDK wallet registers this protocol once per chain, and each protocol instance is bound to one account. Without a setting, each account owns its own NEAR Confidential Balance: a user on Ethereum and Solana gets two private balances, and a shield from Solana lands in the Solana one. Set one owner for the whole wallet instead, so every chain moves funds into the same private balance.
+A private balance belongs to one account, its owner, the way an account belongs to one login. Your app decides the owner once, and the module guarantees that it never changes on its own. That guarantee matters: a changed owner shows an empty balance, the funds stay with the old owner, and the user thinks they are gone.
 
-How it works:
+One call decides it, after you register the wallets: `resolveConfidentialOwner(wdk, { blockchains, owner?, stored?, discover?, config? })`. It returns `{ owner, ownerRecord, otherBalances, source }`. Pass `owner` (a plain object such as `{ accountId: '0x724a...', family: 'evm', index: 0, blockchain: 'ethereum' }`) as `confidentialBalance.owner` to the protocol of every chain, so shields from any chain land in the same private balance. Without it, each account owns its own balance, and a user on Ethereum and Solana gets two.
 
-1. After you register the wallets, call `resolveConfidentialOwner(wdk, { blockchains, stored, config })`. It returns `{ owner, ownerRecord, otherBalances, source }`. `owner` is a plain object such as `{ accountId: '0x724a...', family: 'evm', index: 0, blockchain: 'ethereum' }`.
-2. Pass `owner` as `confidentialBalance.owner` to the protocol of every chain.
-3. Store `ownerRecord` and pass it back as `stored` on every later run (see [Locking the owner](#locking-the-owner)).
-4. The protocol of the owner account works as usual: it signs in, spends, swaps, withdraws and sends privately. The protocol of any other account (another chain, a Bitcoin or smart account, or no account) shields into the owner's balance, shows the owner's private address and balance, and refuses sign-in and spends with `ConfidentialSwapError` `CONFIDENTIAL_NOT_OWNER`, before any request. The message names the account to use, e.g. "EVM account 0 on 'ethereum'".
+**The rule, in order:**
 
-The default rule is fixed: **EVM account 0** if the wallet has an EVM wallet, else **Solana account 0**, else **Tron account 0**. It applies when no record is stored and discovery finds no funds (or `discover: false`). Override it with `owner: { family, index, blockchain }`: `family` is `'evm'`, `'solana'` or `'tron'`, `index` the account index (default 0), and `blockchain` picks one chain of that family (default: all of them, which must agree).
+1. **A saved record always wins.** With `stored` (the `ownerRecord` you saved earlier), that owner comes back after a check that this wallet still derives it. No scan, no signature, no request.
+2. **No record: discovery, and funds win.** Each candidate signs in and its private balance is read. The candidates, in order: your owner choice (`owner`), then EVM account 0, Solana account 0 and Tron account 0 (once per owner id; accounts that cannot own a balance are skipped). The first funded candidate becomes the owner, even over your owner choice: on a restore, showing an empty balance while the user's funds sit under another account is the worst outcome. Other funded candidates come back in `otherBalances`.
+3. **Nothing funded (or `discover: false`): your choice, else the default.** Your owner choice if you set one, otherwise EVM account 0, then Solana account 0, then Tron account 0 (the first family the wallet has).
+
+**The three moments of a wallet:**
+
+| Moment | Pass | What happens |
+| --- | --- | --- |
+| Wallet just created in your app | `discover: false`, with your owner choice | Nothing to find: no signature, no request. Save `ownerRecord`. |
+| Every later launch | `stored: savedRecord` | The record is checked against the wallet: no signature, no request. |
+| Restore, import, new device or reinstall | no `stored`; `config` (and your owner choice) | Discovery: up to one off-chain message signature per candidate, no gas, no transaction. Save `ownerRecord`. |
+
+**Hardware wallets:** each signature is a prompt on the device, so use `discover: false` on a restore too. The risk: if the user's private balance is under another candidate (for example Solana account 0, funded from another app), your app shows an empty balance. The funds are not lost, and the account that owns them can still spend them. To recover, pass the right `ownerRecord` as `stored` or the right owner choice (for example `owner: { family: 'solana' }`), or run discovery once with the user's consent.
+
+**Checklist:**
+
+1. Set `owner` to your app's main chain, for example `{ family: 'evm' }`. Optional: EVM account 0 is the default.
+2. Save `ownerRecord` (small, public, JSON-safe) with the wallet's data, and pass it back as `stored` on every launch. The module stores nothing.
+3. Use `discover: false` for a wallet just created in your app and for hardware wallets.
+4. Decide what to show when `otherBalances` is not empty: the wallet has more than one private balance. Offer a merge (`mergeIntoOwner` below does it, one private send per token), and ask first: the user may want to keep them apart.
+
+<!-- example: examples/choose-owner.js -->
+```js
+import WDK from '@tetherto/wdk'
+import WalletManagerEvm from '@tetherto/wdk-wallet-evm'
+import WalletManagerSolana from '@tetherto/wdk-wallet-solana'
+import WalletManagerTron from '@tetherto/wdk-wallet-tron'
+import NearIntentsSwidgeProtocol, { resolveConfidentialOwner } from '@defuse-protocol/wdk-protocol-swidge-near-intents'
+
+const CHAINS = ['ethereum', 'solana', 'tron']
+const MAIN_CHAIN = { family: 'evm' } // your app's owner choice: EVM account 0 (also the default)
+
+function openWallet (seedPhrase) {
+  return new WDK(seedPhrase)
+    .registerWallet('ethereum', WalletManagerEvm, { provider: 'https://ethereum-rpc.publicnode.com' })
+    .registerWallet('solana', WalletManagerSolana, { rpcUrl: 'https://api.mainnet-beta.solana.com' })
+    .registerWallet('tron', WalletManagerTron, { provider: 'https://api.trongrid.io' })
+}
+
+// Gives the protocol of every chain the same owner: one private balance for the whole wallet.
+function registerNearIntents (wdk, owner) {
+  const config = { apiKey: process.env.NEAR_INTENTS_API_KEY }
+  for (const chain of CHAINS) wdk.registerProtocol(chain, 'near-intents', NearIntentsSwidgeProtocol, { ...config, confidentialBalance: { owner } })
+}
+
+// 1. The wallet was just created in your app: there is nothing to find, so no discovery and
+// no signature. Also use this call for a hardware wallet (see the guide). Save ownerRecord.
+export async function walletCreated (seedPhrase) {
+  const wdk = openWallet(seedPhrase)
+  const { owner, ownerRecord } = await resolveConfidentialOwner(wdk, { blockchains: CHAINS, owner: MAIN_CHAIN, discover: false })
+  registerNearIntents(wdk, owner)
+  return { wdk, owner, ownerRecord }
+}
+
+// 2. Every later launch: pass the saved record. It is checked against the wallet; nothing is
+// signed or sent, and the owner cannot change.
+export async function walletLaunched (seedPhrase, savedRecord) {
+  const wdk = openWallet(seedPhrase)
+  const { owner } = await resolveConfidentialOwner(wdk, { blockchains: CHAINS, stored: savedRecord })
+  registerNearIntents(wdk, owner)
+  return { wdk, owner }
+}
+
+// 3. Restore, import, new device or reinstall: no record, so discovery. Each candidate signs in
+// once (a message signature, no gas) and the one that holds funds becomes the owner. Save
+// ownerRecord; if otherBalances is not empty, offer a merge (mergeIntoOwner below).
+export async function walletRestored (seedPhrase) {
+  const wdk = openWallet(seedPhrase)
+  const config = { apiKey: process.env.NEAR_INTENTS_API_KEY }
+  const { owner, ownerRecord, otherBalances } = await resolveConfidentialOwner(wdk, { blockchains: CHAINS, owner: MAIN_CHAIN, config })
+  registerNearIntents(wdk, owner)
+  return { wdk, owner, ownerRecord, otherBalances }
+}
+```
+
+The rest of this section is reference.
+
+#### Which account can own the balance
+
+An override is `owner: { family, index, blockchain }`: `family` is `'evm'`, `'solana'` or `'tron'`, `index` the account index (default 0), and `blockchain` picks one chain of that family (default: all of them, which must agree). The rule never moves on to another family by itself: when the rule applies, an owner choice whose family the wallet lacks is a `ValueError`, and a refused account (below) is never replaced by the next family.
 
 | Wallet | Owner | Notes |
 | --- | --- | --- |
@@ -625,36 +711,29 @@ The default rule is fixed: **EVM account 0** if the wallet has an EVM wallet, el
 | EVM 7702 gasless, Solana gasless | EVM or Solana account 0, as above | Allowed: the address is the key it signs with. |
 | ERC-4337 or Safe smart account, Tron gas-free | none | Refused as owner with `CONFIDENTIAL_OWNER_UNSUPPORTED` (the address is a contract, not the signing key), and the rule does not fall back to another family by itself. Register the plain EVM or Tron wallet of the same seed and set `owner` to it. The smart or gas-free account can still shield into that owner's balance. |
 
+#### What each protocol instance does
+
+The protocol of the owner account works as usual: it signs in, spends, swaps, withdraws and sends privately. The protocol of any other account (another chain, a Bitcoin or smart account, or no account) shields into the owner's balance, shows the owner's private address and balance, and refuses sign-in and spends with `ConfidentialSwapError` `CONFIDENTIAL_NOT_OWNER`, before any request. The message names the account to use, e.g. "EVM account 0 on 'ethereum'".
+
+| Method | Owner account | Any other account |
+| --- | --- | --- |
+| `getConfidentialAccountId()` | owner id | owner id (also with no account bound) |
+| shield: `swidge` / `quoteSwidge` with `toConfidentialBalance`, `createShieldDeposit` | into the owner's balance | into the owner's balance; the deposit is sent from this account |
+| `getConfidentialBalances()`, `waitForConfidentialSettlement()` | with its own session | with the owner's session, if the owner account signed in in this process with the same `baseUrl` and `apiKey`; else `CONFIDENTIAL_SESSION_REQUIRED`, naming the owner account. With `cacheSession: false`, `CONFIDENTIAL_NOT_OWNER` (it cannot sign) |
+| `getSwidgeStatus()`, `waitForCompletion()` of a shield or spend | with its own session | with the owner's session, under the same rule as a balance read; it never signs. Without one, `ConfidentialStatusUnavailableError` (`sessionSent: false`), naming the owner account |
+| `authenticateConfidentialBalance()` | signs in | `CONFIDENTIAL_NOT_OWNER`, nothing signed |
+| spend: withdraw, private swap, private send (`fromConfidentialBalance`) | signs one intent | `CONFIDENTIAL_NOT_OWNER`, before any request |
+
+Merging a second balance, and shielding from another chain into the owner's balance:
+
 <!-- example: examples/private-balance.js -->
 ```js
-import WDK from '@tetherto/wdk'
-import WalletManagerEvm from '@tetherto/wdk-wallet-evm'
-import WalletManagerSolana from '@tetherto/wdk-wallet-solana'
-import WalletManagerTron from '@tetherto/wdk-wallet-tron'
-import NearIntentsSwidgeProtocol, { resolveConfidentialOwner } from '@defuse-protocol/wdk-protocol-swidge-near-intents'
+import NearIntentsSwidgeProtocol from '@defuse-protocol/wdk-protocol-swidge-near-intents'
 
-const CHAINS = ['ethereum', 'solana', 'tron']
 const SOL_USDT = 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB' // USDT on Solana
 
-// One private balance for the whole wallet, with an owner that never changes on its
-// own. 'savedRecord' is the ownerRecord your app stored on an earlier run, or undefined on the
-// first run, after a reinstall or on a new device: then each candidate owner signs in once (a
-// message signature, no gas) and the one that already holds funds is kept. Store the returned
-// ownerRecord (public data): the module cannot store anything itself.
-export async function createPrivateWallet (seedPhrase, savedRecord) {
-  const wdk = new WDK(seedPhrase)
-    .registerWallet('ethereum', WalletManagerEvm, { provider: 'https://ethereum-rpc.publicnode.com' })
-    .registerWallet('solana', WalletManagerSolana, { rpcUrl: 'https://api.mainnet-beta.solana.com' })
-    .registerWallet('tron', WalletManagerTron, { provider: 'https://api.trongrid.io' })
-
-  const config = { apiKey: process.env.NEAR_INTENTS_API_KEY }
-  const { owner, ownerRecord, otherBalances } = await resolveConfidentialOwner(wdk, { blockchains: CHAINS, stored: savedRecord, config })
-
-  for (const chain of CHAINS) wdk.registerProtocol(chain, 'near-intents', NearIntentsSwidgeProtocol, { ...config, confidentialBalance: { owner } })
-
-  // Save ownerRecord now. otherBalances lists other private balances of this wallet (offer a merge).
-  return { wdk, owner, ownerRecord, otherBalances }
-}
+// 'wdk', 'owner' and 'otherBalances' come from walletCreated, walletLaunched or walletRestored
+// (examples/choose-owner.js).
 
 // Merges another private balance of the wallet (an entry of otherBalances) into the
 // owner's: one private send per token, signed by the account that owns that balance.
@@ -689,28 +768,16 @@ export async function moveToPrivateFromSolana (wdk, owner, amount) {
 }
 ```
 
-What each protocol instance does once `owner` is set:
-
-| Method | Owner account | Any other account |
-| --- | --- | --- |
-| `getConfidentialAccountId()` | owner id | owner id (also with no account bound) |
-| shield: `swidge` / `quoteSwidge` with `toConfidentialBalance`, `createShieldDeposit` | into the owner's balance | into the owner's balance; the deposit is sent from this account |
-| `getConfidentialBalances()`, `waitForConfidentialSettlement()` | with its own session | with the owner's session, if the owner account signed in in this process with the same `baseUrl` and `apiKey`; else `CONFIDENTIAL_SESSION_REQUIRED`, naming the owner account. With `cacheSession: false`, `CONFIDENTIAL_NOT_OWNER` (it cannot sign) |
-| `getSwidgeStatus()`, `waitForCompletion()` of a shield or spend | with its own session | with the owner's session, under the same rule as a balance read; it never signs. Without one, `ConfidentialStatusUnavailableError` (`sessionSent: false`), naming the owner account |
-| `authenticateConfidentialBalance()` | signs in | `CONFIDENTIAL_NOT_OWNER`, nothing signed |
-| spend: withdraw, private swap, private send (`fromConfidentialBalance`) | signs one intent | `CONFIDENTIAL_NOT_OWNER`, before any request |
-
 #### Locking the owner
 
-The owner must never change on its own: a new owner shows an empty balance, and the funds stay with the old owner until it sends them on. The default rule alone does not guarantee that, because it depends on the wallets you register (a Solana-only wallet that later adds an EVM wallet would get EVM account 0 as its default). So the owner is locked by a record your app keeps:
+The detail behind the rule. A record is needed because the default rule depends on the wallets you register (a Solana-only wallet that later adds an EVM wallet would get EVM account 0 as its default).
 
-- **Persist `ownerRecord`.** It is small, JSON-safe public data: `{ version: 1, family, index, accountId }`, no token and no key. Keep it with your app's data (and in your backup if you have one). The module cannot keep it for you: WDK protocols are stateless and this one stores nothing between runs.
-- **Pass it back as `stored` on every run.** `resolveConfidentialOwner` then checks that the wallet's account at that family and index still derives the same owner id, and returns that owner (`source: 'stored'`). It signs nothing and sends no request, and the default rule is never applied again. If the account derives another id (another seed or another wallet), it throws `ConfidentialSwapError` `CONFIDENTIAL_OWNER_MISMATCH` and never falls back to another owner.
-- **No record (first run, reinstall, restore on a new device): discovery.** For each candidate the wallet has (your `owner` choice if you set one, then EVM account 0, Solana account 0 and Tron account 0), it signs in (one message signature each, off-chain, no gas) and reads the private balance. Funds under exactly one candidate lock it as the owner, even if it is not the default (`source: 'funds'`). Funds under several pick the first of them in that order, and the others come back in `otherBalances` (owner id, family, index, blockchain, balances). No funds apply the default rule (`source: 'rule'`). Discovery never quotes, never spends and never retries a sign-in; if a sign-in or balance read fails, it throws and chooses nothing. It needs `config` (the protocol config with `apiKey` or `baseUrl`), and leaves the candidates signed in for this process (as `cacheSession` says), so a merge needs no new sign-in.
-- **Merging two balances.** When `otherBalances` is not empty, offer the user a merge: a private send of each token from that balance to the owner (`mergeIntoOwner` above). It is signed by the account that owns that balance, through a protocol instance without `owner`; each send is a normal private send with all its checks (see [Private send](#private-send)). Ask first: the user may want to keep the balances apart.
-- **`discover: false`.** Skips discovery and applies the default rule with no signature, for example for a hardware wallet that would prompt once per candidate. The risk: on a restore without the record, a balance held by another candidate is not found, and the app shows an empty balance until it passes the right record or `owner`. The funds are not lost: the account that owns them can still spend them.
-
-Migration from an old owner (for example the per-chain balances of an earlier release, or after changing `owner` on purpose): the same as a merge. With a protocol bound to the old owner account and no `owner` setting, make a private send of each token to the new owner (`mergeIntoOwner` does it for an `otherBalances` entry). Use the new owner's EIP-55 checksummed address as `recipient` for an EVM owner.
+- **`ownerRecord`** is `{ version: 1, family, index, accountId }`: JSON-safe public data, no token, no key. Keep it with your app's data (and in your backup if you have one). The module cannot keep it: WDK protocols are stateless and this one stores nothing between runs.
+- **`stored`**: the wallet's account at the record's family and index must still derive the record's owner id; that owner is returned (`source: 'stored'`) and the rule is never applied again. Another id (another seed or wallet): `ConfidentialSwapError` `CONFIDENTIAL_OWNER_MISMATCH`, never a fallback. No registered wallet of that family: `ValueError`. The account can no longer own a balance: `CONFIDENTIAL_OWNER_UNSUPPORTED`. An `owner` passed with `stored` must name the same family and index, else `ValueError`.
+- **Discovery** (no `stored`, `discover` not false) needs `config`, the protocol config with `apiKey` or `baseUrl` (else `ValueError`). Each candidate signs in through a protocol instance bound to its own account, and its balance is read. It never quotes, never spends and never retries a sign-in. If a sign-in or balance read fails, it throws that error and chooses nothing: no owner on partial data. The candidates stay signed in for this process (as `cacheSession` says), so a merge needs no new sign-in.
+- **`source`**: `'stored'`, `'funds'` (discovery found funds; with several funded candidates the first in the candidate order wins and the others are in `otherBalances`, each with owner id, family, index, blockchain and balances), or `'rule'` (nothing funded, or `discover: false`).
+- **Merging two balances**: a private send of each token from that balance to the owner (`mergeIntoOwner` above), signed by the account that owns that balance through a protocol instance without `owner`. Each send is a normal private send with all its checks (see [Private send](#private-send)). Ask the user first.
+- **Migration from an old owner** (the per-chain balances of an earlier release, or after changing `owner` on purpose): the same as a merge. With a protocol bound to the old owner account and no `owner` setting, make a private send of each token to the new owner (`mergeIntoOwner` does it for an `otherBalances` entry). Use the new owner's EIP-55 checksummed address as `recipient` for an EVM owner.
 
 Limits:
 
