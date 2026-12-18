@@ -140,6 +140,7 @@ import {
 /** @typedef {import('./confidential-balance.js').ConfidentialRequest} ConfidentialRequest */
 /** @typedef {import('./confidential-signers.js').ConfidentialOwner} ConfidentialOwner */
 /** @typedef {import('./confidential-spend.js').SpendTokens} SpendTokens */
+/** @typedef {import('./support.js').SupportInfo} SupportInfo */
 
 /**
  * An app fee charged on a swidge, as sent to and returned by 1Click.
@@ -464,7 +465,7 @@ import {
  * @property {ConfidentialBalanceEntry[]} balances - The last read of the NEAR Confidential Balance.
  * @property {number} reads - How many times the balance was read.
  * @property {true} [unexpectedAfterRejection] - Set if 1Click rejected the spend (CONFIDENTIAL_SUBMIT_REJECTED) and the balance changed anyway: the wait went on as usual; report it with 'supportText()'.
- * @property {import('./support.js').SupportInfo} [support] - On 'TIMEOUT', and with 'unexpectedAfterRejection': the support page and what support needs to find the operation.
+ * @property {SupportInfo} [support] - On 'TIMEOUT', and with 'unexpectedAfterRejection': the support page and what support needs to find the operation.
  * @property {() => string} [supportText] - With 'support': renders a plain ticket body from it (not enumerable).
  */
 
@@ -604,7 +605,7 @@ import {
  * @property {bigint} [refundedAmount] - The amount refunded to the refund address, in base units, if 1Click reported it.
  * @property {string} [refundReason] - The 1Click refund reason, or 'DEPOSIT_BELOW_MIN_AMOUNT_IN' for a FLEX_INPUT deposit below 'minAmountIn' refunded without a reason.
  * @property {NearIntentsActionRequired} [actionRequired] - The action the swidge needs, if the status is 'action-required'.
- * @property {import('./support.js').SupportInfo} [support] - If the status is 'failed': the support page and what support needs to find the swidge.
+ * @property {SupportInfo} [support] - If the status is 'failed': the support page and what support needs to find the swidge.
  * @property {() => string} [supportText] - With 'support': renders a plain ticket body from it (not enumerable).
  */
 

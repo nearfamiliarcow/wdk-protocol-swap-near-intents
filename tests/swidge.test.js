@@ -49,6 +49,7 @@ import {
   TON_USDT_ASSET,
   fetchInit,
   jsonResponse,
+  loadFixture,
   nextDepositAddress,
   postedBodies,
   quoteRequestBody,
@@ -277,6 +278,9 @@ describe('NearIntentsSwidgeProtocol', () => {
     const PROTOCOL_FEE = { type: 'protocol', amount: 5300n, token: ARB_USDC_ASSET, chain: 'arb', included: true, description: '1Click withdrawal fee.' }
 
     /** The end of the message of a deposit send whose outcome is unknown. */
+    /** The correlation id of the recorded live quote every stubbed live quote carries. */
+    const LIVE_CORRELATION_ID = loadFixture('quote-live-base-usdc-arb-usdc.json').correlationId
+
     const SEND_SUFFIX = (id) => ` It may have been broadcast: do not send again for this swidge. The quote is marked used. Check again with getSwidgeStatus('${id}') or waitForCompletion('${id}'); if it is still unresolved, open a ticket at https://near.com/support with the text of error.supportText().`
 
     /** The end of the message of a deposit send the wallet refused. */
@@ -2221,7 +2225,7 @@ describe('NearIntentsSwidgeProtocol', () => {
           support: {
             url: 'https://near.com/support',
             summary: `The deposit send of the swidge '${DUMMY_DEPOSIT_ADDRESS}' to '${DUMMY_DEPOSIT_ADDRESS}' failed (${shown}) without telling whether it was broadcast.`,
-            ids: { swidgeId: DUMMY_DEPOSIT_ADDRESS, depositAddress: DUMMY_DEPOSIT_ADDRESS, correlationIds: [expect.any(String)], quoteCorrelationId: expect.any(String), ownerId: undefined, txHashes: [] }
+            ids: { swidgeId: DUMMY_DEPOSIT_ADDRESS, depositAddress: DUMMY_DEPOSIT_ADDRESS, correlationIds: [LIVE_CORRELATION_ID], quoteCorrelationId: LIVE_CORRELATION_ID, ownerId: undefined, txHashes: [], quoteDeadline: DUMMY_QUOTE_DEADLINE, reportedAt: new Date(NOW).toISOString() }
           }
         })
         const error = await promise.catch(e => e)

@@ -17,6 +17,7 @@
 import { NoSuchElementError, ProviderError, ValueError, WdkError } from '@tetherto/wdk-wallet/protocols'
 
 /** @typedef {import('@tetherto/wdk-wallet').ProviderErrorReason} ProviderErrorReason */
+/** @typedef {import('./support.js').SupportInfo} SupportInfo */
 
 /**
  * The max. number of characters of a response body kept on an error.
@@ -105,7 +106,7 @@ export const NearIntentsErrorReason = {
  * @property {string} id - The swidge id of the deposit, to pass to getSwidgeStatus.
  * @property {string} depositAddress - The 1Click deposit address the deposit was sent to.
  * @property {'unknown'} [outcome] - Set with reason DEPOSIT_OUTCOME_UNKNOWN only: the deposit may have been broadcast.
- * @property {import('./support.js').SupportInfo} [support] - With 'outcome' only: the support page and what support needs to find the deposit.
+ * @property {SupportInfo} [support] - With 'outcome' only: the support page and what support needs to find the deposit.
  * @property {() => string} [supportText] - With 'outcome' only: renders a plain ticket body from 'support'.
  */
 
@@ -129,7 +130,7 @@ export const NearIntentsErrorReason = {
  * @property {string} [correlationId] - The 1Click correlation id of the failed submission, else of the generated intent, if known.
  * @property {import('./near-intents-swidge-protocol.js').OneClickQuoteResponse} quoteResponse - The verified quote of the spend, as on a spend result: pass the error to waitForConfidentialSettlement to see from the balance whether the spend settled.
  * @property {import('./near-intents-swidge-protocol.js').ConfidentialBalanceEntry[]} confidentialBalanceBefore - The amounts of the origin and destination tokens in the balance read before the live quote, as on a spend result; waitForConfidentialSettlement compares with them.
- * @property {import('./support.js').SupportInfo} [support] - With 'outcome' 'unknown' only: the support page and what support needs to find the spend.
+ * @property {SupportInfo} [support] - With 'outcome' 'unknown' only: the support page and what support needs to find the spend.
  * @property {() => string} [supportText] - With 'outcome' 'unknown' only: renders a plain ticket body from 'support'.
  */
 

@@ -1513,7 +1513,6 @@ describe('NearIntentsSwidgeProtocol', () => {
           correlationId: 'dummy-rejected-correlation-id',
           path: '/v0/submit-intent',
           quoteResponse: liveQuote,
-          confidentialBalanceBefore: expect.any(Array),
           ...details(),
           message: rejectedMessage(`HTTP ${status}: ${apiMessage}, correlationId: dummy-rejected-correlation-id`)
         }))
