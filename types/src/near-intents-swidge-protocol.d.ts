@@ -251,7 +251,7 @@ export type ConfidentialSession = {
 
 /** The options of ensureConfidentialSession. */
 export type EnsureConfidentialSessionOptions = {
-  /** How long the access token must stay valid, in ms, an integer from 0 to 600000 (10 minutes, the spend window; 1Click access tokens last 15 minutes); a token closer to its expiry is renewed. A renewed token is used even if 1Click gives it a shorter lifetime, and 'expiresAt' reports its real expiry; that never asks for a signature (default: 300000, 5 minutes). */
+  /** How long the access token must stay valid, in ms, an integer from 0 to 600000 (10 minutes, the spend window); a token closer to its expiry is renewed. A renewed token is used even if 1Click gives it a shorter lifetime, and 'expiresAt' reports its real expiry; that never asks for a signature (default: 300000, 5 minutes). */
   minValidityMs?: number
 }
 
@@ -259,7 +259,7 @@ export type EnsureConfidentialSessionOptions = {
 export type EnsuredConfidentialSession = {
   /** The owner id of the session, as getConfidentialAccountId returns it. */
   accountId: string
-  /** Unix timestamp (seconds) at which the access token expires; 1Click renews it with the refresh token, without a signature, until the refresh token expires. */
+  /** Unix timestamp (seconds) at which the access token expires; the module renews it with the refresh token, without a signature, when a request needs it and until the refresh token expires. */
   expiresAt: number
   /** How the session was had: 'cached' (valid long enough, no request), 'refreshed' (renewed with the refresh token, no signature) or 'signed' (a new sign-in, one wallet signature). */
   obtained: 'cached' | 'refreshed' | 'signed'
@@ -890,9 +890,10 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ConfidentialSwapError} If 'toConfidentialBalance' or 'fromConfidentialBalance' is set, 'confidentialBalance.owner' is not set, and the account cannot own a NEAR Confidential Balance (reason CONFIDENTIAL_OWNER_UNSUPPORTED).
    * @throws {ConfidentialSwapError} If 'fromConfidentialBalance' is set, 'confidentialBalance.owner' is set and the bound account is not that owner (reason CONFIDENTIAL_NOT_OWNER); nothing is requested. Spend with the protocol of the owner account.
    * @throws {ConfidentialSwapError} If 'toConfidentialBalance' is set and 1Click requires a NEAR Confidential Balance session for the quote (reason CONFIDENTIAL_SESSION_REQUIRED), or refuses its session (CONFIDENTIAL_SESSION_EXPIRED; the live quote is never asked again, the session is renewed for the next attempt if it can be); the error has 'reauth': call ensureConfidentialSession and swidge again. Nothing is sent.
-   * @throws {ConfidentialSwapError} If 'fromConfidentialBalance' is set and no session that stays valid for 10 minutes can be had without a signature: none for this 'baseUrl' and 'apiKey' (reason CONFIDENTIAL_SESSION_REQUIRED), or it cannot be renewed with its refresh token or 1Click refuses it even renewed (CONFIDENTIAL_SESSION_EXPIRED); the error has 'reauth' (call ensureConfidentialSession and swidge again). Thrown before the balance read, or before generate-intent if the session no longer covers the spend: nothing is signed. With 'cacheSession' false, 1Click may refuse the sign-in of the balance read (CONFIDENTIAL_AUTH_REJECTED); nothing is quoted.
+   * @throws {ConfidentialSwapError} If 'fromConfidentialBalance' is set and no session that stays valid for 10 minutes can be had without a signature: none for this 'baseUrl' and 'apiKey' (reason CONFIDENTIAL_SESSION_REQUIRED), or it cannot be renewed with its refresh token or 1Click refuses it even renewed (CONFIDENTIAL_SESSION_EXPIRED); the error has 'reauth' (call ensureConfidentialSession and swidge again). Thrown before the balance read, or before generate-intent if the session no longer covers the spend: nothing is signed.
+   * @throws {ConfidentialSwapError} If 'fromConfidentialBalance' is set, 'cacheSession' is false and 1Click refuses the sign-in of the balance read (reason CONFIDENTIAL_AUTH_REJECTED); nothing is quoted.
    * @throws {ConfidentialSwapError} If 'fromConfidentialBalance' is set and the intent 1Click generated is not exactly a transfer of the quoted input from the balance to the quote's deposit address, signed by the owner, for an allowed verifying contract ('confidentialBalance.verifyingContracts'), with a strict RFC 3339 UTC deadline after now, not after the quote deadline and at most 'confidentialBalance.maxIntentLifetimeMs' from now, a versioned nonce whose deadline is not after the payload deadline, and no memo (or an empty one), as exactly one JSON object with no repeated key and no '\u' escape (reason CONFIDENTIAL_INTENT_REJECTED); nothing is signed.
-   * @throws {ConfidentialSwapError} If 'fromConfidentialBalance' is set and 1Click rejects the signed intent before publishing it, with HTTP 400, 401 or 422 (e.g. 'Signed intent simulation failed') (reason CONFIDENTIAL_SUBMIT_REJECTED, 'outcome' 'rejected'): it was not executed and will not execute, nothing was spent, and a new quote is safe. The error has the IntentErrorDetails ('outcome', 'id', 'depositAddress', 'intentDeadline', 'quoteResponse' and 'confidentialBalanceBefore') and the 1Click 'status', 'apiMessage' and 'correlationId'; waitForConfidentialSettlement(error) confirms it with one balance read ('NOT_EXECUTED').
+   * @throws {ConfidentialSwapError} If 'fromConfidentialBalance' is set and 1Click rejects the signed intent before publishing it, with HTTP 400, 401 or 422 (e.g. 'Signed intent simulation failed') (reason CONFIDENTIAL_SUBMIT_REJECTED, 'outcome' 'rejected'): it was not executed and will not execute, and nothing was spent. With 'rejectedBy' 'intent' (HTTP 400 or 422) a new quote is safe; with 'rejectedBy' 'auth' (HTTP 401) the API key or session was refused: fix it before a new quote. The error has the IntentErrorDetails ('outcome', 'rejectedBy', 'id', 'depositAddress', 'intentDeadline', 'quoteResponse' and 'confidentialBalanceBefore') and the 1Click 'status', 'apiMessage' and 'correlationId'; waitForConfidentialSettlement(error) confirms it with one balance read ('NOT_EXECUTED').
    * @throws {QuoteExpiredError} If the quote is past its deadline or older than 'maxQuoteAgeMs'; request a new quote.
    * @throws {QuoteAlreadyUsedError} If a deposit was already sent to the quote's deposit address in this process.
    * @throws {ProviderError} If 'fromConfidentialBalance' is set and the submission of the signed intent fails in a way that does not tell whether 1Click executed it: a timeout, a network error, a 5xx or any HTTP status other than 400, 401 and 422, or a malformed answer (reason INTENT_OUTCOME_UNKNOWN, 'outcome' 'unknown'); the error has the IntentErrorDetails ('outcome', 'id', 'depositAddress', 'intentDeadline', 'correlationId', 'quoteResponse', 'confidentialBalanceBefore', 'support' and 'supportText()'); 1Click may still execute the intent until 'intentDeadline', so check again (waitForConfidentialSettlement(error); with the owner signed in, getSwidgeStatus) before a new quote, and if it stays unresolved open a ticket at the support page ('supportUrl', default https://near.com/support) with error.supportText().
@@ -992,8 +993,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * For the shields and spends of a NEAR Confidential Balance (an id this process quoted as one,
    * or with 'confidential: true'), the account's valid session from
    * {@link authenticateConfidentialBalance} goes with the request as 'Authorization: Bearer',
-   * next to the API key: 1Click shows their status only to the owner (observed live, mainnet,
-   * 2026-12-17; not in the 1Click OpenAPI). The status then maps like a public swap. With
+   * next to the API key: 1Click shows their status only to the owner. The status then maps like a
+   * public swap. With
    * 'confidentialBalance.owner' set and another bound account, the owner account's session goes
    * instead, if the owner signed in in this process with the same base url and API key (not with
    * 'cacheSession' false), as for a balance read. A token near its expiry is renewed first with
@@ -1066,9 +1067,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    *
    * The access token and the refresh token are kept in memory per account, never on the protocol
    * instance, never returned and never in errors; every protocol instance of the same account
-   * with the same 'baseUrl' and 'apiKey' uses them. The access token (15 minutes; the refresh
-   * token 7 days; measured on mainnet 2026-12-18; the module uses the expiresIn 1Click returns,
-   * never a fixed lifetime) is renewed with the refresh token (POST /v0/auth/refresh, no
+   * with the same 'baseUrl' and 'apiKey' uses them. Their lifetimes are the ones 1Click returns,
+   * never fixed ones. The access token is renewed with the refresh token (POST /v0/auth/refresh, no
    * signature) within 5 minutes of its expiry and once after 1Click refuses it, until the
    * refresh token expires (as 1Click sets it, kept at most 30 days), 1Click
    * refuses it, the account is disposed, or {@link clearConfidentialSession} is called. An
@@ -1124,6 +1124,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'confidentialBalance.cacheSession' is false: no session is kept to make sure of.
    * @throws {ConfidentialSwapError} If 'confidentialBalance.owner' is set, the bound account is not that owner, and the owner account has no session of this process that can be renewed without a signature (reason CONFIDENTIAL_NOT_OWNER, naming the owner account; with 'reauth'). Nothing is signed.
    * @throws {OneClickApiError} If the renewal fails with a 5xx, a timeout or a network error (retried once) or a malformed answer; the session is kept, nothing is signed. Try again later.
+   * @throws {OneClickApiError} If a sign-in is needed and the 1Click API fails it (a 5xx, a timeout or a network error), or answers without a valid access token, refresh token or lifetime (reason INVALID_RESPONSE); the payload was signed, and no session is kept.
    * @throws {AccountRequiredError} If a sign-in is needed and no account able to sign is bound.
    * @throws {DisposalError} If the account has been disposed.
    * @throws {UnsupportedOperationError} If a sign-in is needed and the account has no NEAR Confidential Balance signing standard.
@@ -1150,7 +1151,9 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @returns The tokens of the balance with their available amounts (empty if the balance holds nothing).
    * @throws {ConfidentialSwapError} If 'confidentialBalance.owner' is set, the bound account is not the owner, and 'cacheSession' is false (CONFIDENTIAL_NOT_OWNER: only the owner signs).
    * @throws {ConfidentialSwapError} If the account has no NEAR Confidential Balance signing standard (reason CONFIDENTIAL_OWNER_UNSUPPORTED).
-   * @throws {ConfidentialSwapError} If no session can be had without a signature: none for this 'baseUrl' and 'apiKey', or no account bound (reason CONFIDENTIAL_SESSION_REQUIRED), or the session cannot be renewed (refresh token expired or refused) or 1Click refuses it even renewed (CONFIDENTIAL_SESSION_EXPIRED; the session is dropped). The error has 'reauth', the account that signs (with 'confidentialBalance.owner', the owner account, named in the message): call ensureConfidentialSession on it and read again. With 'cacheSession' false, 1Click may refuse the signed payload (CONFIDENTIAL_AUTH_REJECTED).
+   * @throws {ConfidentialSwapError} If no session can be had without a signature: none for this 'baseUrl' and 'apiKey', or no account bound (reason CONFIDENTIAL_SESSION_REQUIRED), or the session cannot be renewed (refresh token expired or refused) or 1Click refuses it even renewed (CONFIDENTIAL_SESSION_EXPIRED; the session is dropped). When an account that can sign is known, the error has 'reauth', the account that signs (with 'confidentialBalance.owner', the owner account, named in the message): call ensureConfidentialSession on it and read again.
+   * @throws {ConfidentialSwapError} Only with 'cacheSession' false: if 1Click refuses the signed payload (reason CONFIDENTIAL_AUTH_REJECTED).
+   * @throws {ConfidentialSwapError} Only with 'cacheSession' false: if 1Click refuses the session of the read (reason CONFIDENTIAL_SESSION_EXPIRED, no 'reauth'); call again to sign a new one.
    * @throws {DisposalError} If the account has been disposed; its session is dropped.
    * @throws {OneClickApiError} If the 1Click API fails, or returns a malformed balance list.
    * @throws {OneClickApiError} If the renewal of a token that expires within 30 seconds fails with a 5xx, a timeout or a network error (retried once) or a malformed answer; the session is kept.
@@ -1183,7 +1186,9 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * without a signature, the wait stops with CONFIDENTIAL_SESSION_REQUIRED or
    * CONFIDENTIAL_SESSION_EXPIRED, with 'reauth', 'progress' (the last observation) and 'resume'
    * (call ensureConfidentialSession on that account, then waitForConfidentialSettlement(...resume.args)).
-   * With 'cacheSession' false, one session is signed for the whole wait, never one per poll.
+   * With 'cacheSession' false, one session is signed for the whole wait, never one per poll; if
+   * 1Click refuses it, the wait stops with CONFIDENTIAL_SESSION_EXPIRED, 'progress' and 'resume'
+   * and no 'reauth' (call waitForConfidentialSettlement(...resume.args) again: it signs a new one).
    *
    * For the error of a spend 1Click rejected (CONFIDENTIAL_SUBMIT_REJECTED), one read settles it:
    * no change of the spend's tokens is 'NOT_EXECUTED', returned at once. A change (which should
@@ -1203,12 +1208,13 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'before' is not set and the result has no 'confidentialBalanceBefore' (a shield): read getConfidentialBalances before the shield and pass it.
    * @throws {ReadOnlyAccountRequiredError} If 'confidentialBalance.owner' is not set and no account is bound.
    * @throws {UnsupportedOperationError} If 'confidentialBalance.owner' is not set and the account has no NEAR Confidential Balance signing standard.
-   * @throws {ConfidentialSwapError} If the balance cannot be read with a session had without a signature (reasons as for getConfidentialBalances); the error has 'reauth', 'progress' and 'resume': call ensureConfidentialSession on that account, then waitForConfidentialSettlement(...error.resume.args).
+   * @throws {ConfidentialSwapError} If the balance cannot be read with a session had without a signature (reasons as for getConfidentialBalances); the error has 'progress' and 'resume', and 'reauth' when an account that can sign is known: call ensureConfidentialSession on that account, then waitForConfidentialSettlement(...error.resume.args). With 'cacheSession' false there is no 'reauth': call waitForConfidentialSettlement(...error.resume.args) again.
    * @throws {DisposalError} If the account has been disposed.
    * @throws {OneClickApiError} If the 1Click API fails with a non-transient error, or with a transient one and no read succeeded before 'timeoutMs'.
    * @throws {AccountRequiredError} Only with 'cacheSession' false: if no account able to sign is bound.
    * @throws {SwidgeError} Only with 'cacheSession' false: if a wallet policy denies the signature (reason POLICY_VIOLATION).
-   * @throws {ProviderError} Only with 'cacheSession' false: if the wallet fails to sign (reason INTENT_SIGN_FAILED), or the current salt of intents.near cannot be read (NONCE_SALT_READ_FAILED).
+   * @throws {ProviderError} Only with 'cacheSession' false: if the wallet fails to sign (reason INTENT_SIGN_FAILED).
+   * @throws {ProviderError} Only with 'cacheSession' false: if 'nonceSalt' is not set and the current salt of intents.near cannot be read (reason NONCE_SALT_READ_FAILED); nothing is signed.
    * @throws {WaitAbortedError} If the 'signal' option aborts the wait; the signal's reason is the 'cause'.
    */
   waitForConfidentialSettlement (result: ConfidentialSettlementTarget, options?: ConfidentialSettlementOptions): Promise<ConfidentialSettlement>

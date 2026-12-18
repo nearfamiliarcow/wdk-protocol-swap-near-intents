@@ -18,6 +18,14 @@ import { NoSuchElementError, ProviderError, ValueError, WdkError } from '@tether
 
 /** @typedef {import('@tetherto/wdk-wallet').ProviderErrorReason} ProviderErrorReason */
 /** @typedef {import('./support.js').SupportInfo} SupportInfo */
+/** @typedef {import('./near-intents-swidge-protocol.js').OneClickQuoteResponse} OneClickQuoteResponse */
+/** @typedef {import('./near-intents-swidge-protocol.js').ConfidentialBalanceEntry} ConfidentialBalanceEntry */
+/** @typedef {import('./near-intents-swidge-protocol.js').ConfidentialSettlement} ConfidentialSettlement */
+/** @typedef {import('./near-intents-swidge-protocol.js').ConfidentialSettlementTarget} ConfidentialSettlementTarget */
+/** @typedef {import('./near-intents-swidge-protocol.js').ConfidentialSettlementOptions} ConfidentialSettlementOptions */
+/** @typedef {import('./near-intents-swidge-protocol.js').NearIntentsSwidgeStatusResult} NearIntentsSwidgeStatusResult */
+/** @typedef {import('./near-intents-swidge-protocol.js').WaitForCompletionOptions} WaitForCompletionOptions */
+/** @typedef {import('./confidential-owner.js').ConfidentialOwnerFamily} ConfidentialOwnerFamily */
 
 /**
  * The max. number of characters of a response body kept on an error.
@@ -105,7 +113,7 @@ export const NearIntentsErrorReason = {
  * @typedef {Object} DepositErrorDetails
  * @property {string} id - The swidge id of the deposit, to pass to getSwidgeStatus.
  * @property {string} depositAddress - The 1Click deposit address the deposit was sent to.
- * @property {'unknown'} [outcome] - Set with reason DEPOSIT_OUTCOME_UNKNOWN only: the deposit may have been broadcast.
+ * @property {'unknown'} [outcome] - Set on a ProviderError of the deposit send (reason DEPOSIT_OUTCOME_UNKNOWN, or the wallet's own ProviderError passed through): the deposit may have been broadcast.
  * @property {SupportInfo} [support] - With 'outcome' only: the support page and what support needs to find the deposit.
  * @property {() => string} [supportText] - With 'outcome' only: renders a plain ticket body from 'support'.
  */
@@ -138,8 +146,8 @@ export const NearIntentsErrorReason = {
  * @property {string} depositAddress - The 1Click deposit address the signed intent transfers to.
  * @property {string} intentDeadline - The deadline of the signed intent, as its payload writes it (RFC 3339 UTC): until then 1Click can still execute it.
  * @property {string} [correlationId] - The 1Click correlation id of the failed submission, else of the generated intent, if known.
- * @property {import('./near-intents-swidge-protocol.js').OneClickQuoteResponse} quoteResponse - The verified quote of the spend, as on a spend result: pass the error to waitForConfidentialSettlement to see from the balance whether the spend settled.
- * @property {import('./near-intents-swidge-protocol.js').ConfidentialBalanceEntry[]} confidentialBalanceBefore - The amounts of the origin and destination tokens in the balance read before the live quote, as on a spend result; waitForConfidentialSettlement compares with them.
+ * @property {OneClickQuoteResponse} quoteResponse - The verified quote of the spend, as on a spend result: pass the error to waitForConfidentialSettlement to see from the balance whether the spend settled.
+ * @property {ConfidentialBalanceEntry[]} confidentialBalanceBefore - The amounts of the origin and destination tokens in the balance read before the live quote, as on a spend result; waitForConfidentialSettlement compares with them.
  * @property {SupportInfo} [support] - With 'outcome' 'unknown' only: the support page and what support needs to find the spend.
  * @property {() => string} [supportText] - With 'outcome' 'unknown' only: renders a plain ticket body from 'support'.
  */
@@ -222,17 +230,33 @@ export const NearIntentsErrorReason = {
  *
  * @typedef {Object} ConfidentialReauth
  * @property {string} ownerId - The owner id of the balance.
- * @property {'evm' | 'solana' | 'tron'} family - The wallet family of the account that signs.
+ * @property {ConfidentialOwnerFamily} family - The wallet family of the account that signs.
  * @property {number} [accountIndex] - The account index of the account that signs, when the module knows it (from 'confidentialBalance.owner'; WDK accounts do not report their index).
  */
 
 /**
- * How to resume a wait that stopped because no session could be had without a signature: after
- * ensureConfidentialSession(), call 'method' on the same protocol with 'args'.
+ * How to resume a waitForCompletion that stopped because no session could be had without a
+ * signature: after ensureConfidentialSession(), call 'method' on the same protocol with 'args'.
  *
- * @typedef {Object} WaitResume
- * @property {'waitForCompletion' | 'waitForConfidentialSettlement'} method - The wait to call again.
- * @property {unknown[]} args - Its arguments: the id or result, and the options (for a settlement wait, with 'before' set).
+ * @typedef {Object} CompletionWaitResume
+ * @property {'waitForCompletion'} method - The wait to call again.
+ * @property {[string, WaitForCompletionOptions]} args - The swidge id and the options of the wait that stopped.
+ */
+
+/**
+ * How to resume a waitForConfidentialSettlement that stopped because no session could be had
+ * without a signature: after ensureConfidentialSession(), call 'method' on the same protocol with
+ * 'args'.
+ *
+ * @typedef {Object} SettlementWaitResume
+ * @property {'waitForConfidentialSettlement'} method - The wait to call again.
+ * @property {[ConfidentialSettlementTarget, ConfidentialSettlementOptions]} args - The shield or spend the wait confirms, and the options of the wait that stopped, with 'before' set.
+ */
+
+/**
+ * How to resume a wait that stopped because no session could be had without a signature.
+ *
+ * @typedef {CompletionWaitResume | SettlementWaitResume} WaitResume
  */
 
 /**
@@ -630,9 +654,9 @@ export class ConfidentialSwapError extends ProviderError {
 
     /**
      * For a settlement wait that stopped for a sign-in: the last observation of the balance, if
-     * a read succeeded (operation, id, debit, credit, balances, reads). Undefined otherwise.
+     * a read succeeded. Undefined otherwise.
      *
-     * @type {unknown}
+     * @type {Omit<ConfidentialSettlement, 'status'> | undefined}
      */
     this.progress = undefined
 
@@ -665,12 +689,8 @@ export class WaitAbortedError extends WdkError {
 
 /**
  * An error that tells the caller that 1Click gave no status for a NEAR Confidential Balance
- * operation (a shield or a spend). GET /v0/status answers HTTP 404 for their deposit addresses
- * unless the owner's User-Session goes with the partner API key (observed live, mainnet,
- * 2026-12-17; not in the 1Click OpenAPI). With 'reauth', sign that account in with
- * ensureConfidentialSession and ask again; either way, waitForConfidentialSettlement
- * confirms the operation from the balance. A {@link NoSuchElementError}, as the base status
- * contract declares.
+ * operation (a shield or a spend). A {@link NoSuchElementError}, as the base status contract
+ * declares.
  */
 export class ConfidentialStatusUnavailableError extends NoSuchElementError {
   /**
@@ -712,7 +732,7 @@ export class ConfidentialStatusUnavailableError extends NoSuchElementError {
      * For waitForCompletion stopped for a sign-in: the last status it read, if any. Undefined
      * otherwise.
      *
-     * @type {unknown}
+     * @type {NearIntentsSwidgeStatusResult | undefined}
      */
     this.progress = undefined
 

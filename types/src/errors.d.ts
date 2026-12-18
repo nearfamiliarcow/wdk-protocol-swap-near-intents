@@ -15,7 +15,16 @@
 import { NoSuchElementError, ProviderError, ValueError, WdkError } from '@tetherto/wdk-wallet/protocols'
 
 import type { ProviderErrorReason } from '@tetherto/wdk-wallet'
-import type { ConfidentialBalanceEntry, OneClickQuoteResponse } from './near-intents-swidge-protocol.js'
+import type {
+  ConfidentialBalanceEntry,
+  ConfidentialSettlement,
+  ConfidentialSettlementOptions,
+  ConfidentialSettlementTarget,
+  NearIntentsSwidgeStatusResult,
+  OneClickQuoteResponse,
+  WaitForCompletionOptions
+} from './near-intents-swidge-protocol.js'
+import type { ConfidentialOwnerFamily } from './confidential-owner.js'
 import type { SupportInfo } from './support.js'
 
 /**
@@ -89,7 +98,7 @@ export type DepositErrorDetails = {
   id: string
   /** The 1Click deposit address the deposit was sent to. */
   depositAddress: string
-  /** Set with reason DEPOSIT_OUTCOME_UNKNOWN only: the deposit may have been broadcast. */
+  /** Set on a ProviderError of the deposit send (reason DEPOSIT_OUTCOME_UNKNOWN, or the wallet's own ProviderError passed through): the deposit may have been broadcast. */
   outcome?: 'unknown'
   /** With 'outcome' only: the support page and what support needs to find the deposit. */
   support?: SupportInfo
@@ -235,21 +244,36 @@ export type ConfidentialReauth = {
   /** The owner id of the balance. */
   ownerId: string
   /** The wallet family of the account that signs. */
-  family: 'evm' | 'solana' | 'tron'
+  family: ConfidentialOwnerFamily
   /** The account index of the account that signs, when the module knows it (from 'confidentialBalance.owner'; WDK accounts do not report their index). */
   accountIndex?: number
 }
 
 /**
- * How to resume a wait that stopped because no session could be had without a signature: after
- * ensureConfidentialSession(), call 'method' on the same protocol with 'args'.
+ * How to resume a waitForCompletion that stopped because no session could be had without a
+ * signature: after ensureConfidentialSession(), call 'method' on the same protocol with 'args'.
  */
-export type WaitResume = {
+export type CompletionWaitResume = {
   /** The wait to call again. */
-  method: 'waitForCompletion' | 'waitForConfidentialSettlement'
-  /** Its arguments: the id or result, and the options (for a settlement wait, with 'before' set). */
-  args: unknown[]
+  method: 'waitForCompletion'
+  /** The swidge id and the options of the wait that stopped. */
+  args: [string, WaitForCompletionOptions]
 }
+
+/**
+ * How to resume a waitForConfidentialSettlement that stopped because no session could be had
+ * without a signature: after ensureConfidentialSession(), call 'method' on the same protocol with
+ * 'args'.
+ */
+export type SettlementWaitResume = {
+  /** The wait to call again. */
+  method: 'waitForConfidentialSettlement'
+  /** The shield or spend the wait confirms, and the options of the wait that stopped, with 'before' set. */
+  args: [ConfidentialSettlementTarget, ConfidentialSettlementOptions]
+}
+
+/** How to resume a wait that stopped because no session could be had without a signature. */
+export type WaitResume = CompletionWaitResume | SettlementWaitResume
 
 /** The options of a {@link WaitAbortedError}. */
 export type WaitAbortedErrorOptions = {
@@ -444,8 +468,8 @@ export class ConfidentialSwapError extends ProviderError {
   apiMessage: string | undefined
   /** The account that must sign in again (CONFIDENTIAL_SESSION_REQUIRED or CONFIDENTIAL_SESSION_EXPIRED, when no session can be had without a signature): call ensureConfidentialSession() on its protocol and try again. Undefined otherwise. */
   reauth: ConfidentialReauth | undefined
-  /** For a settlement wait that stopped for a sign-in: the last observation of the balance, if a read succeeded (operation, id, debit, credit, balances, reads). Undefined otherwise. */
-  progress: unknown
+  /** For a settlement wait that stopped for a sign-in: the last observation of the balance, if a read succeeded. Undefined otherwise. */
+  progress: Omit<ConfidentialSettlement, 'status'> | undefined
   /** For a wait that stopped for a sign-in: the call that resumes it. Undefined otherwise. */
   resume: WaitResume | undefined
 }
@@ -466,12 +490,8 @@ export class WaitAbortedError extends WdkError {
 
 /**
  * An error that tells the caller that 1Click gave no status for a NEAR Confidential Balance
- * operation (a shield or a spend). GET /v0/status answers HTTP 404 for their deposit addresses
- * unless the owner's User-Session goes with the partner API key (observed live, mainnet,
- * 2026-12-17; not in the 1Click OpenAPI). With 'reauth', sign that account in with
- * ensureConfidentialSession and ask again; either way, waitForConfidentialSettlement
- * confirms the operation from the balance. A {@link NoSuchElementError}, as the base status
- * contract declares.
+ * operation (a shield or a spend). A {@link NoSuchElementError}, as the base status contract
+ * declares.
  */
 export class ConfidentialStatusUnavailableError extends NoSuchElementError {
   /**
@@ -495,7 +515,7 @@ export class ConfidentialStatusUnavailableError extends NoSuchElementError {
   reauth: ConfidentialReauth | undefined
 
   /** For waitForCompletion stopped for a sign-in: the last status it read, if any. Undefined otherwise. */
-  progress: unknown
+  progress: NearIntentsSwidgeStatusResult | undefined
 
   /** For waitForCompletion stopped for a sign-in: the call that resumes it. Undefined otherwise. */
   resume: WaitResume | undefined

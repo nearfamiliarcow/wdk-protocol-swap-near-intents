@@ -594,7 +594,7 @@ export default class OneClickClient {
    * Gets the execution status of a swap (GET /v0/status). A NEAR Confidential Balance access
    * token, if given, is sent as 'Authorization: Bearer <token>' next to the API key and never
    * appears in errors: 1Click answers the status of a confidential quote only with the owner's
-   * session (observed live, mainnet, 2026-12-17; not in the OpenAPI).
+   * session.
    *
    * @param {string} depositAddress - The deposit address of the swap's quote.
    * @param {string} [depositMemo] - The deposit memo, if the quote had one.

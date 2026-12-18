@@ -88,6 +88,8 @@
 /** @typedef {import('./src/near-intents-swidge-protocol.js').ConfidentialSettlement} ConfidentialSettlement */
 /** @typedef {import('./src/near-intents-swidge-protocol.js').ConfidentialSettlementOptions} ConfidentialSettlementOptions */
 /** @typedef {import('./src/near-intents-swidge-protocol.js').ConfidentialSettlementTarget} ConfidentialSettlementTarget */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').EnsureConfidentialSessionOptions} EnsureConfidentialSessionOptions */
+/** @typedef {import('./src/near-intents-swidge-protocol.js').EnsuredConfidentialSession} EnsuredConfidentialSession */
 /** @typedef {import('./src/confidential-owner.js').ConfidentialOwnerRef} ConfidentialOwnerRef */
 /** @typedef {import('./src/confidential-owner.js').ConfidentialOwnerFamily} ConfidentialOwnerFamily */
 /** @typedef {import('./src/confidential-owner.js').ConfidentialOwnerChoice} ConfidentialOwnerChoice */
@@ -103,6 +105,10 @@
 /** @typedef {import('./src/support.js').SupportDetails} SupportDetails */
 /** @typedef {import('./src/errors.js').SubmitOutcome} SubmitOutcome */
 /** @typedef {import('./src/errors.js').SubmitRejectedBy} SubmitRejectedBy */
+/** @typedef {import('./src/errors.js').ConfidentialReauth} ConfidentialReauth */
+/** @typedef {import('./src/errors.js').WaitResume} WaitResume */
+/** @typedef {import('./src/errors.js').CompletionWaitResume} CompletionWaitResume */
+/** @typedef {import('./src/errors.js').SettlementWaitResume} SettlementWaitResume */
 /** @typedef {import('./src/errors.js').DepositErrorDetails} DepositErrorDetails */
 /** @typedef {import('./src/errors.js').IntentErrorDetails} IntentErrorDetails */
 /** @typedef {import('./src/errors.js').OneClickApiPath} OneClickApiPath */

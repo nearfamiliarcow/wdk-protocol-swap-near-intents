@@ -24,8 +24,8 @@ import { asRecord, parseServiceUrl } from './utils.js'
 /** @typedef {import('./near-intents-swidge-protocol.js').OneClickQuoteResponse} OneClickQuoteResponse */
 
 /**
- * The NEAR Intents support page: the "Contact support" link of near.com (read 2026-12-18). The
- * NEAR Intents docs name no support page of their own. The default of the 'supportUrl' option.
+ * The NEAR Intents support page: the "Contact support" link of near.com. The default of the
+ * 'supportUrl' option.
  */
 export const NEAR_INTENTS_SUPPORT_URL = 'https://near.com/support'
 
@@ -34,7 +34,7 @@ export const NEAR_INTENTS_SUPPORT_URL = 'https://near.com/support'
  * like the other service urls (https, no credentials), else the NEAR Intents support page.
  *
  * @internal
- * @param {string | undefined} supportUrl - The 'supportUrl' option.
+ * @param {string} [supportUrl] - The 'supportUrl' option (default: the NEAR Intents support page).
  * @returns {string} The support page, as configured.
  * @throws {ValueError} If 'supportUrl' is not a valid https url.
  * @throws {ValueError} If 'supportUrl' contains credentials.
@@ -102,8 +102,8 @@ export function resolveSupportUrl (supportUrl) {
 /**
  * Returns a value of untrusted data if it is a non-empty string.
  *
- * @param {unknown} value - The value.
- * @returns {string | undefined} The string, or undefined.
+ * @param {unknown} value - A field of a 1Click answer or of what the module knows about the operation.
+ * @returns {string | undefined} The value if it is a non-empty string, else undefined.
  */
 function text (value) {
   return typeof value === 'string' && value !== '' ? value : undefined
@@ -112,7 +112,7 @@ function text (value) {
 /**
  * Returns the non-empty strings of a list, without repeats, in order.
  *
- * @param {unknown[]} values - The values.
+ * @param {unknown[]} values - Ids collected from 1Click answers and the operation, oldest first; non-strings and empty strings are skipped.
  * @returns {string[]} The distinct non-empty strings.
  */
 function distinct (values) {
@@ -125,7 +125,7 @@ function distinct (values) {
  * @internal
  * @param {SupportSource} source - The swidge id, the quote and the further ids.
  * @param {number} now - The current time (ms since epoch).
- * @returns {SupportIds} The identifiers.
+ * @returns {SupportIds} The identifiers found in the source and the quote, with 'reportedAt' set from 'now'.
  */
 export function supportIds (source, now) {
   const response = asRecord(source.quoteResponse)
@@ -197,7 +197,7 @@ export function renderSupportText (support) {
  * non-enumerable method that renders it.
  *
  * @internal
- * @template {object} T
+ * @template {Object} T
  * @param {T} target - The error or result.
  * @param {string} summary - What happened, in one sentence.
  * @param {SupportIds} ids - The identifiers of the operation.

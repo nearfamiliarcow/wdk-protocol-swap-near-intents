@@ -29,6 +29,7 @@ import {
   DEFAULT_BASE_URL,
   DUMMY_API_KEY,
   DUMMY_CURRENT_SALT,
+  DUMMY_RANDOM_BYTES,
   NEAR_RPC_FALLBACK_URL,
   NEAR_RPC_URL,
   STALE_SALT,
@@ -48,6 +49,7 @@ import {
   recoverSigner,
   routeFetch,
   signAsEvmWallet,
+  signInPayload,
   useFixedClock
 } from './support.js'
 
@@ -104,9 +106,6 @@ const SMART_ACCOUNT_REASON = 'an ERC-4337 smart account cannot own a NEAR Confid
 class WalletAccountReadOnlyEvm {
   getAddress () { return getAddressMock() }
 }
-
-/** The random bytes of every nonce. */
-const DUMMY_RANDOM_BYTES = Uint8Array.of(0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17)
 
 /** The nonce of every default payload: the current salt 252812b3, deadline NOW + 5 min, start NOW, DUMMY_RANDOM_BYTES. */
 const NONCE = 'Vij2xgAlKBKzADi5KGy68RgAgFRPJrrxGBESExQVFhc='
@@ -373,6 +372,8 @@ describe('NearIntentsSwidgeProtocol', () => {
       const DUMMY_NEW_SALT = '0badc0de'
 
       test('should reuse the salt for 5 minutes across protocol instances', async () => {
+        const FIRST = signInPayload(EVM.accountId)
+        const SECOND = signInPayload(EVM.accountId, { at: NOW + 299_999 })
         const account = signingEvmAccount()
         await createProtocol(account).authenticateConfidentialBalance()
         jest.setSystemTime(NOW + 299_999)
@@ -380,11 +381,10 @@ describe('NearIntentsSwidgeProtocol', () => {
         await createProtocol(account).authenticateConfidentialBalance()
 
         expectSaltReads(1)
-        const payloads = signMock.mock.calls.map(([payload]) => payload)
+        expect(signMock.mock.calls).toEqual([[FIRST], [SECOND]])
         expect(fetchMock).toHaveBeenCalledTimes(3)
-        expect(fetchMock).toHaveBeenNthCalledWith(2, AUTH_URL, fetchInit('POST', { body: { signedData: evmSignedData(payloads[0]) } }))
-        expect(fetchMock).toHaveBeenNthCalledWith(3, AUTH_URL, fetchInit('POST', { body: { signedData: evmSignedData(payloads[1]) } }))
-        expect(signedSalt(1)).toBe(DUMMY_CURRENT_SALT)
+        expect(fetchMock).toHaveBeenNthCalledWith(2, AUTH_URL, fetchInit('POST', { body: { signedData: evmSignedData(FIRST) } }))
+        expect(fetchMock).toHaveBeenNthCalledWith(3, AUTH_URL, fetchInit('POST', { body: { signedData: evmSignedData(SECOND) } }))
       })
 
       test('should read the salt again once the cached one is 5 minutes old, and sign with the rotated salt', async () => {
@@ -436,7 +436,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         await protocol.authenticateConfidentialBalance()
 
         expectSaltReads(1)
-        expect(postedBodies(fetchMock, '/v0/auth/authenticate')).toHaveLength(3)
+        expect(postedBodies(fetchMock, '/v0/auth/authenticate')).toEqual(Array(3).fill({ signedData: EVM_SIGNED_DATA }))
       })
 
       test('should keep the salt cache per NEAR RPC url', async () => {
@@ -542,20 +542,22 @@ describe('NearIntentsSwidgeProtocol', () => {
       })
 
       test("should read the salt from the same NEAR RPC after an HTTP 429 and a wait of 'retryDelayMs'", async () => {
-        const times = []
-        routeFetch(fetchMock, {
-          nearRpc: () => {
-            times.push(performance.now())
-            return times.length === 1 ? rateLimited() : currentSalt()
-          }
-        })
-        const protocol = createProtocol(evmAccount(), { retryDelayMs: 50 })
+        const RETRY_DELAY_MS = 50
+        let reads = 0
+        routeFetch(fetchMock, { nearRpc: () => ++reads === 1 ? rateLimited() : currentSalt() })
+        jest.useFakeTimers({ now: NOW })
+        // A wallet that signs any payload: the sign-in happens RETRY_DELAY_MS after NOW.
+        const protocol = createProtocol(signingEvmAccount(), { retryDelayMs: RETRY_DELAY_MS })
 
-        await protocol.authenticateConfidentialBalance()
+        const promise = protocol.authenticateConfidentialBalance()
+        await jest.advanceTimersByTimeAsync(RETRY_DELAY_MS - 1)
+        const urlsBeforeTheDelay = fetchedUrls()
+        await jest.advanceTimersByTimeAsync(1)
+        await promise
 
+        expect(urlsBeforeTheDelay).toEqual([NEAR_RPC_URL])
         expect(fetchedUrls()).toEqual([NEAR_RPC_URL, NEAR_RPC_URL, AUTH_URL])
         expectExactSaltReads()
-        expect(times[1] - times[0]).toBeGreaterThanOrEqual(45)
         expect(signedSalt()).toBe(DUMMY_CURRENT_SALT)
       })
 
@@ -576,17 +578,32 @@ describe('NearIntentsSwidgeProtocol', () => {
       })
 
       test("should end the read within 'timeoutMs', the wait before a retry included", async () => {
+        const TIMEOUT_MS = 40
         routeFetch(fetchMock, { nearRpc: rateLimited })
-        const protocol = createProtocol(evmAccount(), { timeoutMs: 40, retryDelayMs: 5_000 })
-        const start = performance.now()
+        jest.useFakeTimers({ now: NOW })
+        // The time budget is an AbortSignal.timeout, which fake timers do not drive: the same signal on the fake setTimeout.
+        const timeoutSpy = jest.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+          const controller = new AbortController()
+          setTimeout(() => controller.abort(), ms)
+          return controller.signal
+        })
+        const protocol = createProtocol(evmAccount(), { timeoutMs: TIMEOUT_MS, retryDelayMs: 5_000 })
 
         const promise = protocol.authenticateConfidentialBalance()
+        const settled = promise.then(() => 'resolved', () => 'rejected')
+        await jest.advanceTimersByTimeAsync(TIMEOUT_MS)
+        const timeouts = timeoutSpy.mock.calls
+        timeoutSpy.mockRestore()
 
+        // One equal slice of the budget per NEAR RPC url: 40 ms / 2.
+        expect(timeouts).toEqual([[TIMEOUT_MS / 2], [TIMEOUT_MS / 2]])
+
+        await expect(Promise.race([settled, 'pending'])).resolves.toBe('rejected')
+        await expect(promise).rejects.toBeInstanceOf(ProviderError)
         await expect(promise).rejects.toMatchObject({
           reason: 'NONCE_SALT_READ_FAILED',
           message: saltReadFailed('https://rpc.fastnear.com: HTTP 429; https://rpc.mainnet.near.org: HTTP 429')
         })
-        expect(performance.now() - start).toBeLessThan(1_000)
         expect(fetchedUrls()).toEqual([NEAR_RPC_URL, NEAR_RPC_FALLBACK_URL])
       })
 
@@ -599,6 +616,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         const promise = protocol.authenticateConfidentialBalance()
 
+        await expect(promise).rejects.toBeInstanceOf(ProviderError)
         await expect(promise).rejects.toMatchObject({
           reason: 'NONCE_SALT_READ_FAILED',
           message: saltReadFailed('https://dummy-near-rpc-1.example: HTTP 503, then HTTP 503; https://dummy-near-rpc-2.example: the answer is not JSON')
@@ -614,11 +632,11 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         const promise = protocol.authenticateConfidentialBalance()
 
+        await expect(promise).rejects.toBeInstanceOf(ProviderError)
         await expect(promise).rejects.toMatchObject({
           reason: 'NONCE_SALT_READ_FAILED',
           message: saltReadFailed('https://dummy-near-rpc.example: HTTP 401')
         })
-        expect((await promise.catch(error => error)).message).not.toContain('dummy-secret-key')
         expect(fetchedUrls()).toEqual([URL_WITH_KEY])
       })
 
@@ -901,7 +919,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         apiMessage
       })
       await expect(promise).rejects.toMatchObject({ cause: { status, apiMessage } })
-      expect(oneClickCalls()).toHaveLength(1)
+      expect(oneClickCalls()).toEqual([[AUTH_URL, fetchInit('POST', { body: { signedData: EVM_SIGNED_DATA } })]])
     })
 
     test('should throw a ConfidentialSwapError CONFIDENTIAL_AUTH_REJECTED for an HTTP 401 without a message', async () => {
@@ -946,7 +964,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         message: '1Click API POST /v0/auth/authenticate failed with HTTP 500: dummy-internal-error.',
         status: 500
       })
-      expect(oneClickCalls()).toHaveLength(1)
+      expect(oneClickCalls()).toEqual([[AUTH_URL, fetchInit('POST', { body: { signedData: EVM_SIGNED_DATA } })]])
     })
 
     // Red-team F11: the lifetime must be 1 minute to 24 hours (the message named only a positive
@@ -1027,7 +1045,17 @@ describe('NearIntentsSwidgeProtocol', () => {
       const session = await protocol.authenticateConfidentialBalance()
 
       expect(session).toEqual({ accountId: EVM.accountId, standard: 'erc191', expiresAt: EXPIRES_AT })
-      await expectSessionRequired(createProtocol(account).getConfidentialBalances())
+    })
+
+    test("should leave no session for the other protocol instances after a sign-in with 'cacheSession' false", async () => {
+      const account = evmAccount()
+      await createProtocol(account, { confidentialBalance: { cacheSession: false } }).authenticateConfidentialBalance()
+      fetchMock.mockClear()
+
+      const promise = createProtocol(account).getConfidentialBalances()
+
+      await expectSessionRequired(promise)
+      expect(fetchMock).not.toHaveBeenCalled()
     })
   })
 
@@ -1127,7 +1155,11 @@ describe('NearIntentsSwidgeProtocol', () => {
       const balances = await protocol.getConfidentialBalances()
 
       expect(balances).toEqual([])
-      expect(oneClickCalls()).toHaveLength(3)
+      expect(oneClickCalls()).toEqual([
+        [AUTH_URL, fetchInit('POST', { body: { signedData: EVM_SIGNED_DATA } })],
+        [BALANCES_URL, fetchInit('GET', { bearer: DUMMY_ACCESS_TOKEN })],
+        [BALANCES_URL, fetchInit('GET', { bearer: DUMMY_ACCESS_TOKEN })]
+      ])
     })
 
     test('should retry a failed read like every GET request', async () => {
@@ -1196,7 +1228,21 @@ describe('NearIntentsSwidgeProtocol', () => {
         message: 'The NEAR Confidential Balance session has expired and its refresh token too. Call ensureConfidentialSession() on the protocol of this account (one wallet signature, at a moment the app chooses) and try again. Nothing was sent.',
         reauth: { ownerId: EVM.accountId, family: 'evm' }
       })
-      await expectSessionRequired(protocol.getConfidentialBalances())
+      expect(fetchMock).not.toHaveBeenCalled()
+      expect(signMock).not.toHaveBeenCalled()
+    })
+
+    test('should have dropped the session once its access and refresh tokens expired', async () => {
+      const protocol = createProtocol(evmAccount())
+      await protocol.authenticateConfidentialBalance()
+      jest.setSystemTime(NOW + REFRESH_LIFETIME_MS - 30_000)
+      await protocol.getConfidentialBalances().catch(() => {})
+      fetchMock.mockClear()
+      signMock.mockClear()
+
+      const promise = protocol.getConfidentialBalances()
+
+      await expectSessionRequired(promise)
       expect(fetchMock).not.toHaveBeenCalled()
       expect(signMock).not.toHaveBeenCalled()
     })
@@ -1238,8 +1284,22 @@ describe('NearIntentsSwidgeProtocol', () => {
         status: 401,
         cause: { reason: 'UNAUTHORIZED', status: 401 }
       })
-      await expectSessionRequired(protocol.getConfidentialBalances())
-      expect(postedBodies(fetchMock, '/v0/auth/refresh')).toHaveLength(1)
+      expect(postedBodies(fetchMock, '/v0/auth/refresh')).toEqual([{ refreshToken: DUMMY_REFRESH_TOKEN }])
+      expect(signMock).not.toHaveBeenCalled()
+    })
+
+    test('should have dropped the session after 1Click refused the renewed token too', async () => {
+      routeFetch(fetchMock, { balances: () => jsonResponse({ message: 'Unauthorized' }, 401) })
+      const protocol = createProtocol(evmAccount())
+      await protocol.authenticateConfidentialBalance()
+      await protocol.getConfidentialBalances().catch(() => {})
+      fetchMock.mockClear()
+      signMock.mockClear()
+
+      const promise = protocol.getConfidentialBalances()
+
+      await expectSessionRequired(promise)
+      expect(fetchMock).not.toHaveBeenCalled()
       expect(signMock).not.toHaveBeenCalled()
     })
 
@@ -1256,7 +1316,10 @@ describe('NearIntentsSwidgeProtocol', () => {
         message: '1Click API GET /v0/account/balances failed with HTTP 500: upstream failed for [redacted].',
         body: '{"message":"upstream failed for [redacted]"}'
       })
-      expect(oneClickCalls()).toHaveLength(4)
+      expect(oneClickCalls()).toEqual([
+        [AUTH_URL, fetchInit('POST', { body: { signedData: EVM_SIGNED_DATA } })],
+        ...Array(3).fill([BALANCES_URL, fetchInit('GET', { bearer: DUMMY_ACCESS_TOKEN })])
+      ])
     })
 
     test('should remove the token from a transport error', async () => {
@@ -1307,8 +1370,21 @@ describe('NearIntentsSwidgeProtocol', () => {
       await expect(promise).rejects.toMatchObject({
         message: 'The account has been disposed; its NEAR Confidential Balance session was dropped. Nothing was sent.'
       })
+      expect(fetchMock).not.toHaveBeenCalled()
+    })
+
+    test('should have dropped the session of an account read while it was disposed', async () => {
+      const account = evmAccount()
+      const protocol = createProtocol(account)
+      await protocol.authenticateConfidentialBalance()
+      account.disposed = true
+      await protocol.getConfidentialBalances().catch(() => {})
       account.disposed = false
-      await expectSessionRequired(protocol.getConfidentialBalances())
+      fetchMock.mockClear()
+
+      const promise = protocol.getConfidentialBalances()
+
+      await expectSessionRequired(promise)
       expect(fetchMock).not.toHaveBeenCalled()
     })
 
@@ -1341,7 +1417,44 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(fetchMock).toHaveBeenNthCalledWith(1, NEAR_RPC_URL, saltRpcInit())
         expect(fetchMock).toHaveBeenNthCalledWith(4, AUTH_URL, fetchInit('POST', { body: { signedData: EVM_SIGNED_DATA } }))
         expect(fetchMock).toHaveBeenNthCalledWith(5, BALANCES_URL, fetchInit('GET', { bearer: DUMMY_ACCESS_TOKEN }))
-        await expectSessionRequired(createProtocol(account).getConfidentialBalances())
+      })
+
+      test('should keep no session of its reads for the other protocol instances of the account', async () => {
+        const account = evmAccount()
+        await createProtocol(account, { confidentialBalance: { cacheSession: false } }).getConfidentialBalances()
+        fetchMock.mockClear()
+        signMock.mockClear()
+
+        const promise = createProtocol(account).getConfidentialBalances()
+
+        await expectSessionRequired(promise)
+        expect(fetchMock).not.toHaveBeenCalled()
+        expect(signMock).not.toHaveBeenCalled()
+      })
+
+      test('should throw a ConfidentialSwapError CONFIDENTIAL_SESSION_EXPIRED if 1Click refuses the session of the read, and renew nothing', async () => {
+        routeFetch(fetchMock, { balances: () => jsonResponse({ message: 'Unauthorized' }, 401) })
+        const protocol = createProtocol(evmAccount(), { confidentialBalance: { cacheSession: false } })
+
+        const promise = protocol.getConfidentialBalances()
+
+        await expect(promise).rejects.toBeInstanceOf(ConfidentialSwapError)
+        await expect(promise).rejects.toMatchObject({
+          reason: 'CONFIDENTIAL_SESSION_EXPIRED',
+          message: "1Click no longer accepts the NEAR Confidential Balance session of this read ('cacheSession' false keeps no session to renew).",
+          reauth: undefined,
+          method: 'GET',
+          path: '/v0/account/balances',
+          status: 401,
+          cause: { reason: 'UNAUTHORIZED', status: 401 }
+        })
+        expect(fetchMock.mock.calls).toEqual([
+          [NEAR_RPC_URL, saltRpcInit()],
+          [AUTH_URL, fetchInit('POST', { body: { signedData: EVM_SIGNED_DATA } })],
+          [BALANCES_URL, fetchInit('GET', { bearer: DUMMY_ACCESS_TOKEN })]
+        ])
+        expect(signMock).toHaveBeenCalledTimes(1)
+        expect(signMock).toHaveBeenCalledWith(EVM.payload)
       })
 
       test('should throw an AccountRequiredError for a read-only account', async () => {
@@ -1396,7 +1509,7 @@ describe('NearIntentsSwidgeProtocol', () => {
           reason: 'CONFIDENTIAL_AUTH_REJECTED',
           message: `1Click refused the signed NEAR Confidential Balance authentication (Signature verification failed). No session was opened.${SALT_HINT}`
         })
-        expect(oneClickCalls()).toHaveLength(1)
+        expect(oneClickCalls()).toEqual([[AUTH_URL, fetchInit('POST', { body: { signedData: EVM_SIGNED_DATA } })]])
       })
     })
   })

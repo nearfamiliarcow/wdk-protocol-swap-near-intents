@@ -277,10 +277,10 @@ describe('NearIntentsSwidgeProtocol', () => {
 
     const PROTOCOL_FEE = { type: 'protocol', amount: 5300n, token: ARB_USDC_ASSET, chain: 'arb', included: true, description: '1Click withdrawal fee.' }
 
-    /** The end of the message of a deposit send whose outcome is unknown. */
     /** The correlation id of the recorded live quote every stubbed live quote carries. */
     const LIVE_CORRELATION_ID = loadFixture('quote-live-base-usdc-arb-usdc.json').correlationId
 
+    /** The end of the message of a deposit send whose outcome is unknown. */
     const SEND_SUFFIX = (id) => ` It may have been broadcast: do not send again for this swidge. The quote is marked used. Check again with getSwidgeStatus('${id}') or waitForCompletion('${id}'); if it is still unresolved, open a ticket at https://near.com/support with the text of error.supportText().`
 
     /** The end of the message of a deposit send the wallet refused. */
@@ -2229,7 +2229,20 @@ describe('NearIntentsSwidgeProtocol', () => {
           }
         })
         const error = await promise.catch(e => e)
-        expect(error.supportText()).toContain(`Deposit address: ${DUMMY_DEPOSIT_ADDRESS}`)
+        expect(error.supportText()).toBe([
+          'NEAR Intents support request (from @defuse-protocol/wdk-protocol-swidge-near-intents)',
+          'Support page: https://near.com/support',
+          '',
+          `The deposit send of the swidge '${DUMMY_DEPOSIT_ADDRESS}' to '${DUMMY_DEPOSIT_ADDRESS}' failed (${shown}) without telling whether it was broadcast.`,
+          '',
+          `Swidge id: ${DUMMY_DEPOSIT_ADDRESS}`,
+          `Deposit address: ${DUMMY_DEPOSIT_ADDRESS}`,
+          `Quote correlation id: ${LIVE_CORRELATION_ID}`,
+          `Correlation ids: ${LIVE_CORRELATION_ID}`,
+          `Quote issued at: ${new Date(NOW).toISOString()}`,
+          `Quote deadline: ${DUMMY_QUOTE_DEADLINE}`,
+          `Reported at: ${new Date(NOW).toISOString()}`
+        ].join('\n'))
         expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST))
         expectEvmTokenDeposit(DUMMY_DEPOSIT_ADDRESS)
       })
@@ -2245,7 +2258,20 @@ describe('NearIntentsSwidgeProtocol', () => {
         const error = await protocol.swidge(EXACT_IN).catch(e => e)
 
         expect(error).toBe(DUMMY_ERROR)
-        expect(error).toMatchObject({ reason: 'REQUEST_TIMEOUT', id: DUMMY_DEPOSIT_ADDRESS, outcome: 'unknown', support: { url: 'https://near.com/support' } })
+        expect(error).toMatchObject({
+          reason: 'REQUEST_TIMEOUT',
+          message: 'dummy-rpc-timeout',
+          id: DUMMY_DEPOSIT_ADDRESS,
+          depositAddress: DUMMY_DEPOSIT_ADDRESS,
+          outcome: 'unknown',
+          support: {
+            url: 'https://near.com/support',
+            summary: `The deposit send of the swidge '${DUMMY_DEPOSIT_ADDRESS}' to '${DUMMY_DEPOSIT_ADDRESS}' failed (dummy-rpc-timeout) without telling whether it was broadcast.`,
+            ids: { swidgeId: DUMMY_DEPOSIT_ADDRESS, depositAddress: DUMMY_DEPOSIT_ADDRESS, correlationIds: [LIVE_CORRELATION_ID], quoteCorrelationId: LIVE_CORRELATION_ID, ownerId: undefined, txHashes: [], quoteDeadline: DUMMY_QUOTE_DEADLINE, reportedAt: new Date(NOW).toISOString() }
+          }
+        })
+        expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST))
+        expectEvmTokenDeposit(DUMMY_DEPOSIT_ADDRESS)
       })
 
       test("should name the configured 'supportUrl' in a DEPOSIT_OUTCOME_UNKNOWN message, support and ticket", async () => {
@@ -2261,9 +2287,31 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(error).toMatchObject({
           reason: 'DEPOSIT_OUTCOME_UNKNOWN',
           message: `The wallet failed to send the deposit to '${DUMMY_DEPOSIT_ADDRESS}' (dummy-timeout).${SEND_SUFFIX(DUMMY_DEPOSIT_ADDRESS).replace('https://near.com/support', 'https://dummy-help.example/support')}`,
-          support: { url: 'https://dummy-help.example/support' }
+          id: DUMMY_DEPOSIT_ADDRESS,
+          depositAddress: DUMMY_DEPOSIT_ADDRESS,
+          outcome: 'unknown',
+          support: {
+            url: 'https://dummy-help.example/support',
+            summary: `The deposit send of the swidge '${DUMMY_DEPOSIT_ADDRESS}' to '${DUMMY_DEPOSIT_ADDRESS}' failed (dummy-timeout) without telling whether it was broadcast.`,
+            ids: { swidgeId: DUMMY_DEPOSIT_ADDRESS, depositAddress: DUMMY_DEPOSIT_ADDRESS, correlationIds: [LIVE_CORRELATION_ID], quoteCorrelationId: LIVE_CORRELATION_ID, ownerId: undefined, txHashes: [], quoteDeadline: DUMMY_QUOTE_DEADLINE, reportedAt: new Date(NOW).toISOString() }
+          }
         })
-        expect(error.supportText()).toContain('Support page: https://dummy-help.example/support')
+        expect(error.supportText()).toBe([
+          'NEAR Intents support request (from @defuse-protocol/wdk-protocol-swidge-near-intents)',
+          'Support page: https://dummy-help.example/support',
+          '',
+          `The deposit send of the swidge '${DUMMY_DEPOSIT_ADDRESS}' to '${DUMMY_DEPOSIT_ADDRESS}' failed (dummy-timeout) without telling whether it was broadcast.`,
+          '',
+          `Swidge id: ${DUMMY_DEPOSIT_ADDRESS}`,
+          `Deposit address: ${DUMMY_DEPOSIT_ADDRESS}`,
+          `Quote correlation id: ${LIVE_CORRELATION_ID}`,
+          `Correlation ids: ${LIVE_CORRELATION_ID}`,
+          `Quote issued at: ${new Date(NOW).toISOString()}`,
+          `Quote deadline: ${DUMMY_QUOTE_DEADLINE}`,
+          `Reported at: ${new Date(NOW).toISOString()}`
+        ].join('\n'))
+        expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST))
+        expectEvmTokenDeposit(DUMMY_DEPOSIT_ADDRESS)
       })
 
       test('should give no support path to a deposit the wallet reports as not made', async () => {
@@ -2275,9 +2323,18 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         const error = await protocol.swidge(EXACT_IN).catch(e => e)
 
-        expect(error).toMatchObject({ reason: 'DEPOSIT_SEND_FAILED', id: DUMMY_DEPOSIT_ADDRESS })
+        expect(error).toBeInstanceOf(SwidgeError)
+        expect(error).toMatchObject({
+          reason: 'DEPOSIT_SEND_FAILED',
+          message: `The wallet failed to send the deposit to '${DUMMY_DEPOSIT_ADDRESS}' (dummy-transfer-failed).${NOT_SENT_SUFFIX}`,
+          id: DUMMY_DEPOSIT_ADDRESS,
+          depositAddress: DUMMY_DEPOSIT_ADDRESS
+        })
         expect(error.outcome).toBeUndefined()
         expect(error.support).toBeUndefined()
+        expect(error.supportText).toBeUndefined()
+        expectFetchCalls(tokensCall(), quoteCall(LIVE_REQUEST))
+        expectEvmTokenDeposit(DUMMY_DEPOSIT_ADDRESS)
       })
 
       test('should throw ProviderError DEPOSIT_OUTCOME_UNKNOWN with the swidge id for a frozen declared error of the deposit send', async () => {
