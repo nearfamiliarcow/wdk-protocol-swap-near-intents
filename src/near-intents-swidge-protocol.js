@@ -105,7 +105,7 @@ import { getChainInfo, getDefaultDeadlineMs, isSourceChainFamily } from './chain
 import { MS_PER_SECOND, BPS_PER_UNIT } from './constants.js'
 import { correlationIdOf, errorMessage, findOptional, impliedSwapType, sleep, toIntegerOption } from './utils.js'
 import { decodeSwidgeId, encodeSwidgeId } from './swidge-id.js'
-import { supportHint, supportIds, withSupport } from './support.js'
+import { resolveSupportUrl, supportHint, supportIds, withSupport } from './support.js'
 import { resolveListedChain, resolveSourceChain } from './source-chain.js'
 import { checkBalances, computeMaxAmount, estimateNetworkFee, precheckBalance } from './balances.js'
 import {
@@ -264,6 +264,7 @@ import {
  * @property {number} [maxQuoteAgeMs] - The max. age of a live quote when its deposit is sent or, for a spend from the NEAR Confidential Balance, when its intent is signed, in ms, a positive integer (default: 120000).
  * @property {number} [maxAmountFeeMultiplier] - The multiple of the network fee estimate a max. send keeps for gas, from 1 to 100 (default: 1.5).
  * @property {NearIntentsConfidentialBalanceConfig} [confidentialBalance] - The settings of the account's NEAR Confidential Balance session (default: the default of each setting).
+ * @property {string} [supportUrl] - The support page every uncertain outcome points to ('support.url', 'supportText()' and the error messages), an https url without credentials, e.g. the app's own help page (default: 'https://near.com/support').
  * @see https://docs.near-intents.org/integration/distribution-channels/1click-api/authentication
  */
 
@@ -962,6 +963,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'fetch' is not set and the runtime has no global fetch.
    * @throws {ValueError} If 'baseUrl' is not a valid http(s) url.
    * @throws {ValueError} If 'baseUrl' contains credentials.
+   * @throws {ValueError} If 'supportUrl' is not a valid https url.
+   * @throws {ValueError} If 'supportUrl' contains credentials.
    * @throws {ValueError} If 'timeoutMs', 'retries' or 'retryDelayMs' is not a non-negative integer.
    * @throws {ValueError} If 'appName' has no valid characters.
    * @throws {ValueError} If an 'appFees' recipient is blank.
@@ -994,6 +997,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'fetch' is not set and the runtime has no global fetch.
    * @throws {ValueError} If 'baseUrl' is not a valid http(s) url.
    * @throws {ValueError} If 'baseUrl' contains credentials.
+   * @throws {ValueError} If 'supportUrl' is not a valid https url.
+   * @throws {ValueError} If 'supportUrl' contains credentials.
    * @throws {ValueError} If 'timeoutMs', 'retries' or 'retryDelayMs' is not a non-negative integer.
    * @throws {ValueError} If 'appName' has no valid characters.
    * @throws {ValueError} If an 'appFees' recipient is blank.
@@ -1026,6 +1031,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'fetch' is not set and the runtime has no global fetch.
    * @throws {ValueError} If 'baseUrl' is not a valid http(s) url.
    * @throws {ValueError} If 'baseUrl' contains credentials.
+   * @throws {ValueError} If 'supportUrl' is not a valid https url.
+   * @throws {ValueError} If 'supportUrl' contains credentials.
    * @throws {ValueError} If 'timeoutMs', 'retries' or 'retryDelayMs' is not a non-negative integer.
    * @throws {ValueError} If 'appName' has no valid characters.
    * @throws {ValueError} If an 'appFees' recipient is blank.
@@ -1149,6 +1156,15 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
      * @type {SourceChainCache}
      */
     this._sourceChainCache = {}
+
+    /**
+     * The support page every uncertain outcome points to: the 'supportUrl' option, else the NEAR
+     * Intents support page.
+     *
+     * @private
+     * @type {string}
+     */
+    this._supportUrl = resolveSupportUrl(config.supportUrl)
 
     validateConfidentialBalanceConfig(config.confidentialBalance)
   }
@@ -1367,12 +1383,12 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ConfidentialSwapError} If 'fromConfidentialBalance' is set and 1Click rejects the signed intent before publishing it, with HTTP 400, 401 or 422 (e.g. 'Signed intent simulation failed') (reason CONFIDENTIAL_SUBMIT_REJECTED, 'outcome' 'rejected'): it was not executed and will not execute, nothing was spent, and a new quote is safe. The error has the IntentErrorDetails ('outcome', 'id', 'depositAddress', 'intentDeadline', 'quoteResponse' and 'confidentialBalanceBefore') and the 1Click 'status', 'apiMessage' and 'correlationId'; waitForConfidentialSettlement(error) confirms it with one balance read ('NOT_EXECUTED').
    * @throws {QuoteExpiredError} If the quote is past its deadline or older than 'maxQuoteAgeMs'; request a new quote.
    * @throws {QuoteAlreadyUsedError} If a deposit was already sent to the quote's deposit address in this process.
-   * @throws {ProviderError} If 'fromConfidentialBalance' is set and the submission of the signed intent fails in a way that does not tell whether 1Click executed it: a timeout, a network error, a 5xx or any HTTP status other than 400, 401 and 422, or a malformed answer (reason INTENT_OUTCOME_UNKNOWN, 'outcome' 'unknown'); the error has the IntentErrorDetails ('outcome', 'id', 'depositAddress', 'intentDeadline', 'correlationId', 'quoteResponse', 'confidentialBalanceBefore', 'support' and 'supportText()'); 1Click may still execute the intent until 'intentDeadline', so check again (waitForConfidentialSettlement(error); with the owner signed in, getSwidgeStatus) before a new quote, and if it stays unresolved open a ticket at https://near.com/support with error.supportText().
+   * @throws {ProviderError} If 'fromConfidentialBalance' is set and the submission of the signed intent fails in a way that does not tell whether 1Click executed it: a timeout, a network error, a 5xx or any HTTP status other than 400, 401 and 422, or a malformed answer (reason INTENT_OUTCOME_UNKNOWN, 'outcome' 'unknown'); the error has the IntentErrorDetails ('outcome', 'id', 'depositAddress', 'intentDeadline', 'correlationId', 'quoteResponse', 'confidentialBalanceBefore', 'support' and 'supportText()'); 1Click may still execute the intent until 'intentDeadline', so check again (waitForConfidentialSettlement(error); with the owner signed in, getSwidgeStatus) before a new quote, and if it stays unresolved open a ticket at the support page ('supportUrl', default https://near.com/support) with error.supportText().
    * @throws {ProviderError} If 'fromConfidentialBalance' is set and the wallet fails to sign the intent, or returns a signature in an unexpected format (reason INTENT_SIGN_FAILED); nothing was submitted.
    * @throws {ProviderError} If 'fromConfidentialBalance' is set with 'cacheSession' false and without 'nonceSalt', and the current salt of intents.near cannot be read from the NEAR RPC for the sign-in (reason NONCE_SALT_READ_FAILED); nothing is signed or quoted.
    * @throws {ProviderError} If the 1Click API (or the quote provider) fails.
    * @throws {ProviderError} If an EVM account's provider fails to return its chain id (reason CHAIN_ID_READ_FAILED).
-   * @throws {ProviderError} If the deposit send fails with an error that does not tell whether it was broadcast, or with a wallet error that cannot carry 'id' and 'depositAddress' (reason DEPOSIT_OUTCOME_UNKNOWN); the error has the DepositErrorDetails ('id', 'depositAddress', 'outcome' 'unknown', 'support' and 'supportText()'), check getSwidgeStatus before a new quote, and if it stays unresolved open a ticket at https://near.com/support with error.supportText(). A wallet ProviderError of the deposit send passes through with the same details.
+   * @throws {ProviderError} If the deposit send fails with an error that does not tell whether it was broadcast, or with a wallet error that cannot carry 'id' and 'depositAddress' (reason DEPOSIT_OUTCOME_UNKNOWN); the error has the DepositErrorDetails ('id', 'depositAddress', 'outcome' 'unknown', 'support' and 'supportText()'), check getSwidgeStatus before a new quote, and if it stays unresolved open a ticket at the support page ('supportUrl', default https://near.com/support) with error.supportText(). A wallet ProviderError of the deposit send passes through with the same details.
    * @throws {ProviderRequiredError} If the wallet account is not connected to a provider (the wallet's error, passed through unchanged).
    * @throws {SwidgeError} If the swidge fails with an error: the quoted minimum output is below 'minAmountOut' (COULD_NOT_MET_THRESHOLD), the token balance does not cover the input (INSUFFICIENT_TOKEN_BALANCE), the native balance does not cover the input and gas (INSUFFICIENT_BALANCE), a wallet policy denies a wallet call (POLICY_VIOLATION), or the wallet fails a fee estimate or the deposit send with a transaction or transfer error (NETWORK_FEE_ESTIMATE_FAILED, DEPOSIT_SEND_FAILED). The wallet's error is the 'cause'; an error of the deposit send has the DepositErrorDetails ('id' and 'depositAddress').
    * @throws {SwidgeError} If 'fromConfidentialBalance' and 'fromTokenAmount' are set and the fresh read of the NEAR Confidential Balance holds less than the input of 'fromToken' (reason INSUFFICIENT_TOKEN_BALANCE); nothing is quoted or signed.
@@ -1445,7 +1461,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     try {
       deposit = await this._sendDeposit(context, depositAddress, depositMemo, amountIn)
     } catch (error) {
-      throw wrapSendError(error, { native: isNativeToken(context.originToken), id: depositId, depositAddress, quoteResponse: response }, SWIDGE_CONTRACT)
+      throw wrapSendError(error, { native: isNativeToken(context.originToken), id: depositId, depositAddress, quoteResponse: response, supportUrl: this._supportUrl }, SWIDGE_CONTRACT)
     }
     const hash = typeof deposit?.hash === 'string' && deposit.hash !== '' ? deposit.hash : undefined
     const chainHash = profile.hashType === 'transaction' ? hash : undefined
@@ -1585,7 +1601,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If the id is empty or blank.
    * @throws {ValueError} If the id has a memo separator with an empty address or memo.
    * @throws {ValueError} If 'intervalMs', 'timeoutMs' or 'notFoundGraceMs' is not a non-negative integer.
-   * @throws {TimeoutError} If the swidge is not final after 'timeoutMs'; the error has 'support' and 'supportText()' (check again, then open a ticket at https://near.com/support).
+   * @throws {TimeoutError} If the swidge is not final after 'timeoutMs'; the error has 'support' and 'supportText()' (check again, then open a ticket at the support page, 'supportUrl').
    * @throws {NoSuchElementError} If 1Click still does not know the id after 'notFoundGraceMs'.
    * @throws {NoSuchElementError} At once if 1Click gives no status for a shield or spend of a NEAR Confidential Balance (a ConfidentialStatusUnavailableError, as getSwidgeStatus throws it). The wait never signs: a session near its expiry or refused once is renewed with its refresh token; when none can be had without a signature, the error has 'reauth', 'progress' (the last status read) and 'resume' (call ensureConfidentialSession on that account, then waitForCompletion(...resume.args)), or use waitForConfidentialSettlement.
    * @throws {ProviderError} If the 1Click API fails with a non-transient error.
@@ -1644,14 +1660,14 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       const remaining = timeoutMs - (Date.now() - start)
       if (remaining <= 0) {
         const summary = `The swidge '${id}' did not complete within ${timeoutMs} ms${status ? ` (last status: ${status.status})` : ''}.`
-        const timeout = new TimeoutError(`${summary}${supportHint(`getSwidgeStatus('${id}') or waitForCompletion('${id}')`, 'error')}`)
+        const timeout = new TimeoutError(`${summary}${supportHint(`getSwidgeStatus('${id}') or waitForCompletion('${id}')`, 'error', this._supportUrl)}`)
         throw withSupport(timeout, summary, supportIds({
           id,
           correlationIds: [lastStatus?.correlationId],
           txHashes: lastStatus?.transactions?.map(tx => tx.hash) ?? [],
           rawStatus: lastStatus?.rawStatus,
           statusUpdatedAt: lastStatus?.updatedAt
-        }, Date.now()))
+        }, Date.now()), this._supportUrl)
       }
 
       if (await sleep(Math.min(intervalMs, remaining), signal)) throw aborted()
@@ -1666,7 +1682,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * module derives it from the deadline ('rawStatus' stays PENDING_DEPOSIT). INCOMPLETE_DEPOSIT
    * maps to 'action-required' with the shortfall and deadline; SUCCESS to 'completed'; REFUNDED
    * to 'refunded' (with 'refundedAmount' and 'refundReason' when 1Click gives them); FAILED to
-   * 'failed', with 'support' and 'supportText()' for a ticket at https://near.com/support; unknown
+   * 'failed', with 'support' and 'supportText()' for a ticket at the support page ('supportUrl'); unknown
    * statuses to 'pending' (never final).
    *
    * For the shields and spends of a NEAR Confidential Balance (an id this process quoted as one,
@@ -1751,7 +1767,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
 
     const chains = await this._statusChains(options, response.quoteResponse?.quoteRequest)
 
-    return toStatusResult(response, { depositAddress, depositMemo, fromChain: chains.from, toChain: chains.to }, Date.now())
+    return toStatusResult(response, { depositAddress, depositMemo, fromChain: chains.from, toChain: chains.to, supportUrl: this._supportUrl }, Date.now())
   }
 
   /**
@@ -2259,7 +2275,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       correlationIds: [target.correlationId],
       intentHashes: [target.intentHash],
       intentDeadline: target.intentDeadline
-    }, Date.now()))
+    }, Date.now()), this._supportUrl)
   }
 
   /**
@@ -2639,7 +2655,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     this._checkQuoteFreshness(response, receivedAt)
     // A failed submission carries the quote and this snapshot, so waitForConfidentialSettlement(error) works.
     const confidentialBalanceBefore = balanceSnapshot(entries, [originToken.assetId, response.quoteRequest.destinationAsset])
-    const submitted = await submitSpendIntent(this._client, account, owner, intent, depositAddress, { quoteResponse: response, confidentialBalanceBefore })
+    const submitted = await submitSpendIntent(this._client, account, owner, intent, depositAddress, { quoteResponse: response, confidentialBalanceBefore }, this._supportUrl)
 
     return {
       id: depositAddress,

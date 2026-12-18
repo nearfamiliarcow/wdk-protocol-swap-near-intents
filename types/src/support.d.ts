@@ -14,7 +14,7 @@
 
 /**
  * The NEAR Intents support page: the "Contact support" link of near.com (read 2026-12-18). The
- * NEAR Intents docs name no support page of their own.
+ * NEAR Intents docs name no support page of their own. The default of the 'supportUrl' option.
  */
 export const NEAR_INTENTS_SUPPORT_URL: 'https://near.com/support'
 
@@ -55,7 +55,7 @@ export type SupportIds = {
 
 /** What to give NEAR Intents support about an uncertain outcome. */
 export type SupportInfo = {
-  /** The support page to open a ticket at: 'https://near.com/support'. */
+  /** The support page to open a ticket at: the 'supportUrl' option (default: 'https://near.com/support'). */
   url: string
   /** What happened, in one sentence. */
   summary: string

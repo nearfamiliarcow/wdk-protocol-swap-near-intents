@@ -116,6 +116,7 @@ Every option is optional.
 | `timeoutMs` | `15000` | Timeout of each request. Quotes add `quoteWaitingTimeMs`. |
 | `retries`, `retryDelayMs` | `2`, `300` | Retries with backoff for GET requests. Quotes and deposit reports are never retried. |
 | `tokenCacheTtlMs` | 10 min | How long the 1Click token list is cached. |
+| `supportUrl` | `https://near.com/support` | The support page every uncertain outcome points to: `support.url`, `supportText()` and the error messages (see "When something is uncertain"). An https url without credentials, for example your app's help page that forwards tickets to NEAR Intents support; anything else throws `ValueError`. |
 | `confidentialBalance` | see "NEAR Confidential Balance" | NEAR Confidential Balance settings: `sessionDeadlineMs` (1 to 3600000 ms, default 300000), `nonceSalt` (8 hex characters, default: the current salt read from `intents.near`), `nearRpcUrl` (an https url or a list of 1 to 5, default `['https://rpc.fastnear.com', 'https://rpc.mainnet.near.org']`), `cacheSession` (default `true`), `maxIntentLifetimeMs` (1 to 345600000 ms, default 345600000, 96 h), `verifyingContracts` (default `['intents.near', 'intents.far']`, not empty). A value out of range throws `ValueError`. |
 
 Options of `quoteSwidge` and `swidge`: `fromToken`, `toToken`, `toChain` (default: the source chain), `fromTokenAmount` (exact-in) or `toTokenAmount` (exact-out), `recipient`, `refundAddress`, `slippage`, `minAmountOut`. NEAR Intents adds `fromChain`, `swapType`, `confidential` and `useMaxAmount`, plus `toConfidentialBalance`, `fromConfidentialBalance`, `allowUnchecksummedRecipient` (NEAR Confidential Balance) and `toIntentsBalance` (not supported, throws). A token is `'native'`, a contract address, or a 1Click asset id. The second argument of `swidge` takes only the fee caps.
@@ -1103,7 +1104,7 @@ Some outcomes the module cannot settle on its own. Each of them carries a suppor
 | `TimeoutError` from `waitForCompletion` | The swidge was not final in time. |
 | `TIMEOUT` (or `unexpectedAfterRejection`) from `waitForConfidentialSettlement` | The balance did not show the change in time (or moved after a rejection). |
 
-Each has `support` (`{ url, summary, ids }`) and `supportText()`, a plain ticket body. `support.url` is `https://near.com/support` (also exported as `NEAR_INTENTS_SUPPORT_URL`), the "Contact support" page of near.com. `ids` holds what support needs to find the operation: the swidge id, deposit address and memo, the correlation ids (the quote's first), the owner id of a shield or spend, intent and transaction hashes, the last 1Click status, and the quote, intent and report times. Never an API key, an access token, a signature or a balance.
+Each has `support` (`{ url, summary, ids }`) and `supportText()`, a plain ticket body. `support.url` is the `supportUrl` option, by default `https://near.com/support` (also exported as `NEAR_INTENTS_SUPPORT_URL`), the "Contact support" page of near.com; the error messages and `supportText()` name the same url. `ids` holds what support needs to find the operation: the swidge id, deposit address and memo, the correlation ids (the quote's first), the owner id of a shield or spend, intent and transaction hashes, the last 1Click status, and the quote, intent and report times. Never an API key, an access token, a signature or a balance.
 
 What to do, in this order:
 
@@ -1115,6 +1116,7 @@ What to do, in this order:
 
 ```text
 NEAR Intents support request (from @defuse-protocol/wdk-protocol-swidge-near-intents)
+Support page: https://near.com/support
 
 The submission of the signed intent of the NEAR Confidential Balance spend '<deposit address>' failed (...): 1Click may have executed it, or may still execute it until its deadline 2026-12-21T12:30:00.000Z.
 

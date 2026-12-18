@@ -175,6 +175,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(result.support.url).toBe(NEAR_INTENTS_SUPPORT_URL)
         expect(result.supportText()).toBe([
           'NEAR Intents support request (from @defuse-protocol/wdk-protocol-swidge-near-intents)',
+          'Support page: https://near.com/support',
           '',
           `1Click reports the swidge '${DEPOSIT_ADDRESS}' as FAILED.`,
           '',
@@ -191,6 +192,19 @@ describe('NearIntentsSwidgeProtocol', () => {
         ].join('\n'))
         // supportText is not enumerable: spreads and serialisation see only the data.
         expect(Object.keys(result)).not.toContain('supportText')
+      })
+
+      test("should point the support path of a failed status to the configured 'supportUrl'", async () => {
+        routeFetch(fetchMock, { status: () => statusResponse('FAILED') })
+        const protocol = createProtocol({ supportUrl: 'https://dummy-help.example/support' })
+
+        const result = await protocol.getSwidgeStatus(DEPOSIT_ADDRESS, CHAIN_HINTS)
+
+        expect(result.support.url).toBe('https://dummy-help.example/support')
+        expect(result.supportText().split('\n').slice(0, 2)).toEqual([
+          'NEAR Intents support request (from @defuse-protocol/wdk-protocol-swidge-near-intents)',
+          'Support page: https://dummy-help.example/support'
+        ])
       })
 
       test('should never put the quote signature into the support ids or the ticket text', async () => {
@@ -1059,6 +1073,23 @@ describe('NearIntentsSwidgeProtocol', () => {
         })
         expect(error.supportText()).toContain('Last 1Click status: PROCESSING')
         expectGetCalls(STATUS_URL, STATUS_URL)
+      })
+
+      test("should name the configured 'supportUrl' in the TimeoutError's message, support and ticket", async () => {
+        routeFetch(fetchMock, {
+          status: () => {
+            jest.setSystemTime(NOW + 20)
+            return statusResponse('PROCESSING')
+          }
+        })
+        const protocol = createProtocol({ supportUrl: 'https://dummy-help.example/support' })
+
+        const error = await protocol.waitForCompletion(DEPOSIT_ADDRESS, { intervalMs: 1, timeoutMs: 20, statusOptions: CHAIN_HINTS }).catch(e => e)
+
+        expect(error).toBeInstanceOf(TimeoutError)
+        expect(error.message).toBe(`The swidge '${DEPOSIT_ADDRESS}' did not complete within 20 ms (last status: pending). Check again with getSwidgeStatus('${DEPOSIT_ADDRESS}') or waitForCompletion('${DEPOSIT_ADDRESS}'); if it is still unresolved, open a ticket at https://dummy-help.example/support with the text of error.supportText().`)
+        expect(error.support.url).toBe('https://dummy-help.example/support')
+        expect(error.supportText()).toContain('Support page: https://dummy-help.example/support')
       })
 
       test('should throw TimeoutError without a last status when the last poll failed', async () => {

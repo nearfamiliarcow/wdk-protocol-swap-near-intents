@@ -107,7 +107,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         `"_config":{"baseUrl":"${DUMMY_PROXY_URL}","quoteSigningPublicKey":"${TEST_SIGNING_PUBLIC_KEY}","retryDelayMs":0},` +
         `"_client":{"baseUrl":"${DUMMY_PROXY_URL}","timeoutMs":15000,"retries":2,"retryDelayMs":0},` +
         '"_referral":"tether-wdk","_authenticated":true,"_feeCaps":{},' +
-        `"_quoteSigningPublicKey":"${TEST_SIGNING_PUBLIC_KEY}","_sourceChainCache":{}}`)
+        `"_quoteSigningPublicKey":"${TEST_SIGNING_PUBLIC_KEY}","_sourceChainCache":{},"_supportUrl":"https://near.com/support"}`)
     })
 
     test.each([
@@ -137,6 +137,10 @@ describe('NearIntentsSwidgeProtocol', () => {
       ['baseUrl is not http(s)', { baseUrl: 'ftp://dummy-proxy.example' }, "The 'baseUrl' option must be a valid http(s) url."],
       ['baseUrl has credentials', { baseUrl: 'https://dummy-user:dummy-password@dummy-proxy.example' }, "The 'baseUrl' option must not contain credentials."],
       ['baseUrl has a user name only', { baseUrl: 'https://dummy-user@dummy-proxy.example' }, "The 'baseUrl' option must not contain credentials."],
+      ['supportUrl is not a url', { supportUrl: 'dummy-url' }, "The 'supportUrl' option must be a valid https url."],
+      ['supportUrl is http', { supportUrl: 'http://dummy-help.example/support' }, "The 'supportUrl' option must be a valid https url."],
+      ['supportUrl has credentials', { supportUrl: 'https://dummy-user:dummy-password@dummy-help.example/support' }, "The 'supportUrl' option must not contain credentials."],
+      ['supportUrl has a user name only', { supportUrl: 'https://dummy-user@dummy-help.example/support' }, "The 'supportUrl' option must not contain credentials."],
       ['timeoutMs is negative', { timeoutMs: -1 }, "The 'timeoutMs' option must be a non-negative integer."],
       ['timeoutMs is not an integer', { timeoutMs: 1.5 }, "The 'timeoutMs' option must be a non-negative integer."],
       ['retries is negative', { retries: -1 }, "The 'retries' option must be a non-negative integer."],

@@ -1251,6 +1251,18 @@ describe('NearIntentsSwidgeProtocol', () => {
         expectOnlyBalanceReads(1)
       })
 
+      test("should point the support path of a TIMEOUT to the configured 'supportUrl'", async () => {
+        const { deposit } = await shieldDeposit(UNCHANGED)
+        const account = evmOwner()
+        await signIn(account)
+        const protocol = createProtocol(account, { supportUrl: 'https://dummy-help.example/support' })
+
+        const outcome = await protocol.waitForConfidentialSettlement(deposit, { before: BEFORE, timeoutMs: 0 })
+
+        expect(outcome).toMatchObject({ status: 'TIMEOUT', support: { url: 'https://dummy-help.example/support' } })
+        expect(outcome.supportText()).toContain('Support page: https://dummy-help.example/support')
+      })
+
       test('should time out after timeoutMs with the last read, without resending anything', async () => {
         const { protocol, deposit } = await shieldDeposit(UNCHANGED)
         const unchanged = balanceReads(UNCHANGED)

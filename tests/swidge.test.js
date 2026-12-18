@@ -2248,6 +2248,24 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(error).toMatchObject({ reason: 'REQUEST_TIMEOUT', id: DUMMY_DEPOSIT_ADDRESS, outcome: 'unknown', support: { url: 'https://near.com/support' } })
       })
 
+      test("should name the configured 'supportUrl' in a DEPOSIT_OUTCOME_UNKNOWN message, support and ticket", async () => {
+        const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
+        stubEvmTokenAccount()
+        transferMock.mockRejectedValue(new Error('dummy-timeout'))
+        stubQuote(DUMMY_DEPOSIT_ADDRESS)
+        const protocol = createProtocol(new WalletAccountEvm(), { supportUrl: 'https://dummy-help.example/support' })
+
+        const error = await protocol.swidge(EXACT_IN).catch(e => e)
+
+        expect(error).toBeInstanceOf(ProviderError)
+        expect(error).toMatchObject({
+          reason: 'DEPOSIT_OUTCOME_UNKNOWN',
+          message: `The wallet failed to send the deposit to '${DUMMY_DEPOSIT_ADDRESS}' (dummy-timeout).${SEND_SUFFIX(DUMMY_DEPOSIT_ADDRESS).replace('https://near.com/support', 'https://dummy-help.example/support')}`,
+          support: { url: 'https://dummy-help.example/support' }
+        })
+        expect(error.supportText()).toContain('Support page: https://dummy-help.example/support')
+      })
+
       test('should give no support path to a deposit the wallet reports as not made', async () => {
         const DUMMY_DEPOSIT_ADDRESS = nextDepositAddress()
         stubEvmTokenAccount()

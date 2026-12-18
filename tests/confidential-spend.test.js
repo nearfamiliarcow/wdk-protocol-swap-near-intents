@@ -807,7 +807,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         `"_config":{"baseUrl":"${DUMMY_PROXY_URL}","quoteSigningPublicKey":"${TEST_SIGNING_PUBLIC_KEY}","retryDelayMs":0,"tokenCacheTtlMs":0},` +
         `"_client":{"baseUrl":"${DUMMY_PROXY_URL}","timeoutMs":15000,"retries":2,"retryDelayMs":0},` +
         '"_referral":"tether-wdk","_authenticated":true,"_feeCaps":{},' +
-        `"_quoteSigningPublicKey":"${TEST_SIGNING_PUBLIC_KEY}","_sourceChainCache":{}}`)
+        `"_quoteSigningPublicKey":"${TEST_SIGNING_PUBLIC_KEY}","_sourceChainCache":{},"_supportUrl":"https://near.com/support"}`)
     })
 
     describe('the payload verifier', () => {
@@ -1661,6 +1661,19 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(error.cause).toBeInstanceOf(OneClickApiError)
         expect(error.cause).toMatchObject({ reason: 'REQUEST_TIMEOUT', path: '/v0/submit-intent' })
         expect(postedBodies(fetchMock, '/v0/submit-intent')).toHaveLength(1)
+      })
+
+      test("should name the configured 'supportUrl' in an INTENT_OUTCOME_UNKNOWN message, support and ticket", async () => {
+        routeSpend({ submitIntent: () => jsonResponse({ message: 'dummy-internal-error' }, 500) })
+        const protocol = createProtocol(await signedInOwner(), { supportUrl: 'https://dummy-help.example/support' })
+
+        const error = await expectSettledRejection(protocol.swidge(WITHDRAW), ProviderError, () => ({
+          reason: 'INTENT_OUTCOME_UNKNOWN',
+          message: unknownMessage('1Click API POST /v0/submit-intent failed with HTTP 500: dummy-internal-error.').replace('https://near.com/support', 'https://dummy-help.example/support'),
+          support: { url: 'https://dummy-help.example/support' }
+        }))
+
+        expect(error.supportText()).toContain('Support page: https://dummy-help.example/support')
       })
 
       // Never a rejection on 5xx: the server may have published the intent before it failed.

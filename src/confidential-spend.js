@@ -566,9 +566,10 @@ export async function generateSpendIntent (client, owner, response, depositAddre
  * @internal
  * @param {OneClickApiError | OneClickRequestError} error - The error of POST /v0/submit-intent.
  * @param {Omit<IntentErrorDetails, 'outcome'>} details - The spend's id, deposit address, intent deadline, correlation id, quote and balance read before it.
+ * @param {string} supportUrl - The support page of an unknown outcome: the resolved 'supportUrl' option.
  * @returns {Error & IntentErrorDetails} The error to throw.
  */
-export function mapSubmitError (error, details) {
+export function mapSubmitError (error, details, supportUrl) {
   const status = error.status ?? 0
   const { id, depositAddress, intentDeadline, quoteResponse, confidentialBalanceBefore } = details
   const spend = { id, depositAddress, intentDeadline, quoteResponse, confidentialBalanceBefore }
@@ -589,11 +590,11 @@ export function mapSubmitError (error, details) {
   const correlationId = error.correlationId ?? details.correlationId
   const summary = `The submission of the signed intent of the NEAR Confidential Balance spend '${id}' failed (${errorMessage(error)}): 1Click may have executed it, or may still execute it until its deadline ${intentDeadline}.`
   const checks = `waitForConfidentialSettlement(error) or getSwidgeStatus('${id}') (with the owner signed in)`
-  const unknown = new ProviderError(`${summary} Do not request a new quote before the outcome is known: a second spend can execute next to the first. The quote is marked used.${supportHint(checks, 'error')}`, {
+  const unknown = new ProviderError(`${summary} Do not request a new quote before the outcome is known: a second spend can execute next to the first. The quote is marked used.${supportHint(checks, 'error', supportUrl)}`, {
     reason: NearIntentsErrorReason.INTENT_OUTCOME_UNKNOWN, cause: error
   })
   const ids = supportIds({ id, quoteResponse, correlationIds: [details.correlationId, error.correlationId], intentDeadline }, Date.now())
-  return withSupport(Object.assign(unknown, spend, { correlationId, outcome: /** @type {const} */ ('unknown') }), summary, ids)
+  return withSupport(Object.assign(unknown, spend, { correlationId, outcome: /** @type {const} */ ('unknown') }), summary, ids, supportUrl)
 }
 
 /**
@@ -607,6 +608,7 @@ export function mapSubmitError (error, details) {
  * @param {VerifiedSpendIntent} intent - The verified payload and the correlation id of its generation.
  * @param {string} depositAddress - The quote's deposit address, also the spend's id.
  * @param {Pick<IntentErrorDetails, 'quoteResponse' | 'confidentialBalanceBefore'>} spend - The spend's verified quote and the balance read before it, set on a submission error.
+ * @param {string} supportUrl - The support page of an unknown outcome: the resolved 'supportUrl' option.
  * @returns {Promise<SubmittedSpend>} The intent hash and the correlation id.
  * @throws {DisposalError} If the account has been disposed: checked before signing, or the wallet's error passed through unchanged.
  * @throws {SwidgeError} If a wallet policy denies the signature (reason POLICY_VIOLATION).
@@ -614,7 +616,7 @@ export function mapSubmitError (error, details) {
  * @throws {ConfidentialSwapError} If 1Click rejects the signed intent with HTTP 400, 401 or 422 (reason CONFIDENTIAL_SUBMIT_REJECTED, 'outcome' 'rejected', 'rejectedBy' 'auth' for 401, else 'intent'): not executed, nothing spent.
  * @throws {ProviderError} If the submission fails otherwise (reason INTENT_OUTCOME_UNKNOWN, 'outcome' 'unknown', with the support path).
  */
-export async function submitSpendIntent (client, account, owner, intent, depositAddress, spend) {
+export async function submitSpendIntent (client, account, owner, intent, depositAddress, spend, supportUrl) {
   if (dropIfDisposed(account)) {
     throw new DisposalError('The account has been disposed. Nothing was signed.')
   }
@@ -627,7 +629,7 @@ export async function submitSpendIntent (client, account, owner, intent, deposit
   } catch (error) {
     // The client throws only its own errors (transport failures included); anything else is a bug.
     if (!(error instanceof OneClickApiError || error instanceof OneClickRequestError)) throw error
-    throw mapSubmitError(error, { id: depositAddress, depositAddress, intentDeadline: intent.deadline, correlationId: intent.correlationId, ...spend })
+    throw mapSubmitError(error, { id: depositAddress, depositAddress, intentDeadline: intent.deadline, correlationId: intent.correlationId, ...spend }, supportUrl)
   }
 
   return { intentHash: submitted.intentHash, correlationId: submitted.correlationId ?? intent.correlationId }

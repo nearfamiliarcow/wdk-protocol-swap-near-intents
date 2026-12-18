@@ -741,7 +741,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       expect(JSON.stringify(protocol)).toBe('{"_account":{"disposed":false},"_config":{"retryDelayMs":0},' +
         `"_client":{"baseUrl":"${DEFAULT_BASE_URL}","timeoutMs":15000,"retries":2,"retryDelayMs":0},` +
         '"_referral":"tether-wdk","_authenticated":false,"_feeCaps":{},' +
-        `"_quoteSigningPublicKey":"${DEFAULT_QUOTE_SIGNING_PUBLIC_KEY}","_sourceChainCache":{}}`)
+        `"_quoteSigningPublicKey":"${DEFAULT_QUOTE_SIGNING_PUBLIC_KEY}","_sourceChainCache":{},"_supportUrl":"https://near.com/support"}`)
     })
 
     test('should throw an AccountRequiredError for a read-only account, with zero requests', async () => {
@@ -1103,7 +1103,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         `"_config":{"retryDelayMs":0,"baseUrl":"${OTHER_PROXY_URL}"},` +
         `"_client":{"baseUrl":"${OTHER_PROXY_URL}","timeoutMs":15000,"retries":2,"retryDelayMs":0},` +
         '"_referral":"tether-wdk","_authenticated":true,"_feeCaps":{},' +
-        `"_quoteSigningPublicKey":"${DEFAULT_QUOTE_SIGNING_PUBLIC_KEY}","_sourceChainCache":{}}`)
+        `"_quoteSigningPublicKey":"${DEFAULT_QUOTE_SIGNING_PUBLIC_KEY}","_sourceChainCache":{},"_supportUrl":"https://near.com/support"}`)
     })
 
     test("should return only the entries with source 'private', and an empty list for an empty balance", async () => {

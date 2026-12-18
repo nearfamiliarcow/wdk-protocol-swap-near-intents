@@ -19,15 +19,31 @@
 // access token, a quote or intent signature, or a balance. The module never sends anything to
 // support itself.
 
-import { asRecord } from './utils.js'
+import { asRecord, parseServiceUrl } from './utils.js'
 
 /** @typedef {import('./near-intents-swidge-protocol.js').OneClickQuoteResponse} OneClickQuoteResponse */
 
 /**
  * The NEAR Intents support page: the "Contact support" link of near.com (read 2026-12-18). The
- * NEAR Intents docs name no support page of their own.
+ * NEAR Intents docs name no support page of their own. The default of the 'supportUrl' option.
  */
 export const NEAR_INTENTS_SUPPORT_URL = 'https://near.com/support'
+
+/**
+ * Returns the support page of the 'supportUrl' option: the configured url once it is checked
+ * like the other service urls (https, no credentials), else the NEAR Intents support page.
+ *
+ * @internal
+ * @param {string | undefined} supportUrl - The 'supportUrl' option.
+ * @returns {string} The support page, as configured.
+ * @throws {ValueError} If 'supportUrl' is not a valid https url.
+ * @throws {ValueError} If 'supportUrl' contains credentials.
+ */
+export function resolveSupportUrl (supportUrl) {
+  if (supportUrl === undefined) return NEAR_INTENTS_SUPPORT_URL
+  parseServiceUrl(supportUrl, 'supportUrl', true)
+  return supportUrl
+}
 
 /**
  * The identifiers NEAR Intents support needs to find an operation. Public data only: never an API
@@ -54,7 +70,7 @@ export const NEAR_INTENTS_SUPPORT_URL = 'https://near.com/support'
  * What to give NEAR Intents support about an uncertain outcome.
  *
  * @typedef {Object} SupportInfo
- * @property {string} url - The support page to open a ticket at: 'https://near.com/support'.
+ * @property {string} url - The support page to open a ticket at: the 'supportUrl' option (default: 'https://near.com/support').
  * @property {string} summary - What happened, in one sentence.
  * @property {SupportIds} ids - What support needs to find the operation.
  */
@@ -163,10 +179,10 @@ const LABELS = /** @type {const} */ ([
  *
  * @internal
  * @param {SupportInfo} support - The support information.
- * @returns {string} The ticket body: the summary, then one line per known identifier.
+ * @returns {string} The ticket body: the support page, the summary, then one line per known identifier.
  */
 export function renderSupportText (support) {
-  const lines = ['NEAR Intents support request (from @defuse-protocol/wdk-protocol-swidge-near-intents)', '', support.summary, '']
+  const lines = ['NEAR Intents support request (from @defuse-protocol/wdk-protocol-swidge-near-intents)', `Support page: ${support.url}`, '', support.summary, '']
   for (const [key, label] of LABELS) {
     const value = support.ids[key]
     if (Array.isArray(value) ? value.length > 0 : value !== undefined) {
@@ -185,11 +201,12 @@ export function renderSupportText (support) {
  * @param {T} target - The error or result.
  * @param {string} summary - What happened, in one sentence.
  * @param {SupportIds} ids - The identifiers of the operation.
+ * @param {string} url - The support page: the resolved 'supportUrl' option.
  * @returns {T & SupportDetails} The target, with the support path set.
  */
-export function withSupport (target, summary, ids) {
+export function withSupport (target, summary, ids, url) {
   /** @type {SupportInfo} */
-  const support = { url: NEAR_INTENTS_SUPPORT_URL, summary, ids }
+  const support = { url, summary, ids }
   Object.defineProperty(target, 'support', { value: support, enumerable: true, writable: true, configurable: true })
   Object.defineProperty(target, 'supportText', { value: () => renderSupportText(support), enumerable: false, writable: true, configurable: true })
   return /** @type {T & SupportDetails} */ (target)
@@ -201,8 +218,9 @@ export function withSupport (target, summary, ids) {
  * @internal
  * @param {string} checks - How to check again, e.g. "waitForConfidentialSettlement(error) or getSwidgeStatus('<id>')".
  * @param {string} holder - The expression the caller calls supportText on, e.g. 'error'.
+ * @param {string} url - The support page: the resolved 'supportUrl' option.
  * @returns {string} The sentence, with a leading space.
  */
-export function supportHint (checks, holder) {
-  return ` Check again with ${checks}; if it is still unresolved, open a ticket at ${NEAR_INTENTS_SUPPORT_URL} with the text of ${holder}.supportText().`
+export function supportHint (checks, holder, url) {
+  return ` Check again with ${checks}; if it is still unresolved, open a ticket at ${url} with the text of ${holder}.supportText().`
 }

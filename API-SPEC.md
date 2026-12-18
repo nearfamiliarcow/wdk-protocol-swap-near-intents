@@ -331,7 +331,7 @@ Throws:
 |---|---|---|
 | `ValueError` | | The id is empty or blank, or has a memo separator with an empty address or memo. |
 | `ValueError` | | `intervalMs`, `timeoutMs` or `notFoundGraceMs` is not a non-negative integer. |
-| `TimeoutError` | | The swidge is not final after `timeoutMs`. Has `support` and `supportText()`; the message says to check again, then open a ticket at `https://near.com/support`. |
+| `TimeoutError` | | The swidge is not final after `timeoutMs`. Has `support` and `supportText()`; the message says to check again, then open a ticket at the support page (`supportUrl`, default `https://near.com/support`). |
 | `NoSuchElementError` | | 1Click still does not know the id after `notFoundGraceMs`. |
 | `ConfidentialStatusUnavailableError` (a `NoSuchElementError`) | | At once when 1Click gives no status for a shield or spend. The wait never signs; with `reauth` it also has `progress` (the last status) and `resume` (`{ method: 'waitForCompletion', args }`): call `ensureConfidentialSession()` on that account and resume, or use `waitForConfidentialSettlement`. |
 | `OneClickApiError` (a `ProviderError`) | see 6.3 | The 1Click API fails with a non-transient error. |
@@ -434,6 +434,7 @@ Every option is optional. Invalid values throw `ValueError` from the constructor
 | `maxQuoteAgeMs` | `number` | `120000` (2 min) | Max. age of a live quote when its deposit is sent, or when the intent of a spend from the NEAR Confidential Balance is signed. A positive integer. For a spend this, not the intent deadline, protects the quoted price (11.11). |
 | `maxAmountFeeMultiplier` | `number` | `1.5` | The multiple of the network fee estimate a max. send keeps for gas. From 1 to 100. |
 | `confidentialBalance` | `NearIntentsConfidentialBalanceConfig` | every field at its default | The NEAR Confidential Balance settings (section 11.3): `sessionDeadlineMs` (an integer from 1 to 3600000, default 300000), `nonceSalt` (8 hex characters, default: the current salt read from `intents.near`), `nearRpcUrl` (an https url or a list of 1 to 5, default `['https://rpc.fastnear.com', 'https://rpc.mainnet.near.org']`), `cacheSession` (default `true`), `maxIntentLifetimeMs` (an integer from 1 to 345600000, default 345600000), `verifyingContracts` (one or both of `intents.near` and `intents.far`, default both; an empty list throws `ValueError`), `owner` (the one owner of the wallet's balance, from `resolveConfidentialOwner`, section 11.1.1; default: the bound account). |
+| `supportUrl` | `string` | `'https://near.com/support'` | The support page every uncertain outcome points to: `support.url`, `supportText()` and the error messages (section 6.6). An https url without credentials, else `ValueError`. |
 
 ### 4.1 Per-call options
 
@@ -840,7 +841,7 @@ Errors raised after the deposit send started (`SwidgeError` `DEPOSIT_SEND_FAILED
 
 ### 6.6 Support path for uncertain outcomes
 
-Support page: `https://near.com/support` (exported as `NEAR_INTENTS_SUPPORT_URL`), the "Contact support" link of near.com (footer and FAQ, read 2026-12-18; topics include Deposits, Swaps and Withdrawals). The NEAR Intents docs (docs.near-intents.org) name no support page or ticket form; their "Going live" page points integrators to the Telegram community `https://t.me/near_intents`.
+Support page: the config option `supportUrl` (an https url without credentials, checked like `baseUrl` and `nearRpcUrl`, else `ValueError` from the constructor), by default `https://near.com/support` (exported as `NEAR_INTENTS_SUPPORT_URL`), the "Contact support" link of near.com (footer and FAQ, read 2026-12-18; topics include Deposits, Swaps and Withdrawals). The NEAR Intents docs (docs.near-intents.org) name no support page or ticket form; their "Going live" page points integrators to the Telegram community `https://t.me/near_intents`.
 
 Carried by every outcome the module cannot settle on its own:
 
@@ -852,9 +853,9 @@ Carried by every outcome the module cannot settle on its own:
 | `TimeoutError` of `waitForCompletion` | The swidge is not final after `timeoutMs`. |
 | `ConfidentialSettlement` with `status: 'TIMEOUT'`, or with `unexpectedAfterRejection` | The balance did not show the change in time, or moved after a rejection. |
 
-Fields: `support: SupportInfo` (enumerable) and `supportText(): string` (a non-enumerable method, so spreads and serialisation carry only the data). `SupportInfo`: `{ url: string, summary: string, ids: SupportIds }`. `SupportIds`: `swidgeId?`, `depositAddress?`, `depositMemo?`, `correlationIds: string[]` (quote, intent, submission, status; oldest first, no repeats), `quoteCorrelationId?` (identifies the quote), `ownerId?` (shields and spends), `intentHashes: string[]`, `txHashes: string[]`, `rawStatus?`, `quoteTimestamp?`, `quoteDeadline?`, `intentDeadline?`, `statusUpdatedAt?`, `reportedAt` (all strings). Only public identifiers: never an API key, an access token, a quote or intent signature, or a balance. `supportText()` renders a plain ticket body: a header line, the summary, then one `Label: value` line per known id.
+Fields: `support: SupportInfo` (enumerable) and `supportText(): string` (a non-enumerable method, so spreads and serialisation carry only the data). `SupportInfo`: `{ url: string, summary: string, ids: SupportIds }`. `SupportIds`: `swidgeId?`, `depositAddress?`, `depositMemo?`, `correlationIds: string[]` (quote, intent, submission, status; oldest first, no repeats), `quoteCorrelationId?` (identifies the quote), `ownerId?` (shields and spends), `intentHashes: string[]`, `txHashes: string[]`, `rawStatus?`, `quoteTimestamp?`, `quoteDeadline?`, `intentDeadline?`, `statusUpdatedAt?`, `reportedAt` (all strings). Only public identifiers: never an API key, an access token, a quote or intent signature, or a balance. `supportText()` renders a plain ticket body: a header line, `Support page: <url>`, the summary, then one `Label: value` line per known id. `url` is the `supportUrl` of the instance that reported the outcome.
 
-The message of each error says: check again with `waitForConfidentialSettlement` or `getSwidgeStatus` (the deposit errors: `getSwidgeStatus` or `waitForCompletion`); if it is still unresolved, open a ticket at `https://near.com/support` with the text of `supportText()`. The module never contacts support itself. A certain outcome (`CONFIDENTIAL_SUBMIT_REJECTED`, `DEPOSIT_SEND_FAILED`, `NOT_EXECUTED`, a plain `SETTLED`, `completed`, `refunded`) has no support path.
+The message of each error says: check again with `waitForConfidentialSettlement` or `getSwidgeStatus` (the deposit errors: `getSwidgeStatus` or `waitForCompletion`); if it is still unresolved, open a ticket at the support page (`supportUrl`, default `https://near.com/support`) with the text of `supportText()`. The module never contacts support itself. A certain outcome (`CONFIDENTIAL_SUBMIT_REJECTED`, `DEPOSIT_SEND_FAILED`, `NOT_EXECUTED`, a plain `SETTLED`, `completed`, `refunded`) has no support path.
 
 ## 7. Safety guarantees
 

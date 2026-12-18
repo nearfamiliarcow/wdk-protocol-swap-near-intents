@@ -53,6 +53,7 @@ import { supportHint, supportIds, withSupport } from './support.js'
  * @property {string} id - The swidge id of the deposit, set on the error and named in its message.
  * @property {string} depositAddress - The deposit address the send was for.
  * @property {unknown} [quoteResponse] - The verified quote of the deposit, for the support identifiers (default: none).
+ * @property {string} supportUrl - The support page of an uncertain outcome: the resolved 'supportUrl' option.
  */
 
 /**
@@ -193,9 +194,9 @@ export function walletError (error, { contract, reason, native, action, suffix =
  * @param {string[]} contract - The error class names swidge declares.
  * @returns {Error & DepositErrorDetails} The error to throw, with 'id' and 'depositAddress' set.
  */
-export function wrapSendError (error, { native, id, depositAddress, quoteResponse }, contract) {
+export function wrapSendError (error, { native, id, depositAddress, quoteResponse, supportUrl }, contract) {
   const action = `send the deposit to '${depositAddress}'`
-  const unknownSuffix = ` It may have been broadcast: do not send again for this swidge. The quote is marked used.${supportHint(`getSwidgeStatus('${id}') or waitForCompletion('${id}')`, 'error')}`
+  const unknownSuffix = ` It may have been broadcast: do not send again for this swidge. The quote is marked used.${supportHint(`getSwidgeStatus('${id}') or waitForCompletion('${id}')`, 'error', supportUrl)}`
 
   const mapped = /** @type {Error} */ (walletError(error, {
     contract,
@@ -220,7 +221,7 @@ export function wrapSendError (error, { native, id, depositAddress, quoteRespons
   const uncertain = (target) => {
     if (!errorClassNames(target).has('ProviderError')) return target
     target.outcome = 'unknown'
-    return withSupport(target, summary, supportIds({ id, quoteResponse }, Date.now()))
+    return withSupport(target, summary, supportIds({ id, quoteResponse }, Date.now()), supportUrl)
   }
 
   try {

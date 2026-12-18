@@ -35,6 +35,7 @@ import { supportIds, withSupport } from './support.js'
  * @property {string} [depositMemo] - The deposit memo, if the quote had one.
  * @property {string | number} [fromChain] - The chain of the source transactions, if known.
  * @property {string | number} [toChain] - The chain of the destination transactions, if known.
+ * @property {string} supportUrl - The support page of a 'failed' status: the resolved 'supportUrl' option.
  */
 
 /** The 1Click statuses with a fixed WDK status (PENDING_DEPOSIT depends on the deadline). */
@@ -83,7 +84,7 @@ function toTransactions (hashes, chain, type) {
  * @param {number} now - The current time (ms since epoch).
  * @returns {NearIntentsSwidgeStatusResult} The WDK swidge status, with the raw 1Click status and the NEAR Intents specific fields.
  */
-export function toStatusResult (response, { depositAddress, depositMemo, fromChain, toChain }, now) {
+export function toStatusResult (response, { depositAddress, depositMemo, fromChain, toChain, supportUrl }, now) {
   const rawStatus = response.status
   const quoteResponse = asRecord(response.quoteResponse)
   const quote = asRecord(quoteResponse.quote)
@@ -140,7 +141,7 @@ export function toStatusResult (response, { depositAddress, depositMemo, fromCha
       txHashes: [...hashes, ...(Array.isArray(details.nearTxHashes) ? details.nearTxHashes : [])],
       rawStatus,
       statusUpdatedAt: result.updatedAt
-    }, now))
+    }, now), supportUrl)
   }
 
   if (status === 'action-required') {
