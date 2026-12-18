@@ -923,7 +923,7 @@ Returns: `true` if the format is valid for the chain, `false` otherwise. Never t
 function resolveConfidentialOwner (wallet: ConfidentialOwnerWallet, options: ResolveConfidentialOwnerOptions): Promise<ResolvedConfidentialOwner>
 ```
 
-Chooses and locks the one owner of a wallet's NEAR Confidential Balance (sections 11.1.1 and 11.1.2). Reads accounts through `wallet.getAccount` and their addresses; reads no key. With `stored`, signs nothing and sends no request. Without it, discovery signs in each candidate and reads its balance, unless `discover` is false.
+Chooses and locks the one owner of a wallet's NEAR Confidential Balance (sections 11.1.1 and 11.1.2). Reads accounts through `wallet.getAccount` and their addresses; reads no key. The owner, in order: (1) with `stored`, the stored owner after a check, no signature, no request; (2) else, unless `discover` is false, discovery: the first funded candidate, even over the `owner` choice; (3) no funded candidate or `discover: false`: the `owner` choice, else EVM account 0, Solana account 0, Tron account 0. README "Choosing the owner" is the integrator guide: `discover: false` for a wallet just created in the app and for hardware wallets, `stored` on every later launch, discovery on a restore, import, new device or reinstall.
 
 | Parameter | Type | Description |
 |---|---|---|
@@ -932,7 +932,7 @@ Chooses and locks the one owner of a wallet's NEAR Confidential Balance (section
 | `options.stored` | `ConfidentialOwnerRecord` (optional) | The `ownerRecord` of an earlier run. Its owner is returned after a check; neither the rule nor discovery runs. |
 | `options.discover` | `boolean` (optional) | `false` skips discovery and applies the rule without signing. Default: discovery runs when no record is stored. |
 | `options.config` | `NearIntentsSwidgeProtocolConfig` (optional) | The protocol config discovery signs in and reads with (`apiKey` or `baseUrl`; `confidentialBalance.owner` is ignored). Required for discovery. |
-| `options.owner` | `ConfidentialOwnerChoice` (optional) | `{ family: 'evm' \| 'solana' \| 'tron', index?: number, blockchain?: string }`; default: the rule of 11.1.1. With discovery, the first candidate; with `stored`, it must name the stored family and index. |
+| `options.owner` | `ConfidentialOwnerChoice` (optional) | `{ family: 'evm' \| 'solana' \| 'tron', index?: number, blockchain?: string }`; default: the rule of 11.1.1. The owner when no candidate is funded or discovery is off; with discovery, the first candidate, and a funded candidate wins over it; with `stored`, it must name the stored family and index. |
 
 Returns: `ResolvedConfidentialOwner`:
 
@@ -1051,13 +1051,19 @@ Limits: the default depends on the registered wallets (an app that adds an EVM w
 
 #### 11.1.2 Locking the owner
 
-Goal: the owner never changes silently, across a reinstall, a restore on a new device, or a wallet that adds a chain. Full design: `DESIGN-OWNER.md`, "Locking the owner".
+Goal: the owner never changes silently, across a reinstall, a restore on a new device, or a wallet that adds a chain. Full design: `DESIGN-OWNER.md`, "Locking the owner". Integrator guide (the rule in order, the three moments, the checklist): README "Choosing the owner".
+
+| Moment | Call | Signatures |
+|---|---|---|
+| Wallet just created in the app; hardware wallets | `discover: false`, with the app's `owner` choice | none |
+| Every later launch | `stored` | none |
+| Restore, import, new device or reinstall | no `stored`, `config` | up to one off-chain sign-in per candidate |
 
 - State is the app's: WDK protocols are stateless and the module stores nothing. `resolveConfidentialOwner` returns `ownerRecord` (`{ version: 1, family, index, accountId }`, public, JSON-safe) for the app to persist.
 - `stored`: validated, then the wallet's account at that family and index must derive the record's owner id; that owner is returned (`source: 'stored'`), no signature, no request, the rule never re-applied. Another id: `CONFIDENTIAL_OWNER_MISMATCH`; no wallet of the family: `ValueError`; the account can no longer own a balance: `CONFIDENTIAL_OWNER_UNSUPPORTED`. Never a fallback.
-- No `stored`: discovery. Candidates once per owner id, in this order: the `owner` choice, EVM account 0, Solana account 0, Tron account 0 (accounts that cannot own a balance are skipped). Each signs in through a protocol instance bound to its own account and its balance is read (one signature each). One funded candidate is the owner even if it is not the default (`source: 'funds'`); several: the first in the order, the others in `otherBalances`; none: the rule (`source: 'rule'`). No quote, no spend, no sign-in retry; the first failure is thrown and no owner is chosen. Sessions stay cached per the config.
-- `discover: false`: the rule, no signature. Risk: a restore without the record misses a balance under another candidate (shown as empty until the app passes the right record or `owner`; not lost).
-- Merging: the app offers a private send from each `otherBalances` entry to the owner, signed by that entry's account through an instance without `owner` (README example `mergeIntoOwner`).
+- No `stored`: discovery. Candidates once per owner id, in this order: the `owner` choice, EVM account 0, Solana account 0, Tron account 0 (accounts that cannot own a balance are skipped). Each signs in through a protocol instance bound to its own account and its balance is read (one signature each). One funded candidate is the owner even if it is not the default or the `owner` choice (`source: 'funds'`); several: the first in the order, the others in `otherBalances`; none: the `owner` choice, else the rule (`source: 'rule'`). No quote, no spend, no sign-in retry; the first failure is thrown and no owner is chosen. Sessions stay cached per the config.
+- `discover: false`: the `owner` choice, else the rule, no signature. Risk: a restore without the record misses a balance under another candidate (shown as empty until the app passes the right record or `owner`; not lost).
+- Merging: the app offers a private send from each `otherBalances` entry to the owner, asking the user first, signed by that entry's account through an instance without `owner` (README example `mergeIntoOwner`).
 
 ### 11.2 Methods
 
