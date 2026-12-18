@@ -96,6 +96,7 @@ export type {
 } from './src/near-intents-swidge-protocol.js'
 
 export type {
+  CompletionWaitResume,
   ConfidentialReauth,
   ConfidentialStatusUnavailableErrorOptions,
   ConfidentialSwapErrorOptions,
@@ -110,6 +111,7 @@ export type {
   QuoteAlreadyUsedErrorOptions,
   QuoteExpiredErrorOptions,
   QuoteVerificationErrorOptions,
+  SettlementWaitResume,
   WaitAbortedErrorOptions,
   WaitResume
 } from './src/errors.js'

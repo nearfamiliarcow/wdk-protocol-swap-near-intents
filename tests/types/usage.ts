@@ -65,6 +65,8 @@ import NearIntentsSwidgeProtocol, {
   type EnsureConfidentialSessionOptions,
   type EnsuredConfidentialSession,
   type WaitResume,
+  type CompletionWaitResume,
+  type SettlementWaitResume,
   type NearIntentsSwidgeStatusOptions
 } from '../../types/index.js'
 
@@ -118,9 +120,21 @@ export async function keepSignedIn (protocol: NearIntentsSwidgeProtocol, shield:
       const family: 'evm' | 'solana' | 'tron' = reauth.family
       const index: number | undefined = reauth.accountIndex
       const resume: WaitResume | undefined = error.resume
-      void (reauth.ownerId + family + String(index) + String(resume?.method) + String(error.progress))
+      const reads: number | undefined = error.progress?.reads
+      if (resume?.method === 'waitForConfidentialSettlement') {
+        const settlement: SettlementWaitResume = resume
+        await protocol.waitForConfidentialSettlement(...settlement.args)
+      }
+      void (reauth.ownerId + family + String(index) + String(resume?.method) + String(reads))
     }
-    if (error instanceof ConfidentialStatusUnavailableError && error.reauth !== undefined) void (error.resume?.args.length)
+    if (error instanceof ConfidentialStatusUnavailableError && error.reauth !== undefined) {
+      const last: NearIntentsSwidgeStatusResult | undefined = error.progress
+      if (error.resume?.method === 'waitForCompletion') {
+        const completion: CompletionWaitResume = error.resume
+        await protocol.waitForCompletion(...completion.args)
+      }
+      void last
+    }
   }
   void new ConfidentialSwapError('x', { reason: ConfidentialSwapErrorReason.SESSION_EXPIRED, reauth: { ownerId: 'x', family: 'evm', accountIndex: 0 } })
   void new ConfidentialStatusUnavailableError('x', { id: 'x', reauth: { ownerId: 'x', family: 'tron' } })
