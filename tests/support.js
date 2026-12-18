@@ -144,6 +144,22 @@ export function quoteResponse (request, { depositAddress, quote = {}, quoteReque
   return sign ? signQuote(response) : response
 }
 
+/** The deposit address of the recorded status (tests/fixtures/status-pending-deposit.json). */
+export const RECORDED_STATUS_DEPOSIT_ADDRESS = '0xA3A80568DA19B015BAdC94C4Bb2c67e821D7f6d7'
+
+/**
+ * Answers a status for the deposit address (and memo) asked for, as 1Click does: an answer built
+ * from the recorded status gets the asked deposit address and memo. Any other answer (a Response,
+ * or a status that names another address on purpose) is left as it is.
+ */
+function forAskedDeposit (answer, { depositAddress, depositMemo }) {
+  const quote = answer?.quoteResponse?.quote
+  if (quote?.depositAddress !== RECORDED_STATUS_DEPOSIT_ADDRESS) return answer
+  const asked = { ...quote, depositAddress }
+  if (depositMemo !== undefined) asked.depositMemo = depositMemo
+  return { ...answer, quoteResponse: { ...answer.quoteResponse, quote: asked } }
+}
+
 /** A 1Click status response (GET /v0/status) built from the recorded PENDING_DEPOSIT status. */
 export function statusResponse (status, { swapDetails = {}, quote = {}, quoteRequest = {} } = {}) {
   const fixture = loadFixture('status-pending-deposit.json')
@@ -334,6 +350,7 @@ export function contractRefresh ({ refreshToken }) {
  * POST /v0/deposit/submit, POST /v0/auth/authenticate, POST /v0/auth/refresh ('refresh'), GET
  * /v0/account/balances, POST /v0/generate-intent and POST /v0/submit-intent call the matching handler with the parsed body
  * (POST) or query (GET), and the url, and answer with what it returns: a Response, or a JSON body (status 200).
+ * A status body built from the recorded status answers for the deposit address and memo asked for.
  * A JSON-RPC POST to any url is the NEAR RPC ('nearRpc').
  * Default handlers: the recorded token list, quoteResponse(request), the recorded status and
  * deposit submit, contractAuth (the sign-in checked like intents.near, with 'currentSalt'), the
@@ -372,8 +389,10 @@ export function routeFetch (fetchMock, handlers = {}, { currentSalt = DUMMY_CURR
     else if (method === 'POST' && typeof init.body === 'string' && init.body.startsWith('{"jsonrpc":')) route = 'nearRpc'
     if (!route) return jsonResponse({ message: 'dummy-not-found' }, 404)
 
-    const result = await routes[route](init.body ? JSON.parse(init.body) : Object.fromEntries(searchParams), url)
-    return result instanceof Response ? result : jsonResponse(result)
+    const request = init.body ? JSON.parse(init.body) : Object.fromEntries(searchParams)
+    const result = await routes[route](request, url)
+    if (result instanceof Response) return result
+    return jsonResponse(route === 'status' ? forAskedDeposit(result, request) : result)
   })
 }
 

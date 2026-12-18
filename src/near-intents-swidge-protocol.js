@@ -1605,6 +1605,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {NoSuchElementError} If 1Click still does not know the id after 'notFoundGraceMs'.
    * @throws {NoSuchElementError} At once if 1Click gives no status for a shield or spend of a NEAR Confidential Balance (a ConfidentialStatusUnavailableError, as getSwidgeStatus throws it). The wait never signs: a session near its expiry or refused once is renewed with its refresh token; when none can be had without a signature, the error has 'reauth', 'progress' (the last status read) and 'resume' (call ensureConfidentialSession on that account, then waitForCompletion(...resume.args)), or use waitForConfidentialSettlement.
    * @throws {ProviderError} If the 1Click API fails with a non-transient error.
+   * @throws {ProviderError} If every 1Click answer, after the GET retries, is for another deposit address, or another deposit memo than the id's (OneClickApiError INVALID_RESPONSE): never a final status.
    * @throws {WaitAbortedError} If the 'signal' option aborts the wait; the signal's reason is the 'cause'.
    */
   async waitForCompletion (id, options = {}) {
@@ -1708,6 +1709,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {NoSuchElementError} If 1Click knows no swidge with the given id.
    * @throws {NoSuchElementError} If 1Click gives no status for a shield or spend of a NEAR Confidential Balance (a ConfidentialStatusUnavailableError with the 'id' and 'sessionSent'): a 404 without the owner's session (with 'reauth': call ensureConfidentialSession on that account and ask again, or use waitForConfidentialSettlement), or a 404 or 403 with it (use waitForConfidentialSettlement), or a 401 the session could not be renewed for (the session is dropped; with 'reauth').
    * @throws {ProviderError} If the 1Click API fails to return the status.
+   * @throws {ProviderError} If every 1Click answer, after the GET retries, is for another deposit address, or another deposit memo than the id's (OneClickApiError INVALID_RESPONSE): it is never mapped.
    */
   async getSwidgeStatus (id, options = {}) {
     return this._readStatus(id, options)

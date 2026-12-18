@@ -290,7 +290,7 @@ Status mapping (1Click status to `status`). The 1Click OpenAPI (`GetExecutionSta
 
 The base statuses `cancelled`, `refund-pending` and `partial` are never returned. `expired` is the only derived status; it is not a 1Click state. A live underpaid deposit shows `INCOMPLETE_DEPOSIT`, then `REFUNDED` once 1Click refunds it (`waitForCompletion` with `returnOnActionRequired: false` follows it to `refunded`).
 
-Transport: the status request is a GET, retried by the client on HTTP 408, 429 (honouring `Retry-After`, at most 5 s) and 5xx, a timeout or a network error, `retries` times with exponential backoff from `retryDelayMs`. A body that is not JSON, or has no string `status`, is `OneClickApiError` `INVALID_RESPONSE` (fail closed: never a status). Nothing is ever resubmitted from a status read.
+Transport: the status request is a GET, retried by the client on HTTP 408, 429 (honouring `Retry-After`, at most 5 s) and 5xx, a timeout or a network error, `retries` times with exponential backoff from `retryDelayMs`. A body that is not JSON, or has no string `status`, is `OneClickApiError` `INVALID_RESPONSE` (fail closed: never a status). An answer for another swap is malformed too (decision of 2026-12-18): one whose `quoteResponse.quote.depositAddress` names another address than the id's (a `0x` hex address may differ in letter case only), or, when the id has a memo, whose `quoteResponse.quote.depositMemo` names another memo. It is read again within the same GET retries, and if every attempt answers so, `OneClickApiError` `INVALID_RESPONSE` with the message `... returned a malformed response: it is for the deposit address '<named>', not '<asked>'.` (or `deposit memo`). It is never mapped, so it can never report another swap as final. A field the answer does not name is not compared. Nothing is ever resubmitted from a status read.
 
 Throws:
 
@@ -300,6 +300,7 @@ Throws:
 | `NoSuchElementError` | | 1Click knows no swidge with this id (common right after a deposit). |
 | `ConfidentialStatusUnavailableError` (a `NoSuchElementError`) | | 1Click gives no status for a shield or spend (see above). Has `id`, `sessionSent` and, when a sign-in would help, `reauth` (11.2.2); the message then says to call `ensureConfidentialSession()` on that account, and it always names `waitForConfidentialSettlement`. |
 | `OneClickApiError` (a `ProviderError`) | see 6.3 | The 1Click API fails to return the status. |
+| `OneClickApiError` (a `ProviderError`) | `INVALID_RESPONSE` | Every answer, after the GET retries, is for another deposit address, or another deposit memo than the id's (see Transport). |
 
 ### 3.6 `waitForCompletion`
 
@@ -319,7 +320,7 @@ Returns: `Promise<NearIntentsSwidgeStatusResult>`, the last polled status: a fin
 Behaviour contract:
 
 - An unknown id counts as pending for `notFoundGraceMs`, since 1Click may not have seen the deposit yet. A `ConfidentialStatusUnavailableError` (a shield or spend without a usable session, section 3.5) is thrown at once, without the grace; with the owner's session, a shield or spend is polled like a public swap.
-- Transient API failures (network errors, timeouts, HTTP 429 and 5xx) are retried by the client with backoff, then polled through until `timeoutMs`. Any other API error (a 401, a malformed body) is thrown at once.
+- Transient API failures (network errors, timeouts, HTTP 429 and 5xx) are retried by the client with backoff, then polled through until `timeoutMs`. Any other API error (a 401, a malformed body, an answer for another deposit address or memo after the client's retries, section 3.5) is thrown at once: it never ends the wait as final.
 - `signal` also ends a status request in flight and its retry backoff: the wait throws `WaitAbortedError` at once, without waiting for `timeoutMs` of the client.
 - A shield or spend is read with the owner's cached session, looked up on every poll (a sign-in during the wait is picked up). The wait never signs: an expired or refused session ends it with `ConfidentialStatusUnavailableError`.
 - `onStatus` is called with every polled status. An error it throws stops the wait with that error.

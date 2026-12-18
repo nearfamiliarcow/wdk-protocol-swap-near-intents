@@ -129,6 +129,7 @@ Approved by Tyler on 2026-12-18. Goal: a lapsed session never breaks the user's 
 - `waitForConfidentialSettlement`: `status` is the only outcome field; the `state` copy is removed (`NOT_EXECUTED` is a value of `status`). Migrate: read `outcome.status`.
 - `CONFIDENTIAL_SUBMIT_REJECTED` has the new field `rejectedBy` (new type `SubmitRejectedBy`): `'auth'` for HTTP 401 from submit-intent, else `'intent'`. A 401 stays a rejection (1Click did not accept the intent), but its message now says that 1Click refused the API key or session and to fix it before a new quote, instead of "safe to get a new quote".
 - New config option `supportUrl` (default `https://near.com/support`): the support page of every uncertain outcome (`support.url`, the error messages). An https url without credentials, else `ValueError`. `supportText()` now has a second line `Support page: <url>`.
+- Status reads fail closed on an answer for another swap: a 1Click status whose `quoteResponse.quote.depositAddress` names another deposit address than the id's (a `0x` address may differ in letter case only), or another `depositMemo` when the id has one, is read again within the GET retries and then throws `OneClickApiError` `INVALID_RESPONSE` (`getSwidgeStatus`, `waitForCompletion`). It is never mapped and never ends a wait as final.
 
 ### Fixed
 

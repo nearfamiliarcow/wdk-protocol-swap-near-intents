@@ -429,7 +429,7 @@ What each 1Click status means: see [Status](https://docs.near-intents.org/api-re
 | `FAILED` | `failed`, with `support` and `supportText()` (see [When something is uncertain](#when-something-is-uncertain)) |
 | anything else | `pending` (never final) |
 
-An underpaid deposit shows `action-required`, then `refunded` once 1Click refunds it; `waitForCompletion` returns on `action-required` unless you pass `returnOnActionRequired: false`. Status reads are retried on 429 and 5xx with backoff, a malformed answer is an error (never a status), and the wait's `signal` also ends a request in flight.
+An underpaid deposit shows `action-required`, then `refunded` once 1Click refunds it; `waitForCompletion` returns on `action-required` unless you pass `returnOnActionRequired: false`. Status reads are retried on 429 and 5xx with backoff, a malformed answer is an error (never a status), and the wait's `signal` also ends a request in flight. An answer that names another deposit address than the id's (in `quoteResponse.quote.depositAddress`; a `0x` address may differ in letter case only), or another deposit memo when the id has one, counts as malformed: it is read again within the GET retries, then `OneClickApiError` `INVALID_RESPONSE` (`it is for the deposit address '...', not '...'`); it is never mapped and never ends a wait as final.
 
 The module returns only these statuses. The base type's `cancelled`, `refund-pending` and `partial` are never returned.
 

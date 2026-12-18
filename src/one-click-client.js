@@ -217,6 +217,7 @@ import { asRecord, parseServiceUrl, sleep, toIntegerOption } from './utils.js'
  * @property {string[]} [secrets] - Values removed from every error of the request, like the API key (default: none).
  * @property {boolean} [privateResponse] - True if a successful response holds private data: an error about its body carries neither the body nor the parse error (default: false).
  * @property {AbortSignal} [signal] - The caller's abort signal: it ends the request and the retry backoff at once (default: none).
+ * @property {(body: unknown) => string | undefined} [check] - Checks a parsed successful body: a returned problem makes the attempt a malformed response (INVALID_RESPONSE), retried like a transient failure for a GET (default: none).
  */
 
 /**
@@ -268,8 +269,45 @@ const MIN_REFRESH_LIFETIME_S = 60
 /** The longest delay between two attempts of a GET request, in ms. */
 const MAX_RETRY_DELAY_MS = 5_000
 
-/** The errors of failed attempts that a GET request retries (timeouts, network errors, HTTP 408, 429 and 5xx). */
+/** The errors of failed attempts that a GET request retries (timeouts, network errors, HTTP 408, 429 and 5xx, and a body its 'check' refuses). */
 const RETRYABLE = new WeakSet()
+
+/** An EVM-style address: 0x and 40 hex characters, compared without regard to case. */
+const HEX_ADDRESS = /^0x[0-9a-fA-F]{40}$/
+
+/**
+ * Tells whether a deposit address a status answer names is the one asked for: the same string,
+ * or the same 0x hex address in another letter case (1Click may echo the EIP-55 form).
+ *
+ * @param {unknown} named - The address the answer names.
+ * @param {string} asked - The address asked for.
+ * @returns {boolean} True if they are the same address.
+ */
+function sameDepositAddress (named, asked) {
+  if (named === asked) return true
+  return typeof named === 'string' && HEX_ADDRESS.test(named) && HEX_ADDRESS.test(asked) && named.toLowerCase() === asked.toLowerCase()
+}
+
+/**
+ * Finds why a status answer belongs to another swap than the one asked for: it names another
+ * deposit address in 'quoteResponse.quote.depositAddress', or, when a memo was asked for, another
+ * memo in 'quoteResponse.quote.depositMemo'. A field the answer does not name is not checked.
+ *
+ * @param {unknown} body - The parsed status answer (untrusted).
+ * @param {string} depositAddress - The deposit address asked for.
+ * @param {string} [depositMemo] - The deposit memo asked for, if any.
+ * @returns {string | undefined} The problem, or undefined if the answer is for the swap asked for.
+ */
+function foreignStatusProblem (body, depositAddress, depositMemo) {
+  const quote = asRecord(asRecord(asRecord(body).quoteResponse).quote)
+  if (quote.depositAddress !== undefined && !sameDepositAddress(quote.depositAddress, depositAddress)) {
+    return `it is for the deposit address '${String(quote.depositAddress)}', not '${depositAddress}'`
+  }
+  if (depositMemo !== undefined && quote.depositMemo !== undefined && quote.depositMemo !== depositMemo) {
+    return `it is for the deposit memo '${String(quote.depositMemo)}', not '${depositMemo}'`
+  }
+  return undefined
+}
 
 // The domain prefix keeps the fingerprint of no use outside this module.
 
@@ -562,18 +600,21 @@ export default class OneClickClient {
    * @param {string} [depositMemo] - The deposit memo, if the quote had one.
    * @param {string} [accessToken] - The owner's User-Session access token, for a shield or spend (default: none).
    * @param {AbortSignal} [signal] - The caller's abort signal, which ends the request and its retries (default: none).
-   * @returns {Promise<OneClickStatusResponse>} The status response, as 1Click returns it (not verified).
+   * @returns {Promise<OneClickStatusResponse>} The status response, as 1Click returns it (checked only to be for the deposit address and memo asked for).
    * @throws {OneClickApiError} If 1Click knows no swap for the deposit address (HTTP 404).
    * @throws {OneClickApiError} If the request fails with an error (HTTP 401 for a refused access token).
+   * @throws {OneClickApiError} If every answer names another deposit address, or another deposit memo than the one asked for (reason INVALID_RESPONSE, after the GET retries).
    */
   async getExecutionStatus (depositAddress, depositMemo, accessToken, signal) {
     const params = new URLSearchParams({ depositAddress })
     if (depositMemo) params.set('depositMemo', depositMemo)
+    // An answer for another swap is never mapped: it could report someone else's swap as final.
     return /** @type {Promise<OneClickStatusResponse>} */ (this._request('GET', '/v0/status', {
       query: params.toString(),
       bearer: accessToken,
       secrets: accessToken === undefined ? [] : [accessToken],
-      signal
+      signal,
+      check: (body) => foreignStatusProblem(body, depositAddress, depositMemo || undefined)
     }))
   }
 
@@ -786,7 +827,7 @@ export default class OneClickClient {
    * @throws {OneClickApiError} If the request fails with an error.
    * @throws {OneClickRequestError} If 1Click rejects the request as invalid (HTTP 400 or 422).
    */
-  async _attempt (method, path, { body, query, timeoutMs = this.timeoutMs, bearer, secrets = [], privateResponse = false, signal: callerSignal }) {
+  async _attempt (method, path, { body, query, timeoutMs = this.timeoutMs, bearer, secrets = [], privateResponse = false, signal: callerSignal, check }) {
     const url = `${this.baseUrl}${path}${query ? `?${query}` : ''}`
 
     /** @type {Record<string, string>} */
@@ -843,14 +884,23 @@ export default class OneClickClient {
       throw this._httpError(method, path, status, safeText, retryAfter)
     }
 
+    let parsed
     try {
-      return JSON.parse(safeText)
+      parsed = JSON.parse(safeText)
     } catch (cause) {
       // A private body (session tokens, balances) stays off the error, and so does the parse
       // error, whose message may quote the body.
       if (privateResponse) throw this._invalidResponse(method, path, 'the body is not valid JSON', status)
       throw this._invalidResponse(method, path, 'the body is not valid JSON', status, safeText, cause)
     }
+
+    const problem = check?.(parsed)
+    if (problem !== undefined) {
+      const error = this._invalidResponse(method, path, problem, status)
+      RETRYABLE.add(error)
+      throw error
+    }
+    return parsed
   }
 
   /**

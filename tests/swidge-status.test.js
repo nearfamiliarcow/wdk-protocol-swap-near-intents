@@ -748,6 +748,92 @@ describe('NearIntentsSwidgeProtocol', () => {
       })
     })
 
+    // Fail closed: an answer for another swap is never mapped, so it can never report a swap as final.
+    describe('an answer for another swap', () => {
+      const OTHER_DEPOSIT_ADDRESS = '0x2B5634C42055806a59e9107ED44D43c426E58258'
+      const MEMO_ID = 'UQA+dummy/address=#dummy memo'
+      const MEMO_STATUS_URL = `${DUMMY_PROXY_URL}/v0/status?depositAddress=UQA%2Bdummy%2Faddress%3D&depositMemo=dummy+memo`
+
+      /** A SUCCESS answer that names the given deposit address and memo, sent as it is. */
+      const answerFor = (depositAddress, depositMemo) => jsonResponse(statusResponse('SUCCESS', { quote: { depositAddress, depositMemo } }))
+
+      test('should throw OneClickApiError INVALID_RESPONSE after the GET retries when every answer names another deposit address', async () => {
+        routeFetch(fetchMock, { status: () => answerFor(OTHER_DEPOSIT_ADDRESS) })
+        const protocol = createProtocol()
+
+        const error = await protocol.getSwidgeStatus(DEPOSIT_ADDRESS).catch(e => e)
+
+        expect(error).toBeInstanceOf(OneClickApiError)
+        expect(error).toMatchObject({
+          reason: 'INVALID_RESPONSE',
+          method: 'GET',
+          path: '/v0/status',
+          status: 200,
+          message: `1Click API GET /v0/status returned a malformed response: it is for the deposit address '${OTHER_DEPOSIT_ADDRESS}', not '${DEPOSIT_ADDRESS}'.`
+        })
+        // Three attempts (two retries), and never mapped: no token list read for the chains.
+        expectGetCalls(STATUS_URL, STATUS_URL, STATUS_URL)
+      })
+
+      test('should map the status once a retry answers for the deposit address asked for', async () => {
+        routeFetch(fetchMock, { status: inOrder(answerFor(OTHER_DEPOSIT_ADDRESS), statusResponse('SUCCESS')) })
+        const protocol = createProtocol()
+
+        const result = await protocol.getSwidgeStatus(DEPOSIT_ADDRESS)
+
+        expect(result).toEqual(expectedStatus({ status: 'completed', rawStatus: 'SUCCESS' }))
+        expectGetCalls(STATUS_URL, STATUS_URL, TOKENS_URL)
+      })
+
+      test('should accept the same 0x address in another letter case', async () => {
+        routeFetch(fetchMock, { status: () => answerFor(DEPOSIT_ADDRESS.toLowerCase()) })
+        const protocol = createProtocol()
+
+        const result = await protocol.getSwidgeStatus(DEPOSIT_ADDRESS)
+
+        expect(result).toEqual(expectedStatus({ status: 'completed', rawStatus: 'SUCCESS' }))
+        expectGetCalls(STATUS_URL, TOKENS_URL)
+      })
+
+      test('should throw OneClickApiError INVALID_RESPONSE when the answer names another deposit memo than the one sent', async () => {
+        routeFetch(fetchMock, { status: () => answerFor('UQA+dummy/address=', 'dummy-other-memo') })
+        const protocol = createProtocol()
+
+        const error = await protocol.getSwidgeStatus(MEMO_ID).catch(e => e)
+
+        expect(error).toBeInstanceOf(OneClickApiError)
+        expect(error).toMatchObject({
+          reason: 'INVALID_RESPONSE',
+          message: "1Click API GET /v0/status returned a malformed response: it is for the deposit memo 'dummy-other-memo', not 'dummy memo'."
+        })
+        expectGetCalls(MEMO_STATUS_URL, MEMO_STATUS_URL, MEMO_STATUS_URL)
+      })
+
+      test('should not check the memo of the answer when the id has none', async () => {
+        routeFetch(fetchMock, { status: () => answerFor(DEPOSIT_ADDRESS, 'dummy-memo') })
+        const protocol = createProtocol()
+
+        const result = await protocol.getSwidgeStatus(DEPOSIT_ADDRESS)
+
+        expect(result).toEqual(expectedStatus({ status: 'completed', rawStatus: 'SUCCESS' }))
+      })
+
+      test('should end waitForCompletion with the INVALID_RESPONSE error, never with a final status', async () => {
+        routeFetch(fetchMock, { status: () => answerFor(OTHER_DEPOSIT_ADDRESS) })
+        const protocol = createProtocol()
+
+        const error = await protocol.waitForCompletion(DEPOSIT_ADDRESS, { intervalMs: 0, onStatus: onStatusMock }).catch(e => e)
+
+        expect(error).toBeInstanceOf(OneClickApiError)
+        expect(error).toMatchObject({
+          reason: 'INVALID_RESPONSE',
+          message: `1Click API GET /v0/status returned a malformed response: it is for the deposit address '${OTHER_DEPOSIT_ADDRESS}', not '${DEPOSIT_ADDRESS}'.`
+        })
+        expect(onStatusMock).not.toHaveBeenCalled()
+        expectGetCalls(STATUS_URL, STATUS_URL, STATUS_URL)
+      })
+    })
+
     describe('errors', () => {
       test('should throw NoSuchElementError with the 1Click details when 1Click does not know the id', async () => {
         const DUMMY_BODY = { message: 'Deposit address not found', correlationId: 'dummy-correlation-id' }
