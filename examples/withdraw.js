@@ -44,7 +44,7 @@ export async function withdrawUsdt (nearIntents, recipient, amount) {
     // again before the balance shows whether it did; the error carries the quote for the check.
     if (error instanceof ProviderError && error.reason === NearIntentsErrorReason.INTENT_OUTCOME_UNKNOWN) {
       const outcome = await nearIntents.waitForConfidentialSettlement(error, { timeoutMs: 600_000 })
-      if (outcome.state !== 'TIMEOUT') return outcome
+      if (outcome.status !== 'TIMEOUT') return outcome
       // Still unresolved: the user opens a ticket at error.support.url with this text.
       return { ...outcome, ticket: { url: error.support.url, text: error.supportText() } }
     }

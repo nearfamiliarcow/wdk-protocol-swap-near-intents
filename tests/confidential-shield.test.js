@@ -1223,7 +1223,6 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         expect(outcome).toEqual({
           status: 'SETTLED',
-          state: 'SETTLED',
           operation: 'shield',
           id: deposit.id,
           debit: undefined,
@@ -1241,7 +1240,6 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         expect(outcome).toEqual({
           status: 'TIMEOUT',
-          state: 'TIMEOUT',
           support: expect.objectContaining({ url: 'https://near.com/support', ids: expect.objectContaining({ swidgeId: deposit.id, ownerId: EVM.accountId }) }),
           operation: 'shield',
           id: deposit.id,
@@ -1263,7 +1261,6 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         expect(outcome).toEqual({
           status: 'TIMEOUT',
-          state: 'TIMEOUT',
           support: expect.objectContaining({ url: 'https://near.com/support', ids: expect.objectContaining({ swidgeId: deposit.id, ownerId: EVM.accountId }) }),
           operation: 'shield',
           id: deposit.id,
@@ -1421,7 +1418,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         const outcome = await protocol.waitForConfidentialSettlement(deposit, { before: BEFORE, intervalMs: 0 })
 
-        expect(outcome).toMatchObject({ state: 'SETTLED', reads: 3 })
+        expect(outcome).toMatchObject({ status: 'SETTLED', reads: 3 })
         expect(signMock).toHaveBeenCalledTimes(1)
         const balanceCalls = fetchMock.mock.calls.filter(([url]) => url === BALANCES_URL)
         expect(balanceCalls).toHaveLength(3)

@@ -1323,8 +1323,7 @@ Returns: `Promise<ShieldDeposit>`, the deposit to pay.
 
 | Field | Type | Description |
 |---|---|---|
-| `status` | `ConfidentialSettlementState` (`'SETTLED' \| 'TIMEOUT' \| 'NOT_EXECUTED'`) | `SETTLED` once every expected change is seen; `TIMEOUT` if not after `timeoutMs`; `NOT_EXECUTED` for a rejected spend whose first read shows no change. |
-| `state` | `ConfidentialSettlementState` | The same value as `status`. |
+| `status` | `ConfidentialSettlementState` (`'SETTLED' \| 'TIMEOUT' \| 'NOT_EXECUTED'`) | `SETTLED` once every expected change is seen; `TIMEOUT` if not after `timeoutMs`; `NOT_EXECUTED` for a rejected spend whose first read shows no change. The only outcome field. |
 | `unexpectedAfterRejection` | `true` (optional) | A rejected spend whose balance changed anyway. |
 | `support`, `supportText()` | `SupportInfo`, `() => string` (optional) | On `TIMEOUT` and with `unexpectedAfterRejection` (6.6). |
 | `operation` | `ConfidentialOperation` | The kind of operation. |

@@ -420,8 +420,6 @@ export type ConfidentialSettlementState = 'SETTLED' | 'TIMEOUT' | 'NOT_EXECUTED'
 export type ConfidentialSettlement = {
   /** 'SETTLED' if the balance shows every expected change; 'TIMEOUT' if it does not after 'timeoutMs' (the operation may be pending, refunded or failed); 'NOT_EXECUTED' for the error of a spend 1Click rejected (CONFIDENTIAL_SUBMIT_REJECTED) whose first read shows no change. */
   status: ConfidentialSettlementState
-  /** The same value as 'status'. */
-  state: ConfidentialSettlementState
   /** Set if 1Click rejected the spend (CONFIDENTIAL_SUBMIT_REJECTED) and the balance changed anyway: the wait went on as usual; report it with 'supportText()'. */
   unexpectedAfterRejection?: true
   /** On 'TIMEOUT', and with 'unexpectedAfterRejection': the support page and what support needs to find the operation. */

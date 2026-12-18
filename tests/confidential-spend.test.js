@@ -2410,7 +2410,6 @@ describe('NearIntentsSwidgeProtocol', () => {
       expect(result.confidentialBalanceBefore).toEqual([{ token: NEAR_USDT_ASSET, amount: 5_000_000n }, { token: NEAR_USDC_ASSET, amount: 0n }])
       expect(outcome).toEqual({
         status: 'SETTLED',
-        state: 'SETTLED',
         operation: 'private-swap',
         id: result.id,
         debit: { token: NEAR_USDT_ASSET, expected: 2_000_000n, observed: 2_000_000n },
@@ -2456,7 +2455,6 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         expect(outcome).toEqual({
           status: 'NOT_EXECUTED',
-          state: 'NOT_EXECUTED',
           operation: 'withdraw',
           id: error.id,
           debit: { token: NEAR_USDT_ASSET, expected: 2_000_000n, observed: 0n },
@@ -2476,7 +2474,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         const outcome = await protocol.waitForConfidentialSettlement(error)
 
-        expect(outcome).toMatchObject({ state: 'NOT_EXECUTED', operation: 'private-swap', debit: { observed: 0n }, credit: { observed: 0n }, reads: 1 })
+        expect(outcome).toMatchObject({ status: 'NOT_EXECUTED', operation: 'private-swap', debit: { observed: 0n }, credit: { observed: 0n }, reads: 1 })
       })
 
       test("should flag a rejected spend whose balance changed anyway, return it as settled with the support path, and never call it 'NOT_EXECUTED'", async () => {
@@ -2485,7 +2483,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         const outcome = await protocol.waitForConfidentialSettlement(error)
 
-        expect(outcome).toMatchObject({ status: 'SETTLED', state: 'SETTLED', unexpectedAfterRejection: true, debit: { observed: 2_000_000n }, reads: 1 })
+        expect(outcome).toMatchObject({ status: 'SETTLED', unexpectedAfterRejection: true, debit: { observed: 2_000_000n }, reads: 1 })
         expect(outcome.support).toMatchObject({
           url: 'https://near.com/support',
           summary: `1Click rejected the signed intent of the withdraw '${error.id}', yet the NEAR Confidential Balance changed as if it settled.`,
@@ -2501,7 +2499,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         const outcome = await protocol.waitForConfidentialSettlement(error, { intervalMs: 0, timeoutMs: 0 })
 
-        expect(outcome).toMatchObject({ status: 'TIMEOUT', state: 'TIMEOUT', unexpectedAfterRejection: true, debit: { observed: 1_000_000n }, reads: 1 })
+        expect(outcome).toMatchObject({ status: 'TIMEOUT', unexpectedAfterRejection: true, debit: { observed: 1_000_000n }, reads: 1 })
         expect(outcome.support.summary).toBe(`The NEAR Confidential Balance did not show the expected change of the withdraw '${error.id}' within the wait (1 reads): it may be pending, refunded or failed.`)
       })
 
@@ -2510,7 +2508,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         const outcome = await protocol.waitForConfidentialSettlement(error, { intervalMs: 0 })
 
-        expect(outcome).toMatchObject({ state: 'NOT_EXECUTED', reads: 1 })
+        expect(outcome).toMatchObject({ status: 'NOT_EXECUTED', reads: 1 })
         expectOnlyBalanceReads(2)
       })
 
@@ -2521,7 +2519,6 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         expect(outcome).toMatchObject({
           status: 'TIMEOUT',
-          state: 'TIMEOUT',
           operation: 'withdraw',
           id: error.id,
           debit: { token: NEAR_USDT_ASSET, expected: 2_000_000n, observed: 0n },

@@ -488,7 +488,6 @@ import {
  *
  * @typedef {Object} ConfidentialSettlement
  * @property {ConfidentialSettlementState} status - 'SETTLED' if the balance shows every expected change; 'TIMEOUT' if it does not after 'timeoutMs' (the operation may be pending, refunded or failed); 'NOT_EXECUTED' for the error of a spend 1Click rejected (CONFIDENTIAL_SUBMIT_REJECTED) whose first read shows no change.
- * @property {ConfidentialSettlementState} state - The same value as 'status'.
  * @property {ConfidentialOperation} operation - The kind of operation.
  * @property {string} id - The swidge id of the operation.
  * @property {ConfidentialBalanceChange} [debit] - The debit of the origin token, for a spend.
@@ -2076,7 +2075,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     // A spend 1Click rejected before publishing it will not execute: one read confirms nothing moved.
     const rejected = result instanceof ConfidentialSwapError && result.reason === ConfidentialSwapErrorReason.SUBMIT_REJECTED
     let reads = 0
-    /** @type {Omit<ConfidentialSettlement, 'status' | 'state'> | undefined} */
+    /** @type {Omit<ConfidentialSettlement, 'status'> | undefined} */
     let last
     /** @type {unknown} */
     let lastError
@@ -2100,7 +2099,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
         last = { operation: plan.operation, id: result.id, debit: seen.debit, credit: seen.credit, balances, reads }
         if (rejected && reads === 1) {
           if ((seen.debit?.observed ?? 0n) === 0n && (seen.credit?.observed ?? 0n) === 0n) {
-            return { status: 'NOT_EXECUTED', state: 'NOT_EXECUTED', ...last }
+            return { status: 'NOT_EXECUTED', ...last }
           }
           // 1Click said it rejected the intent, yet the balance moved: flag it, and wait as usual.
           unexpectedAfterRejection = true
@@ -2241,13 +2240,13 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    *
    * @private
    * @param {'SETTLED' | 'TIMEOUT'} status - The outcome.
-   * @param {Omit<ConfidentialSettlement, 'status' | 'state'>} last - The last observation.
+   * @param {Omit<ConfidentialSettlement, 'status'>} last - The last observation.
    * @param {ConfidentialSettlementTarget} result - The shield or spend waited for.
    * @returns {ConfidentialSettlement} The outcome.
    */
   _settlementOutcome (status, last, result) {
     /** @type {ConfidentialSettlement} */
-    const outcome = { status, state: status, ...last }
+    const outcome = { status, ...last }
     if (status === 'SETTLED' && last.unexpectedAfterRejection !== true) return outcome
 
     const target = /** @type {Partial<NearIntentsSwidgeResultExtras & IntentErrorDetails>} */ (result)

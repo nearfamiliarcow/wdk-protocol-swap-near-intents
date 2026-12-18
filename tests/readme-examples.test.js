@@ -1229,7 +1229,6 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
 
         expect(outcome).toEqual({
           status: 'SETTLED',
-          state: 'SETTLED',
           operation: 'withdraw',
           id: liveQuote.quote.depositAddress,
           debit: { token: NEAR_USDT_ASSET, expected: 2_000_000n, observed: 2_000_000n },
@@ -1251,7 +1250,7 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
 
         const outcome = await withdrawUsdt(nearIntents, RECIPIENT, 2_000_000n)
 
-        expect(outcome).toMatchObject({ state: 'TIMEOUT', ticket: { url: 'https://near.com/support' } })
+        expect(outcome).toMatchObject({ status: 'TIMEOUT', ticket: { url: 'https://near.com/support' } })
         expect(outcome.ticket.text).toContain(`Swidge id: ${liveQuote.quote.depositAddress}`)
         expect(outcome.ticket.text).toContain(`NEAR Confidential Balance owner id: ${OWNER_ID}`)
       })
@@ -1262,7 +1261,7 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
 
         const outcome = await withdrawUsdt(nearIntents, RECIPIENT, 2_000_000n)
 
-        expect(outcome).toMatchObject({ status: 'NOT_EXECUTED', state: 'NOT_EXECUTED', operation: 'withdraw', reads: 1, debit: { observed: 0n } })
+        expect(outcome).toMatchObject({ status: 'NOT_EXECUTED', operation: 'withdraw', reads: 1, debit: { observed: 0n } })
         expect(postedBodies(fetchMock, '/v0/submit-intent')).toHaveLength(1)
       })
 

@@ -246,7 +246,7 @@ export async function spend (): Promise<void> {
       void intentDeadline
       const spendTarget: ConfidentialSettlementTarget = details
       const settlement = await protocol.waitForConfidentialSettlement(spendTarget)
-      const state: ConfidentialSettlementState = settlement.state
+      const state: ConfidentialSettlementState = settlement.status
       void state
       void settlement.support?.ids.correlationIds
       void details.confidentialBalanceBefore
@@ -260,7 +260,7 @@ export async function spend (): Promise<void> {
     if (error instanceof ConfidentialSwapError && error.reason === ConfidentialSwapErrorReason.SUBMIT_REJECTED) {
       const rejected = error as ConfidentialSwapError & IntentErrorDetails
       const notExecuted = await protocol.waitForConfidentialSettlement(rejected)
-      if (notExecuted.state === 'NOT_EXECUTED') void rejected.apiMessage
+      if (notExecuted.status === 'NOT_EXECUTED') void rejected.apiMessage
     }
   }
   const supportUrl: 'https://near.com/support' = NEAR_INTENTS_SUPPORT_URL
