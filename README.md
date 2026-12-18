@@ -1286,7 +1286,7 @@ What the harness covered:
 
 - Runs on 2026-12-17 and 2026-12-18.
 - Ran on mainnet: spends, swaps, withdraws and private sends from the NEAR Confidential Balance, shields from Solana and Base, the one owner per wallet (`confidentialBalance.owner`), the owner lock with discovery (`resolveConfidentialOwner`), the 1Click status of shields and spends with the owner's session, and `waitForConfidentialSettlement`.
-- The owner runs of 2026-12-18, on one seed, in this order (the harness starts a run only after the one before it passed or was accepted):
+- The owner runs of 2026-12-18, on one seed, in this order (the harness starts a run only after the one before it passed or was accepted). Each run passed, with every money move confirmed by the 1Click status, the balance change and `waitForConfidentialSettlement`, except the refund, which is pending:
   - Funding: 1 USDT shielded from Solana into the Solana owner's balance, and 1 USDC shielded from Base into the EVM owner's balance.
   - Restore discovery: `resolveConfidentialOwner` with discovery and no stored record, with funds only under the Solana owner (a non-default owner).
   - Two owners and the merge: discovery with the EVM and Solana owners both funded; a private send of all of the Solana owner's USDT to the EVM owner (the `mergeIntoOwner` example); discovery again after it.
