@@ -36,6 +36,7 @@ import {
   DUMMY_PROXY_URL,
   DUMMY_QUOTE_DEADLINE,
   DUMMY_RANDOM_BYTES,
+  NONCE_RANDOM_LENGTH,
   ENSURE_HINT,
   EVM_ADDRESS,
   NEAR_RPC_FALLBACK_URL,
@@ -1649,7 +1650,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(signMock).toHaveBeenCalledTimes(1)
         expect(signMock).toHaveBeenCalledWith(SIGN_IN_PAYLOAD)
         expect(randomBytesMock).toHaveBeenCalledTimes(1)
-        expect(randomBytesMock).toHaveBeenCalledWith(7) // the random bytes of the nonce
+        expect(randomBytesMock).toHaveBeenCalledWith(NONCE_RANDOM_LENGTH)
         expectFetchCalls(
           [NEAR_RPC_URL, saltRpcInit()],
           [AUTH_URL, fetchInit('POST', { body: { signedData: evmSignedData(SIGN_IN_PAYLOAD) } })],
@@ -1820,7 +1821,7 @@ describe('NearIntentsSwidgeProtocol', () => {
           status: 404,
           message: `1Click has no status for the NEAR Confidential Balance operation '${id}' with this owner's session: confirm it with waitForConfidentialSettlement(), which reads the balance.`
         })
-        expectFetchCalls([STATUS_URL(id),fetchInit('GET', { bearer: DUMMY_ACCESS_TOKEN })])
+        expectFetchCalls([STATUS_URL(id), fetchInit('GET', { bearer: DUMMY_ACCESS_TOKEN })])
       })
 
       // The one test of the process's registry: an id createShieldDeposit quoted is known as a
@@ -1838,7 +1839,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         expect(status).toEqual(mappedStatus('completed', 'SUCCESS'))
         expectFetchCalls(
-          [STATUS_URL(depositAddress),fetchInit('GET', { apiKey: DUMMY_API_KEY, bearer: DUMMY_ACCESS_TOKEN })],
+          [STATUS_URL(depositAddress), fetchInit('GET', { apiKey: DUMMY_API_KEY, bearer: DUMMY_ACCESS_TOKEN })],
           [TOKENS_URL, fetchInit('GET', { apiKey: DUMMY_API_KEY })]
         )
       })
@@ -2088,7 +2089,7 @@ describe('NearIntentsSwidgeProtocol', () => {
           status: 404,
           message: `1Click has no status for the NEAR Confidential Balance operation '${id}' with this owner's session: confirm it with waitForConfidentialSettlement(), which reads the balance.`
         })
-        expectFetchCalls([STATUS_URL(id),fetchInit('GET', { bearer: DUMMY_ACCESS_TOKEN })])
+        expectFetchCalls([STATUS_URL(id), fetchInit('GET', { bearer: DUMMY_ACCESS_TOKEN })])
       })
 
       test("should map a 404 to a ConfidentialStatusUnavailableError for an id this process did not quote, with 'confidential: true'", async () => {
@@ -2105,7 +2106,7 @@ describe('NearIntentsSwidgeProtocol', () => {
           status: 404,
           message: `1Click shows the status of the NEAR Confidential Balance operation '${id}' only with its owner's session, and this account has none for this 'baseUrl' and 'apiKey' that can be had without a signature: confirm it with waitForConfidentialSettlement(), which reads the balance.`
         })
-        expectFetchCalls([STATUS_URL(id),fetchInit('GET')])
+        expectFetchCalls([STATUS_URL(id), fetchInit('GET')])
       })
 
       test("should not map a 404 to a ConfidentialStatusUnavailableError for an id this process did not quote, without 'confidential: true'", async () => {
@@ -2118,7 +2119,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expect(promise).rejects.toBeInstanceOf(NoSuchElementError)
         await expect(promise).rejects.not.toBeInstanceOf(ConfidentialStatusUnavailableError)
         await expect(promise).rejects.toMatchObject({ message: `1Click has no swap for the deposit address '${id}'.` })
-        expectFetchCalls([STATUS_URL(id),fetchInit('GET')])
+        expectFetchCalls([STATUS_URL(id), fetchInit('GET')])
       })
     })
   })

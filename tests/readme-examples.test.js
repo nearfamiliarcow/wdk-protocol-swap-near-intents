@@ -32,6 +32,7 @@ import {
   DUMMY_CURRENT_SALT,
   DUMMY_EVM_OWNER_ADDRESS,
   DUMMY_RANDOM_BYTES,
+  NONCE_RANDOM_LENGTH,
   EVM_ADDRESS,
   NEAR_RPC_URL,
   NOW,
@@ -896,7 +897,7 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
         expect(signMock).toHaveBeenCalledTimes(1)
         expect(signMock).toHaveBeenCalledWith(OWNER_SIGN_IN_PAYLOAD)
         expect(randomBytesMock).toHaveBeenCalledTimes(1)
-        expect(randomBytesMock).toHaveBeenCalledWith(7) // the random bytes of the nonce
+        expect(randomBytesMock).toHaveBeenCalledWith(NONCE_RANDOM_LENGTH)
         expect(postedBodies(fetchMock, '/v0/auth/authenticate')).toEqual([{ signedData: evmSignedData(OWNER_SIGN_IN_PAYLOAD) }])
         expect(fetchMock.mock.calls.map(([url, init]) => [url, init.headers])).toEqual([
           [NEAR_RPC_URL, { Accept: 'application/json', 'Content-Type': 'application/json' }],

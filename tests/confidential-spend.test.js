@@ -34,6 +34,7 @@ import {
   DUMMY_API_KEY,
   DUMMY_PROXY_URL,
   DUMMY_RANDOM_BYTES,
+  NONCE_RANDOM_LENGTH,
   ENSURE_HINT,
   EVM_ADDRESS,
   NEAR_RPC_FALLBACK_URL,
@@ -1371,7 +1372,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(fetchMock).toHaveBeenNthCalledWith(5, URL_OF.quote, fetchInit('POST', { body: withdrawRequest({ dry: false }), bearer: DUMMY_ACCESS_TOKEN }))
         expect(signMock.mock.calls).toEqual([[signInPayload(EVM.accountId)], [generatedPayload()]])
         expect(randomBytesMock).toHaveBeenCalledTimes(1)
-        expect(randomBytesMock).toHaveBeenCalledWith(7) // the random bytes of the sign-in nonce
+        expect(randomBytesMock).toHaveBeenCalledWith(NONCE_RANDOM_LENGTH)
         expect(result).toEqual(spendResult(liveQuote))
       })
     })

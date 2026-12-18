@@ -27,8 +27,8 @@ import {
   DUMMY_RANDOM_BYTES,
   ENSURE_HINT,
   EVM_ADDRESS,
-  NEAR_RPC_FALLBACK_URL,
   NEAR_RPC_URL,
+  NONCE_RANDOM_LENGTH,
   NOW,
   OTHER_PROXY_URL,
   REFRESHED_ACCESS_TOKEN,
@@ -38,7 +38,6 @@ import {
   fetchInit,
   jsonResponse,
   loadFixture,
-  postedBodies,
   routeFetch,
   saltRpcInit,
   signAsEvmWallet,
@@ -54,10 +53,6 @@ jest.unstable_mockModule('@noble/hashes/utils.js', () => ({
   ...nobleUtils,
   randomBytes: randomBytesMock
 }))
-
-/** The number of random bytes at the end of a sign-in nonce. */
-const NONCE_RANDOM_LENGTH = 7
-
 const {
   default: NearIntentsSwidgeProtocol,
   ConfidentialStatusUnavailableError,
@@ -160,11 +155,29 @@ function otherAccount () {
   return new WalletAccountEvm(EVM_ADDRESS, otherSignMock)
 }
 
-/** The 1Click calls, by method and url: every call but the salt reads of the NEAR RPCs. */
-function oneClickCalls () {
-  return fetchMock.mock.calls
-    .filter(([url]) => url !== NEAR_RPC_URL && url !== NEAR_RPC_FALLBACK_URL)
-    .map(([url, init]) => `${init?.method ?? 'GET'} ${url}`)
+/** The fetch call of the intents.near salt read on the first NEAR RPC. */
+function saltCall () {
+  return [NEAR_RPC_URL, saltRpcInit()]
+}
+
+/** The fetch call of a sign-in with the owner's signature of a payload. */
+function authCall (payload) {
+  return [AUTH_URL, fetchInit('POST', { body: { signedData: evmSignedData(payload) } })]
+}
+
+/** The fetch call of a renewal with the fixture's refresh token. */
+function refreshCall () {
+  return [REFRESH_URL, fetchInit('POST', { body: { refreshToken: DUMMY_REFRESH_TOKEN } })]
+}
+
+/** The fetch call of a balance read with an access token. */
+function balancesCall (accessToken) {
+  return [BALANCES_URL, fetchInit('GET', { bearer: accessToken })]
+}
+
+/** The fetch call of the status read of DEPOSIT_ADDRESS with an access token. */
+function statusCall (accessToken) {
+  return [STATUS_URL, fetchInit('GET', { bearer: accessToken })]
 }
 
 /** The sign-in payload the owner's wallet signs at NOW: salt 252812b3, deadline NOW + 5 min, start NOW, DUMMY_RANDOM_BYTES. */
@@ -229,10 +242,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         body: undefined
       })
       expect(JSON.stringify(error)).not.toContain(DUMMY_ACCESS_TOKEN)
-      expect(fetchMock.mock.calls).toEqual([
-        [NEAR_RPC_URL, saltRpcInit()],
-        [AUTH_URL, fetchInit('POST', { body: { signedData: evmSignedData(PAYLOAD_AT_NOW) } })]
-      ])
+      expect(fetchMock.mock.calls).toEqual([saltCall(), authCall(PAYLOAD_AT_NOW)])
       expect(randomBytesMock).toHaveBeenCalledTimes(1)
       expect(randomBytesMock).toHaveBeenCalledWith(NONCE_RANDOM_LENGTH)
       expect(ownerSignMock).toHaveBeenCalledTimes(1)
@@ -262,7 +272,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       const session = await protocol.authenticateConfidentialBalance()
 
       expect(session).toEqual({ accountId: OWNER_ID, standard: 'erc191', expiresAt: EXPIRES_AT })
-      expect(oneClickCalls()).toEqual([`POST ${AUTH_URL}`])
+      expect(fetchMock.mock.calls).toEqual([saltCall(), authCall(PAYLOAD_AT_NOW)])
       expect(randomBytesMock).toHaveBeenCalledTimes(1)
       expect(randomBytesMock).toHaveBeenCalledWith(NONCE_RANDOM_LENGTH)
       expect(ownerSignMock).toHaveBeenCalledTimes(1)
@@ -281,8 +291,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       const balances = await protocol.getConfidentialBalances()
 
       expect(balances).toEqual(BALANCES)
-      expect(fetchMock).toHaveBeenCalledTimes(1)
-      expect(fetchMock).toHaveBeenCalledWith(BALANCES_URL, fetchInit('GET', { bearer: DUMMY_ACCESS_TOKEN }))
+      expect(fetchMock.mock.calls).toEqual([balancesCall(DUMMY_ACCESS_TOKEN)])
     })
 
     test('should keep the refresh token for at most 30 days, whatever lifetime 1Click gives it', async () => {
@@ -315,9 +324,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       expect(first).toEqual(BALANCES)
       expect(second).toEqual(BALANCES)
-      expect(oneClickCalls()).toEqual([`POST ${REFRESH_URL}`, `GET ${BALANCES_URL}`, `GET ${BALANCES_URL}`])
-      expect(fetchMock).toHaveBeenCalledWith(REFRESH_URL, fetchInit('POST', { body: { refreshToken: DUMMY_REFRESH_TOKEN } }))
-      expect(fetchMock).toHaveBeenLastCalledWith(BALANCES_URL, fetchInit('GET', { bearer: REFRESHED_ACCESS_TOKEN }))
+      expect(fetchMock.mock.calls).toEqual([refreshCall(), balancesCall(REFRESHED_ACCESS_TOKEN), balancesCall(REFRESHED_ACCESS_TOKEN)])
       expect(ownerSignMock).not.toHaveBeenCalled()
     })
 
@@ -332,7 +339,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       const session = await createProtocol(account).ensureConfidentialSession()
 
       expect(session).toEqual({ accountId: OWNER_ID, expiresAt: RENEWED_EXPIRES_AT, obtained: 'refreshed' })
-      expect(fetchMock).toHaveBeenCalledWith(REFRESH_URL, fetchInit('POST', { body: { refreshToken: DUMMY_REFRESH_TOKEN } }))
+      expect(fetchMock.mock.calls).toEqual([refreshCall()])
       expect(ownerSignMock).not.toHaveBeenCalled()
     })
 
@@ -356,8 +363,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         const SESSION = { accountId: OWNER_ID, expiresAt: RENEWED_EXPIRES_AT, obtained: 'refreshed' }
         await expect(sessions).resolves.toEqual([SESSION, SESSION, SESSION])
-        expect(oneClickCalls()).toEqual([`POST ${REFRESH_URL}`])
-        expect(fetchMock).toHaveBeenCalledWith(REFRESH_URL, fetchInit('POST', { body: { refreshToken: DUMMY_REFRESH_TOKEN } }))
+        expect(fetchMock.mock.calls).toEqual([refreshCall()])
         expect(ownerSignMock).not.toHaveBeenCalled()
       })
 
@@ -371,9 +377,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         release()
 
         await expect(reads).resolves.toEqual([BALANCES, BALANCES, BALANCES])
-        expect(oneClickCalls()).toEqual([`POST ${REFRESH_URL}`, `GET ${BALANCES_URL}`, `GET ${BALANCES_URL}`, `GET ${BALANCES_URL}`])
-        expect(fetchMock).toHaveBeenCalledWith(REFRESH_URL, fetchInit('POST', { body: { refreshToken: DUMMY_REFRESH_TOKEN } }))
-        expect(fetchMock).toHaveBeenLastCalledWith(BALANCES_URL, fetchInit('GET', { bearer: REFRESHED_ACCESS_TOKEN }))
+        expect(fetchMock.mock.calls).toEqual([refreshCall(), balancesCall(REFRESHED_ACCESS_TOKEN), balancesCall(REFRESHED_ACCESS_TOKEN), balancesCall(REFRESHED_ACCESS_TOKEN)])
         expect(ownerSignMock).not.toHaveBeenCalled()
       })
     })
@@ -387,8 +391,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       const balances = await createProtocol(account).getConfidentialBalances()
 
       expect(balances).toEqual(BALANCES)
-      expect(oneClickCalls()).toEqual([`POST ${REFRESH_URL}`, `POST ${REFRESH_URL}`, `GET ${BALANCES_URL}`])
-      expect(fetchMock).toHaveBeenLastCalledWith(BALANCES_URL, fetchInit('GET', { bearer: REFRESHED_ACCESS_TOKEN }))
+      expect(fetchMock.mock.calls).toEqual([refreshCall(), refreshCall(), balancesCall(REFRESHED_ACCESS_TOKEN)])
     })
 
     test('should retry a renewal once on a network error', async () => {
@@ -400,10 +403,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       const balances = await createProtocol(account).getConfidentialBalances()
 
       expect(balances).toEqual(BALANCES)
-      expect(oneClickCalls()).toEqual([`POST ${REFRESH_URL}`, `POST ${REFRESH_URL}`, `GET ${BALANCES_URL}`])
-      expect(fetchMock).toHaveBeenNthCalledWith(1, REFRESH_URL, fetchInit('POST', { body: { refreshToken: DUMMY_REFRESH_TOKEN } }))
-      expect(fetchMock).toHaveBeenNthCalledWith(2, REFRESH_URL, fetchInit('POST', { body: { refreshToken: DUMMY_REFRESH_TOKEN } }))
-      expect(fetchMock).toHaveBeenLastCalledWith(BALANCES_URL, fetchInit('GET', { bearer: REFRESHED_ACCESS_TOKEN }))
+      expect(fetchMock.mock.calls).toEqual([refreshCall(), refreshCall(), balancesCall(REFRESHED_ACCESS_TOKEN)])
     })
 
     test('should keep using a token still valid for more than 30 seconds when its renewal keeps failing (5xx), and keep the session', async () => {
@@ -414,8 +414,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       const balances = await createProtocol(account).getConfidentialBalances()
 
       expect(balances).toEqual(BALANCES)
-      expect(oneClickCalls()).toEqual([`POST ${REFRESH_URL}`, `POST ${REFRESH_URL}`, `GET ${BALANCES_URL}`])
-      expect(fetchMock).toHaveBeenLastCalledWith(BALANCES_URL, fetchInit('GET', { bearer: DUMMY_ACCESS_TOKEN }))
+      expect(fetchMock.mock.calls).toEqual([refreshCall(), refreshCall(), balancesCall(DUMMY_ACCESS_TOKEN)])
     })
 
     describe('when the renewal fails transiently and the token expires within 30 seconds', () => {
@@ -439,7 +438,7 @@ describe('NearIntentsSwidgeProtocol', () => {
           status: 503,
           body: '{"message":"dummy-unavailable [redacted]"}'
         })
-        expect(oneClickCalls()).toEqual([`POST ${REFRESH_URL}`, `POST ${REFRESH_URL}`])
+        expect(fetchMock.mock.calls).toEqual([refreshCall(), refreshCall()])
         expect(ownerSignMock).not.toHaveBeenCalled()
       })
 
@@ -452,8 +451,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         const balances = await protocol.getConfidentialBalances()
 
         expect(balances).toEqual(BALANCES)
-        expect(oneClickCalls()).toEqual([`POST ${REFRESH_URL}`, `GET ${BALANCES_URL}`])
-        expect(fetchMock).toHaveBeenLastCalledWith(BALANCES_URL, fetchInit('GET', { bearer: REFRESHED_ACCESS_TOKEN }))
+        expect(fetchMock.mock.calls).toEqual([refreshCall(), balancesCall(REFRESHED_ACCESS_TOKEN)])
         expect(ownerSignMock).not.toHaveBeenCalled()
       })
     })
@@ -477,7 +475,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         message: `1Click refused to renew the NEAR Confidential Balance session (HTTP ${status}).${ENSURE_HINT} Nothing was sent.`,
         reauth: { ownerId: OWNER_ID, family: 'evm' }
       })
-      expect(oneClickCalls()).toEqual([`POST ${REFRESH_URL}`])
+      expect(fetchMock.mock.calls).toEqual([refreshCall()])
       expect(ownerSignMock).not.toHaveBeenCalled()
     })
 
@@ -520,7 +518,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       })
       const serialised = JSON.stringify({ ...error, message: error.message, cause: { ...error.cause, message: error.cause.message } })
       for (const token of [DUMMY_ACCESS_TOKEN, DUMMY_REFRESH_TOKEN]) expect(serialised).not.toContain(token)
-      expect(oneClickCalls()).toEqual([`POST ${REFRESH_URL}`])
+      expect(fetchMock.mock.calls).toEqual([refreshCall()])
     })
 
     test.each([
@@ -540,7 +538,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         message: '1Click API POST /v0/auth/refresh returned a malformed response: expected an access token and an expiresIn from 60 to 86400 seconds.',
         body: undefined
       })
-      expect(oneClickCalls()).toEqual([`POST ${REFRESH_URL}`])
+      expect(fetchMock.mock.calls).toEqual([refreshCall()])
     })
 
     describe('when a renewal after a status 401 fails transiently', () => {
@@ -561,10 +559,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         await expect(promise).rejects.toBeInstanceOf(OneClickApiError)
         await expect(promise).rejects.toMatchObject({ reason: 'INTERNAL_SERVER_ERROR', message: REFRESH_UNAVAILABLE_MESSAGE, path: '/v0/auth/refresh' })
-        expect(oneClickCalls()).toEqual([`GET ${STATUS_URL}`, `POST ${REFRESH_URL}`, `POST ${REFRESH_URL}`])
-        expect(fetchMock).toHaveBeenNthCalledWith(1, STATUS_URL, fetchInit('GET', { bearer: DUMMY_ACCESS_TOKEN }))
-        expect(fetchMock).toHaveBeenNthCalledWith(2, REFRESH_URL, fetchInit('POST', { body: { refreshToken: DUMMY_REFRESH_TOKEN } }))
-        expect(fetchMock).toHaveBeenNthCalledWith(3, REFRESH_URL, fetchInit('POST', { body: { refreshToken: DUMMY_REFRESH_TOKEN } }))
+        expect(fetchMock.mock.calls).toEqual([statusCall(DUMMY_ACCESS_TOKEN), refreshCall(), refreshCall()])
         expect(ownerSignMock).not.toHaveBeenCalled()
       })
 
@@ -592,7 +587,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       await expect(promise).rejects.toBeInstanceOf(OneClickApiError)
       await expect(promise).rejects.toMatchObject({ reason: 'INTERNAL_SERVER_ERROR', message: REFRESH_UNAVAILABLE_MESSAGE, path: '/v0/auth/refresh' })
       // Retried once, and no status request.
-      expect(oneClickCalls()).toEqual([`POST ${REFRESH_URL}`, `POST ${REFRESH_URL}`])
+      expect(fetchMock.mock.calls).toEqual([refreshCall(), refreshCall()])
     })
 
     describe('when the session is dropped while its renewal is in flight', () => {
@@ -616,7 +611,7 @@ describe('NearIntentsSwidgeProtocol', () => {
           message: `The NEAR Confidential Balance session was dropped while it was renewed.${ENSURE_HINT} Nothing was sent.`,
           reauth: { ownerId: OWNER_ID, family: 'evm' }
         })
-        expect(oneClickCalls()).toEqual([`POST ${REFRESH_URL}`])
+        expect(fetchMock.mock.calls).toEqual([refreshCall()])
       })
 
       test('should have no session afterwards', async () => {
@@ -647,7 +642,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       const balances = await protocol.getConfidentialBalances()
 
       expect(balances).toEqual(BALANCES)
-      expect(fetchMock).toHaveBeenLastCalledWith(BALANCES_URL, fetchInit('GET', { bearer: 'dummy-new-sign-in-token' }))
+      expect(fetchMock.mock.calls).toEqual([refreshCall(), saltCall(), authCall(PAYLOAD_AT_RENEW), balancesCall('dummy-new-sign-in-token')])
     })
 
     test('should not renew after clearConfidentialSession: the refresh token is gone with the session', async () => {
@@ -672,7 +667,10 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       expect(first).toEqual(BALANCES)
       expect(second).toEqual(BALANCES)
-      expect(oneClickCalls()).toEqual([`POST ${AUTH_URL}`, `GET ${BALANCES_URL}`, `POST ${AUTH_URL}`, `GET ${BALANCES_URL}`])
+      expect(fetchMock.mock.calls).toEqual([
+        saltCall(), authCall(PAYLOAD_AT_NOW), balancesCall(DUMMY_ACCESS_TOKEN),
+        saltCall(), authCall(PAYLOAD_AT_RENEW), balancesCall(DUMMY_ACCESS_TOKEN)
+      ])
       expect(randomBytesMock).toHaveBeenCalledTimes(2)
       expect(randomBytesMock).toHaveBeenNthCalledWith(1, NONCE_RANDOM_LENGTH)
       expect(randomBytesMock).toHaveBeenNthCalledWith(2, NONCE_RANDOM_LENGTH)
@@ -701,7 +699,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         _sourceChainCache: {},
         _supportUrl: 'https://near.com/support'
       }))
-      expect(oneClickCalls()).toEqual([`POST ${REFRESH_URL}`])
+      expect(fetchMock.mock.calls).toEqual([refreshCall()])
     })
 
     test('should keep the access and refresh tokens out of the error of a renewed session 1Click refuses', async () => {
@@ -723,8 +721,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       })
       const serialised = JSON.stringify({ error, message: error.message, cause: { ...error.cause, message: error.cause.message } })
       for (const token of [DUMMY_ACCESS_TOKEN, REFRESHED_ACCESS_TOKEN, DUMMY_REFRESH_TOKEN]) expect(serialised).not.toContain(token)
-      expect(oneClickCalls()).toEqual([`GET ${BALANCES_URL}`, `POST ${REFRESH_URL}`])
-      expect(fetchMock).toHaveBeenNthCalledWith(1, BALANCES_URL, fetchInit('GET', { bearer: REFRESHED_ACCESS_TOKEN }))
+      expect(fetchMock.mock.calls).toEqual([balancesCall(REFRESHED_ACCESS_TOKEN), refreshCall()])
     })
   })
 
@@ -749,7 +746,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       const session = await protocol.ensureConfidentialSession({ minValidityMs: MAX_MIN_VALIDITY_MS })
 
       expect(session).toEqual({ accountId: OWNER_ID, expiresAt: Math.floor(SPEND_RENEW_AT / 1000) + REFRESHED_EXPIRES_IN, obtained: 'refreshed' })
-      expect(oneClickCalls()).toEqual([`POST ${REFRESH_URL}`])
+      expect(fetchMock.mock.calls).toEqual([refreshCall()])
       expect(ownerSignMock).not.toHaveBeenCalled()
     })
 
@@ -765,7 +762,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       const expiresAt = Math.floor(SPEND_RENEW_AT / 1000) + SHORT_EXPIRES_IN
       expect(first).toEqual({ accountId: OWNER_ID, expiresAt, obtained: 'refreshed' })
       expect(second).toEqual({ accountId: OWNER_ID, expiresAt, obtained: 'refreshed' })
-      expect(oneClickCalls()).toEqual([`POST ${REFRESH_URL}`, `POST ${REFRESH_URL}`])
+      expect(fetchMock.mock.calls).toEqual([refreshCall(), refreshCall()])
       expect(ownerSignMock).not.toHaveBeenCalled()
     })
 
@@ -806,7 +803,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         const session = await protocol.ensureConfidentialSession({ minValidityMs: MAX_MIN_VALIDITY_MS })
 
         expect(session).toEqual({ accountId: OWNER_ID, expiresAt: Math.floor(at / 1000) + REFRESHED_EXPIRES_IN, obtained: 'refreshed' })
-        expect(oneClickCalls()).toEqual([`POST ${REFRESH_URL}`])
+        expect(fetchMock.mock.calls).toEqual([refreshCall()])
         expect(ownerSignMock).not.toHaveBeenCalled()
       })
 
@@ -818,7 +815,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         const session = await protocol.ensureConfidentialSession()
 
         expect(session).toEqual({ accountId: OWNER_ID, expiresAt: Math.floor(at / 1000) + REFRESHED_EXPIRES_IN, obtained: 'refreshed' })
-        expect(oneClickCalls()).toEqual([`POST ${REFRESH_URL}`])
+        expect(fetchMock.mock.calls).toEqual([refreshCall()])
         expect(ownerSignMock).not.toHaveBeenCalled()
       })
 
@@ -829,7 +826,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         const session = await protocol.ensureConfidentialSession()
 
         expect(session).toEqual({ accountId: OWNER_ID, expiresAt: Math.floor(LIVE_REFRESH_END_AT / 1000) + DUMMY_AUTH_RESPONSE.expiresIn, obtained: 'signed' })
-        expect(oneClickCalls()).toEqual([`POST ${AUTH_URL}`])
+        expect(fetchMock.mock.calls).toEqual([saltCall(), authCall(signInPayload(OWNER_ID, { at: LIVE_REFRESH_END_AT }))])
         expect(randomBytesMock).toHaveBeenCalledTimes(1)
         expect(randomBytesMock).toHaveBeenCalledWith(NONCE_RANDOM_LENGTH)
         expect(ownerSignMock).toHaveBeenCalledTimes(1)
@@ -847,7 +844,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       expect(randomBytesMock).toHaveBeenCalledWith(NONCE_RANDOM_LENGTH)
       expect(ownerSignMock).toHaveBeenCalledTimes(1)
       expect(ownerSignMock).toHaveBeenCalledWith(PAYLOAD_AT_NOW)
-      expect(oneClickCalls()).toEqual([`POST ${AUTH_URL}`])
+      expect(fetchMock.mock.calls).toEqual([saltCall(), authCall(PAYLOAD_AT_NOW)])
     })
 
     test('should throw a OneClickApiError INVALID_RESPONSE when the sign-in answer has no refresh token, after one signature', async () => {
@@ -863,10 +860,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         body: undefined
       })
       expect(JSON.stringify(error)).not.toContain(DUMMY_ACCESS_TOKEN)
-      expect(fetchMock.mock.calls).toEqual([
-        [NEAR_RPC_URL, saltRpcInit()],
-        [AUTH_URL, fetchInit('POST', { body: { signedData: evmSignedData(PAYLOAD_AT_NOW) } })]
-      ])
+      expect(fetchMock.mock.calls).toEqual([saltCall(), authCall(PAYLOAD_AT_NOW)])
       expect(randomBytesMock).toHaveBeenCalledTimes(1)
       expect(randomBytesMock).toHaveBeenCalledWith(NONCE_RANDOM_LENGTH)
       expect(ownerSignMock).toHaveBeenCalledTimes(1)
@@ -885,10 +879,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         message: '1Click API POST /v0/auth/authenticate failed with HTTP 500: dummy-unavailable.',
         status: 500
       })
-      expect(fetchMock.mock.calls).toEqual([
-        [NEAR_RPC_URL, saltRpcInit()],
-        [AUTH_URL, fetchInit('POST', { body: { signedData: evmSignedData(PAYLOAD_AT_NOW) } })]
-      ])
+      expect(fetchMock.mock.calls).toEqual([saltCall(), authCall(PAYLOAD_AT_NOW)])
       expect(randomBytesMock).toHaveBeenCalledTimes(1)
       expect(randomBytesMock).toHaveBeenCalledWith(NONCE_RANDOM_LENGTH)
       expect(ownerSignMock).toHaveBeenCalledTimes(1)
@@ -916,7 +907,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       const session = await protocol.ensureConfidentialSession()
 
       expect(session).toEqual({ accountId: OWNER_ID, expiresAt: Math.floor(RENEW_AT / 1000) + DUMMY_AUTH_RESPONSE.expiresIn, obtained: 'signed' })
-      expect(oneClickCalls()).toEqual([`POST ${REFRESH_URL}`, `POST ${AUTH_URL}`])
+      expect(fetchMock.mock.calls).toEqual([refreshCall(), saltCall(), authCall(PAYLOAD_AT_RENEW)])
       expect(randomBytesMock).toHaveBeenCalledTimes(1)
       expect(randomBytesMock).toHaveBeenCalledWith(NONCE_RANDOM_LENGTH)
       expect(ownerSignMock).toHaveBeenCalledTimes(1)
@@ -930,7 +921,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       const session = await protocol.ensureConfidentialSession()
 
       expect(session).toEqual({ accountId: OWNER_ID, expiresAt: Math.floor(REFRESH_EXPIRES_AT / 1000) + DUMMY_AUTH_RESPONSE.expiresIn, obtained: 'signed' })
-      expect(oneClickCalls()).toEqual([`POST ${AUTH_URL}`])
+      expect(fetchMock.mock.calls).toEqual([saltCall(), authCall(signInPayload(OWNER_ID, { at: REFRESH_EXPIRES_AT }))])
       expect(randomBytesMock).toHaveBeenCalledTimes(1)
       expect(randomBytesMock).toHaveBeenCalledWith(NONCE_RANDOM_LENGTH)
       expect(ownerSignMock).toHaveBeenCalledTimes(1)
@@ -948,7 +939,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       expect(randomBytesMock).toHaveBeenCalledWith(NONCE_RANDOM_LENGTH)
       expect(ownerSignMock).toHaveBeenCalledTimes(1)
       expect(ownerSignMock).toHaveBeenCalledWith(PAYLOAD_AT_NOW)
-      expect(oneClickCalls()).toEqual([`POST ${AUTH_URL}`])
+      expect(fetchMock.mock.calls).toEqual([saltCall(), authCall(PAYLOAD_AT_NOW)])
     })
 
     describe('when a renewal fails transiently', () => {
@@ -967,7 +958,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         await expect(promise).rejects.toBeInstanceOf(OneClickApiError)
         await expect(promise).rejects.toMatchObject({ reason: 'INTERNAL_SERVER_ERROR', message: REFRESH_UNAVAILABLE_MESSAGE, status: 503 })
-        expect(oneClickCalls()).toEqual([`POST ${REFRESH_URL}`, `POST ${REFRESH_URL}`])
+        expect(fetchMock.mock.calls).toEqual([refreshCall(), refreshCall()])
         expect(ownerSignMock).not.toHaveBeenCalled()
       })
 
@@ -980,7 +971,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         const session = await protocol.ensureConfidentialSession()
 
         expect(session).toEqual({ accountId: OWNER_ID, expiresAt: RENEWED_EXPIRES_AT, obtained: 'refreshed' })
-        expect(oneClickCalls()).toEqual([`POST ${REFRESH_URL}`])
+        expect(fetchMock.mock.calls).toEqual([refreshCall()])
         expect(ownerSignMock).not.toHaveBeenCalled()
       })
     })
@@ -1051,8 +1042,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         const session = await createProtocol(otherAccount(), CONFIG).ensureConfidentialSession()
 
         expect(session).toEqual({ accountId: OWNER_ID, expiresAt: RENEWED_EXPIRES_AT, obtained: 'refreshed' })
-        expect(oneClickCalls()).toEqual([`POST ${REFRESH_URL}`])
-        expect(fetchMock).toHaveBeenCalledWith(REFRESH_URL, fetchInit('POST', { body: { refreshToken: DUMMY_REFRESH_TOKEN } }))
+        expect(fetchMock.mock.calls).toEqual([refreshCall()])
         expect(otherSignMock).not.toHaveBeenCalled()
         expect(ownerSignMock).not.toHaveBeenCalled()
       })
@@ -1066,8 +1056,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         const balances = await createProtocol(owner).getConfidentialBalances()
 
         expect(balances).toEqual(BALANCES)
-        expect(oneClickCalls()).toEqual([`GET ${BALANCES_URL}`])
-        expect(fetchMock).toHaveBeenLastCalledWith(BALANCES_URL, fetchInit('GET', { bearer: REFRESHED_ACCESS_TOKEN }))
+        expect(fetchMock.mock.calls).toEqual([balancesCall(REFRESHED_ACCESS_TOKEN)])
         expect(otherSignMock).not.toHaveBeenCalled()
         expect(ownerSignMock).not.toHaveBeenCalled()
       })
@@ -1090,7 +1079,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         await expect(promise).rejects.toBeInstanceOf(ConfidentialSwapError)
         await expect(promise).rejects.toMatchObject({ reason: 'CONFIDENTIAL_NOT_OWNER', message: NOT_OWNER_MESSAGE, reauth: OWNER_REAUTH })
-        expect(oneClickCalls()).toEqual([`POST ${REFRESH_URL}`])
+        expect(fetchMock.mock.calls).toEqual([refreshCall()])
         expect(otherSignMock).not.toHaveBeenCalled()
         expect(ownerSignMock).not.toHaveBeenCalled()
       })
@@ -1125,7 +1114,8 @@ describe('NearIntentsSwidgeProtocol', () => {
           refundedAmount: 0n,
           refundReason: undefined
         })
-        expect(postedBodies(fetchMock, '/v0/auth/refresh')).toEqual([{ refreshToken: DUMMY_REFRESH_TOKEN }])
+        // The token list is read after a completed status, to map its amounts.
+        expect(fetchMock.mock.calls).toEqual([statusCall(DUMMY_ACCESS_TOKEN), refreshCall(), statusCall(REFRESHED_ACCESS_TOKEN), [`${DEFAULT_BASE_URL}/v0/tokens`, fetchInit('GET')]])
         expect(otherSignMock).not.toHaveBeenCalled()
         expect(ownerSignMock).not.toHaveBeenCalled()
       })
@@ -1147,9 +1137,7 @@ describe('NearIntentsSwidgeProtocol', () => {
           status: 401,
           reauth: OWNER_REAUTH
         })
-        expect(oneClickCalls()).toEqual([`GET ${STATUS_URL}`, `POST ${REFRESH_URL}`])
-        expect(fetchMock).toHaveBeenNthCalledWith(1, STATUS_URL, fetchInit('GET', { bearer: DUMMY_ACCESS_TOKEN }))
-        expect(fetchMock).toHaveBeenNthCalledWith(2, REFRESH_URL, fetchInit('POST', { body: { refreshToken: DUMMY_REFRESH_TOKEN } }))
+        expect(fetchMock.mock.calls).toEqual([statusCall(DUMMY_ACCESS_TOKEN), refreshCall()])
         expect(otherSignMock).not.toHaveBeenCalled()
         expect(ownerSignMock).not.toHaveBeenCalled()
       })

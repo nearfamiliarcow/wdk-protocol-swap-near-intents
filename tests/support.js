@@ -246,6 +246,9 @@ function prefixedHash (prefix, text) {
  */
 export const DUMMY_RANDOM_BYTES = Uint8Array.of(0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17)
 
+/** How many random bytes the sign-in nonce asks the entropy source for (the module's nonce layout). */
+export const NONCE_RANDOM_LENGTH = 7
+
 /** Writes a time in ms as nanoseconds, u64 little endian. */
 function nanosLE (ms) {
   const bytes = new Uint8Array(8)
@@ -535,9 +538,6 @@ const NONCE_LENGTH = 32
 
 /** The first bytes of a versioned intents nonce: magic 5628f6c6, version 0, the current salt (spends do not check it: 1Click builds their nonce). */
 const VERSIONED_NONCE_HEADER = Buffer.from(NONCE_MAGIC_VERSION + DUMMY_CURRENT_SALT, 'hex')
-
-/** The number of random bytes at the end of an intents nonce. */
-const NONCE_RANDOM_LENGTH = 7
 
 // Before s5 the nonce was the bytes 0 to 31, which the nonce check refuses (red-team F8).
 /**
