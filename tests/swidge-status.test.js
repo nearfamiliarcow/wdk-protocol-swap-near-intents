@@ -15,6 +15,7 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals'
 
 import NearIntentsSwidgeProtocol, {
+  NEAR_INTENTS_SUPPORT_URL,
   NoSuchElementError,
   OneClickApiError,
   OneClickRequestError,
@@ -33,6 +34,7 @@ import {
   TON_ADDRESS,
   fetchInit,
   jsonResponse,
+  loadFixture,
   routeFetch,
   statusResponse,
   useFixedClock
@@ -122,7 +124,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       ['KNOWN_DEPOSIT_TX', 'pending'],
       ['PROCESSING', 'pending'],
       ['SUCCESS', 'completed'],
-      ['FAILED', 'failed'],
+      ['REFUNDED', 'refunded'],
       ['DUMMY_NEW_STATUS', 'pending']
     ])('should map the 1Click status %s to %s', async (rawStatus, status) => {
       routeFetch(fetchMock, { status: () => statusResponse(rawStatus) })
@@ -131,7 +133,86 @@ describe('NearIntentsSwidgeProtocol', () => {
       const result = await protocol.getSwidgeStatus(DEPOSIT_ADDRESS)
 
       expect(result).toEqual(expectedStatus({ status, rawStatus }))
+      expect(result.support).toBeUndefined()
       expectGetCalls(STATUS_URL, TOKENS_URL)
+    })
+
+    describe('FAILED', () => {
+      const DUMMY_SWAP_DETAILS = {
+        originChainTxHashes: [{ hash: 'dummy-origin-tx-hash' }, { hash: 42 }],
+        destinationChainTxHashes: [{ hash: 'dummy-destination-tx-hash' }],
+        intentHashes: ['dummy-intent-hash', 7],
+        nearTxHashes: ['dummy-near-tx-hash']
+      }
+
+      test("should map FAILED to failed with the support path: the NEAR support page and the swidge's public ids", async () => {
+        routeFetch(fetchMock, { status: () => statusResponse('FAILED', { swapDetails: DUMMY_SWAP_DETAILS }) })
+        const protocol = createProtocol()
+
+        const result = await protocol.getSwidgeStatus(DEPOSIT_ADDRESS, CHAIN_HINTS)
+
+        expect(result).toMatchObject({ status: 'failed', rawStatus: 'FAILED' })
+        expect(result.support).toEqual({
+          url: 'https://near.com/support',
+          summary: `1Click reports the swidge '${DEPOSIT_ADDRESS}' as FAILED.`,
+          ids: {
+            swidgeId: DEPOSIT_ADDRESS,
+            depositAddress: DEPOSIT_ADDRESS,
+            depositMemo: undefined,
+            correlationIds: [DUMMY_CORRELATION_ID],
+            quoteCorrelationId: undefined,
+            ownerId: undefined,
+            intentHashes: ['dummy-intent-hash'],
+            txHashes: ['dummy-origin-tx-hash', 'dummy-destination-tx-hash', 'dummy-near-tx-hash'],
+            rawStatus: 'FAILED',
+            quoteTimestamp: '2026-12-07T20:47:05.657Z',
+            quoteDeadline: DUMMY_QUOTE_DEADLINE,
+            intentDeadline: undefined,
+            statusUpdatedAt: DUMMY_UPDATED_AT,
+            reportedAt: new Date(NOW).toISOString()
+          }
+        })
+        expect(result.support.url).toBe(NEAR_INTENTS_SUPPORT_URL)
+        expect(result.supportText()).toBe([
+          'NEAR Intents support request (from @defuse-protocol/wdk-protocol-swidge-near-intents)',
+          '',
+          `1Click reports the swidge '${DEPOSIT_ADDRESS}' as FAILED.`,
+          '',
+          `Swidge id: ${DEPOSIT_ADDRESS}`,
+          `Deposit address: ${DEPOSIT_ADDRESS}`,
+          `Correlation ids: ${DUMMY_CORRELATION_ID}`,
+          'Intent hashes: dummy-intent-hash',
+          'Transaction hashes: dummy-origin-tx-hash, dummy-destination-tx-hash, dummy-near-tx-hash',
+          'Last 1Click status: FAILED',
+          `Status updated at: ${DUMMY_UPDATED_AT}`,
+          'Quote issued at: 2026-12-07T20:47:05.657Z',
+          `Quote deadline: ${DUMMY_QUOTE_DEADLINE}`,
+          `Reported at: ${new Date(NOW).toISOString()}`
+        ].join('\n'))
+        // supportText is not enumerable: spreads and serialisation see only the data.
+        expect(Object.keys(result)).not.toContain('supportText')
+      })
+
+      test('should never put the quote signature into the support ids or the ticket text', async () => {
+        routeFetch(fetchMock, { status: () => statusResponse('FAILED') })
+        const protocol = createProtocol()
+
+        const result = await protocol.getSwidgeStatus(DEPOSIT_ADDRESS, CHAIN_HINTS)
+        const signature = loadFixture('status-pending-deposit.json').quoteResponse.signature
+
+        expect(JSON.stringify(result.support)).not.toContain(signature)
+        expect(result.supportText()).not.toContain(signature)
+      })
+
+      test('should give the memo of an id with a memo, and skip hash lists that are not arrays', async () => {
+        routeFetch(fetchMock, { status: () => statusResponse('FAILED', { swapDetails: { originChainTxHashes: 'dummy', intentHashes: null, nearTxHashes: {} } }) })
+        const protocol = createProtocol()
+
+        const result = await protocol.getSwidgeStatus(`${DEPOSIT_ADDRESS}#dummy-memo`, CHAIN_HINTS)
+
+        expect(result.support.ids).toMatchObject({ swidgeId: `${DEPOSIT_ADDRESS}#dummy-memo`, depositAddress: DEPOSIT_ADDRESS, depositMemo: 'dummy-memo', intentHashes: [], txHashes: [] })
+        expect(result.supportText()).toContain('Deposit memo: dummy-memo')
+      })
     })
 
     test("should map PENDING_DEPOSIT past the quote deadline to a derived 'expired'", async () => {
@@ -767,17 +848,42 @@ describe('NearIntentsSwidgeProtocol', () => {
       expectGetCalls(STATUS_URL, TOKENS_URL)
     })
 
-    test.each([
-      ['REFUNDED', 'refunded'],
-      ['FAILED', 'failed']
-    ])('should return on the final status %s', async (rawStatus, status) => {
-      routeFetch(fetchMock, { status: () => statusResponse(rawStatus) })
+    test('should return on the final status REFUNDED with the refunded amount and reason', async () => {
+      routeFetch(fetchMock, { status: () => statusResponse('REFUNDED', { swapDetails: { refundedAmount: '4997600', refundReason: 'DUMMY_REFUND_REASON' } }) })
       const protocol = createProtocol()
 
       const result = await protocol.waitForCompletion(DEPOSIT_ADDRESS, { intervalMs: 1 })
 
-      expect(result).toEqual(expectedStatus({ status, rawStatus }))
+      expect(result).toEqual(expectedStatus({ status: 'refunded', rawStatus: 'REFUNDED', refundedAmount: 4_997_600n, refundReason: 'DUMMY_REFUND_REASON' }))
       expectGetCalls(STATUS_URL, TOKENS_URL)
+    })
+
+    test('should return on the final status FAILED, with the support path', async () => {
+      routeFetch(fetchMock, { status: () => statusResponse('FAILED') })
+      const protocol = createProtocol()
+
+      const result = await protocol.waitForCompletion(DEPOSIT_ADDRESS, { intervalMs: 1 })
+
+      expect(result).toMatchObject({ status: 'failed', rawStatus: 'FAILED', support: { url: 'https://near.com/support' } })
+      expect(result.supportText()).toContain(`Swidge id: ${DEPOSIT_ADDRESS}`)
+      expectGetCalls(STATUS_URL, TOKENS_URL)
+    })
+
+    // A live underpaid shield goes INCOMPLETE_DEPOSIT, then REFUNDED: report both clearly.
+    test('should report INCOMPLETE_DEPOSIT, then REFUNDED with the refund, when the wait goes on past action-required', async () => {
+      routeFetch(fetchMock, {
+        status: inOrder(
+          () => statusResponse('INCOMPLETE_DEPOSIT', { swapDetails: { depositedAmount: '3000000' } }),
+          () => statusResponse('REFUNDED', { swapDetails: { depositedAmount: '3000000', refundedAmount: '2997600', refundReason: 'PARTIAL_DEPOSIT' } })
+        )
+      })
+      const protocol = createProtocol()
+
+      const result = await protocol.waitForCompletion(DEPOSIT_ADDRESS, { intervalMs: 1, returnOnActionRequired: false, onStatus: onStatusMock, statusOptions: CHAIN_HINTS })
+
+      expect(onStatusMock.mock.calls.map(([status]) => [status.status, status.rawStatus])).toEqual([['action-required', 'INCOMPLETE_DEPOSIT'], ['refunded', 'REFUNDED']])
+      expect(onStatusMock.mock.calls[0][0].actionRequired).toMatchObject({ reason: 'INCOMPLETE_DEPOSIT', requiredAmount: 5_000_000n, depositedAmount: 3_000_000n, shortfall: 2_000_000n })
+      expect(result).toMatchObject({ status: 'refunded', depositedAmount: 3_000_000n, refundedAmount: 2_997_600n, refundReason: 'PARTIAL_DEPOSIT' })
     })
 
     test("should return 'expired' once the quote deadline has passed", async () => {
@@ -943,10 +1049,15 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         const promise = protocol.waitForCompletion(DEPOSIT_ADDRESS, { intervalMs: 1, timeoutMs: 20, statusOptions: CHAIN_HINTS })
 
-        await expect(promise).rejects.toBeInstanceOf(TimeoutError)
-        await expect(promise).rejects.toMatchObject({
-          message: `The swidge '${DEPOSIT_ADDRESS}' did not complete within 20 ms (last status: pending).`
+        const error = await promise.catch(e => e)
+        expect(error).toBeInstanceOf(TimeoutError)
+        expect(error.message).toBe(`The swidge '${DEPOSIT_ADDRESS}' did not complete within 20 ms (last status: pending). Check again with getSwidgeStatus('${DEPOSIT_ADDRESS}') or waitForCompletion('${DEPOSIT_ADDRESS}'); if it is still unresolved, open a ticket at https://near.com/support with the text of error.supportText().`)
+        expect(error.support).toEqual({
+          url: 'https://near.com/support',
+          summary: `The swidge '${DEPOSIT_ADDRESS}' did not complete within 20 ms (last status: pending).`,
+          ids: expect.objectContaining({ swidgeId: DEPOSIT_ADDRESS, depositAddress: DEPOSIT_ADDRESS, correlationIds: [DUMMY_CORRELATION_ID], rawStatus: 'PROCESSING', statusUpdatedAt: DUMMY_UPDATED_AT, txHashes: [] })
         })
+        expect(error.supportText()).toContain('Last 1Click status: PROCESSING')
         expectGetCalls(STATUS_URL, STATUS_URL)
       })
 
@@ -963,9 +1074,35 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         await expect(promise).rejects.toBeInstanceOf(TimeoutError)
         await expect(promise).rejects.toMatchObject({
-          message: `The swidge '${DEPOSIT_ADDRESS}' did not complete within 20 ms.`
+          message: expect.stringMatching(new RegExp(`^The swidge '${DEPOSIT_ADDRESS}' did not complete within 20 ms\\. Check again with`)),
+          support: { summary: `The swidge '${DEPOSIT_ADDRESS}' did not complete within 20 ms.` }
         })
         expectGetCalls(STATUS_URL, TOKENS_URL, STATUS_URL)
+      })
+
+      test('should give the support ids of an id never seen, with no status', async () => {
+        routeFetch(fetchMock, { status: () => jsonResponse({ message: 'Deposit address not found' }, 404) })
+        const protocol = createProtocol()
+
+        const error = await protocol.waitForCompletion(DEPOSIT_ADDRESS, { intervalMs: 1, timeoutMs: 0 }).catch(e => e)
+
+        expect(error).toBeInstanceOf(TimeoutError)
+        expect(error.support.ids).toEqual({
+          swidgeId: DEPOSIT_ADDRESS,
+          depositAddress: DEPOSIT_ADDRESS,
+          depositMemo: undefined,
+          correlationIds: [],
+          quoteCorrelationId: undefined,
+          ownerId: undefined,
+          intentHashes: [],
+          txHashes: [],
+          rawStatus: undefined,
+          quoteTimestamp: undefined,
+          quoteDeadline: undefined,
+          intentDeadline: undefined,
+          statusUpdatedAt: undefined,
+          reportedAt: new Date(NOW).toISOString()
+        })
       })
     })
 
@@ -1003,6 +1140,39 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(onStatusMock).toHaveBeenCalledTimes(1)
         expect(onStatusMock).toHaveBeenCalledWith(expectedStatus({ rawStatus: 'PROCESSING' }))
         expectGetCalls(STATUS_URL, TOKENS_URL)
+      })
+
+      test('should end a status request in flight when the signal aborts, without waiting for its timeout', async () => {
+        const controller = new AbortController()
+        routeFetch(fetchMock, {
+          status: () => {
+            setTimeout(() => controller.abort(REASON), 1)
+            return new Promise(() => {})
+          }
+        })
+        const protocol = createProtocol({ timeoutMs: 60_000 })
+
+        const promise = protocol.waitForCompletion(DEPOSIT_ADDRESS, { intervalMs: 1, signal: controller.signal })
+
+        await expect(promise).rejects.toBeInstanceOf(WaitAbortedError)
+        await expect(promise).rejects.toMatchObject({ cause: REASON })
+        expectGetCalls(STATUS_URL)
+      })
+
+      test('should end the retry backoff of a status request when the signal aborts, without retrying', async () => {
+        const controller = new AbortController()
+        routeFetch(fetchMock, {
+          status: () => {
+            setTimeout(() => controller.abort(REASON), 1)
+            return jsonResponse({ message: 'dummy-rate-limited' }, 429, { 'retry-after': '5' })
+          }
+        })
+        const protocol = createProtocol({ retries: 2, retryDelayMs: 5_000 })
+
+        const promise = protocol.waitForCompletion(DEPOSIT_ADDRESS, { intervalMs: 1, signal: controller.signal })
+
+        await expect(promise).rejects.toBeInstanceOf(WaitAbortedError)
+        expectGetCalls(STATUS_URL)
       })
 
       test('should throw WaitAbortedError when the signal aborts before a sleep', async () => {

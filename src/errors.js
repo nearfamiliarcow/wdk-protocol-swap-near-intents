@@ -104,6 +104,17 @@ export const NearIntentsErrorReason = {
  * @typedef {Object} DepositErrorDetails
  * @property {string} id - The swidge id of the deposit, to pass to getSwidgeStatus.
  * @property {string} depositAddress - The 1Click deposit address the deposit was sent to.
+ * @property {'unknown'} [outcome] - Set with reason DEPOSIT_OUTCOME_UNKNOWN only: the deposit may have been broadcast.
+ * @property {import('./support.js').SupportInfo} [support] - With 'outcome' only: the support page and what support needs to find the deposit.
+ * @property {() => string} [supportText] - With 'outcome' only: renders a plain ticket body from 'support'.
+ */
+
+/**
+ * The outcome of a submission that failed: 'rejected' if 1Click refused the signed intent before
+ * publishing it (it was not executed and will not execute), 'unknown' if the failure does not
+ * tell whether 1Click executed it (a 5xx, a timeout, a network error, a malformed answer).
+ *
+ * @typedef {'rejected' | 'unknown'} SubmitOutcome
  */
 
 /**
@@ -111,12 +122,15 @@ export const NearIntentsErrorReason = {
  * throws once the signed intent was submitted.
  *
  * @typedef {Object} IntentErrorDetails
+ * @property {SubmitOutcome} outcome - 'rejected' (ConfidentialSwapError CONFIDENTIAL_SUBMIT_REJECTED: not executed, nothing spent) or 'unknown' (ProviderError INTENT_OUTCOME_UNKNOWN: check again, then open a support ticket).
  * @property {string} id - The swidge id of the spend (its deposit address); check the balance (with the owner signed in, getSwidgeStatus is a second check).
  * @property {string} depositAddress - The 1Click deposit address the signed intent transfers to.
  * @property {string} intentDeadline - The deadline of the signed intent, as its payload writes it (RFC 3339 UTC): until then 1Click can still execute it.
  * @property {string} [correlationId] - The 1Click correlation id of the failed submission, else of the generated intent, if known.
  * @property {import('./near-intents-swidge-protocol.js').OneClickQuoteResponse} quoteResponse - The verified quote of the spend, as on a spend result: pass the error to waitForConfidentialSettlement to see from the balance whether the spend settled.
  * @property {import('./near-intents-swidge-protocol.js').ConfidentialBalanceEntry[]} confidentialBalanceBefore - The amounts of the origin and destination tokens in the balance read before the live quote, as on a spend result; waitForConfidentialSettlement compares with them.
+ * @property {import('./support.js').SupportInfo} [support] - With 'outcome' 'unknown' only: the support page and what support needs to find the spend.
+ * @property {() => string} [supportText] - With 'outcome' 'unknown' only: renders a plain ticket body from 'support'.
  */
 
 /**
@@ -508,8 +522,8 @@ export const ConfidentialSwapErrorReason = {
   QUOTE_PROVIDER_UNSUPPORTED: 'CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED',
   /** The intent 1Click generated for a spend from a NEAR Confidential Balance is not exactly the expected transfer: the module refused to sign it. */
   INTENT_REJECTED: 'CONFIDENTIAL_INTENT_REJECTED',
-  /** 1Click refused the signed intent of a spend with HTTP 400 or 401 and exactly one of its documented messages (a failed signature verification, an invalid nonce or a failed timestamp validation), and reports it as not executed. */
-  SIGNATURE_REJECTED: 'CONFIDENTIAL_SIGNATURE_REJECTED'
+  /** 1Click rejected the signed intent of a spend before publishing it (HTTP 400, 401 or 422, e.g. 'Signed intent simulation failed' or a failed signature check): it was not executed and will not execute, nothing was spent ('outcome' 'rejected'). */
+  SUBMIT_REJECTED: 'CONFIDENTIAL_SUBMIT_REJECTED'
 }
 
 /**

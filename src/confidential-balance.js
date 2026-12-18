@@ -50,6 +50,8 @@ import { describeOwner, notOwnerError, validateOwnerRef } from './confidential-o
  * @property {SaltSource} saltSource - The fetch, cache scope and timeout of the intents.near salt read.
  * @property {string} method - The calling public method, named in the errors.
  * @property {ConfidentialOwnerRef} [foreignOwner] - The owner of 'confidentialBalance.owner' when the bound account is not it: the balance is read with the owner's session, and nothing is signed (default: the bound account is the owner).
+ * @property {string} [accessToken] - A token to read with instead of the session cache or a new sign-in: the one session a wait with 'cacheSession' false signed for itself (default: none).
+ * @property {AbortSignal} [signal] - The caller's abort signal, which ends the read and its retries (default: none).
  */
 
 /**
@@ -273,6 +275,41 @@ export function ownerSessionAccount (owner, client, settings) {
 }
 
 /**
+ * Checks the account of a balance read before any request: it can own a balance and is not
+ * disposed.
+ *
+ * @param {IWalletAccountReadOnly | undefined} account - The account whose balance is read, if any.
+ * @returns {void} Nothing; returns if the read may go on.
+ * @throws {ConfidentialSwapError} If the account cannot own a NEAR Confidential Balance (reason CONFIDENTIAL_OWNER_UNSUPPORTED).
+ * @throws {DisposalError} If the account has been disposed; its sessions are dropped.
+ */
+function checkReadAccount (account) {
+  if (account !== undefined && !hasSigningStandard(account)) {
+    throw new ConfidentialSwapError(ownerUnsupportedMessage(account), {
+      reason: ConfidentialSwapErrorReason.OWNER_UNSUPPORTED
+    })
+  }
+
+  if (account !== undefined && dropIfDisposed(account)) {
+    throw new DisposalError('The account has been disposed; its NEAR Confidential Balance session was dropped. Nothing was sent.')
+  }
+}
+
+/**
+ * Signs one session for a series of balance reads with 'cacheSession' false (a settlement wait),
+ * after the checks of a balance read: the reads reuse its token, so a poll never asks for a
+ * signature. The token is not cached.
+ *
+ * @internal
+ * @param {ConfidentialRequest} request - The account, client, settings, salt source and calling method.
+ * @returns {Promise<string>} The access token of the new session; never returned to callers of the module.
+ */
+export async function openReadSession (request) {
+  checkReadAccount(request.account)
+  return (await openConfidentialSession(request)).accessToken
+}
+
+/**
  * Reads the NEAR Confidential Balance of the bound account with its session (or, with
  * 'cacheSession' false, a new one), and keeps the entries with source 'private'.
  *
@@ -293,29 +330,24 @@ export async function readConfidentialBalances (request) {
  * @param {ConfidentialRequest} request - The account, client, settings, salt source and calling method.
  * @returns {Promise<BalanceRead>} The private balance entries and the access token.
  */
-export async function readBalancesWithSession ({ account, client, settings, saltSource, method, foreignOwner }) {
+export async function readBalancesWithSession ({ account, client, settings, saltSource, method, foreignOwner, accessToken: fixedToken, signal }) {
   if (foreignOwner !== undefined) {
-    return readBalancesWithSession({ account: ownerSessionAccount(foreignOwner, client, settings), client, settings, saltSource, method })
+    return readBalancesWithSession({ account: ownerSessionAccount(foreignOwner, client, settings), client, settings, saltSource, method, signal })
   }
 
-  if (account !== undefined && !hasSigningStandard(account)) {
-    throw new ConfidentialSwapError(ownerUnsupportedMessage(account), {
-      reason: ConfidentialSwapErrorReason.OWNER_UNSUPPORTED
-    })
-  }
-
-  if (account !== undefined && dropIfDisposed(account)) {
-    throw new DisposalError('The account has been disposed; its NEAR Confidential Balance session was dropped. Nothing was sent.')
-  }
+  checkReadAccount(account)
 
   const scope = client.sessionScope()
-  const accessToken = settings.cacheSession === false
-    ? (await openConfidentialSession({ account, client, settings, saltSource, method })).accessToken
-    : sessionToken(account, scope)
+  let accessToken = fixedToken
+  if (accessToken === undefined) {
+    accessToken = settings.cacheSession === false
+      ? (await openConfidentialSession({ account, client, settings, saltSource, method })).accessToken
+      : sessionToken(account, scope)
+  }
 
   let entries
   try {
-    entries = await client.getAccountBalances(accessToken)
+    entries = await client.getAccountBalances(accessToken, signal)
   } catch (error) {
     if (!(error instanceof OneClickApiError) || error.status !== 401) throw error
 

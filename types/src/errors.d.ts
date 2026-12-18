@@ -16,6 +16,7 @@ import { NoSuchElementError, ProviderError, ValueError, WdkError } from '@tether
 
 import type { ProviderErrorReason } from '@tetherto/wdk-wallet'
 import type { ConfidentialBalanceEntry, OneClickQuoteResponse } from './near-intents-swidge-protocol.js'
+import type { SupportInfo } from './support.js'
 
 /**
  * The reasons this module sets on the errors it throws or returns, besides the reasons of the
@@ -88,13 +89,28 @@ export type DepositErrorDetails = {
   id: string
   /** The 1Click deposit address the deposit was sent to. */
   depositAddress: string
+  /** Set with reason DEPOSIT_OUTCOME_UNKNOWN only: the deposit may have been broadcast. */
+  outcome?: 'unknown'
+  /** With 'outcome' only: the support page and what support needs to find the deposit. */
+  support?: SupportInfo
+  /** With 'outcome' only: renders a plain ticket body from 'support'. */
+  supportText?: () => string
 }
+
+/**
+ * The outcome of a submission that failed: 'rejected' if 1Click refused the signed intent before
+ * publishing it (it was not executed and will not execute), 'unknown' if the failure does not
+ * tell whether 1Click executed it (a 5xx, a timeout, a network error, a malformed answer).
+ */
+export type SubmitOutcome = 'rejected' | 'unknown'
 
 /**
  * The spend a submitted NEAR Confidential Balance intent belongs to, set on the error swidge
  * throws once the signed intent was submitted.
  */
 export type IntentErrorDetails = {
+  /** 'rejected' (ConfidentialSwapError CONFIDENTIAL_SUBMIT_REJECTED: not executed, nothing spent) or 'unknown' (ProviderError INTENT_OUTCOME_UNKNOWN: check again, then open a support ticket). */
+  outcome: SubmitOutcome
   /** The swidge id of the spend (its deposit address); check the balance (with the owner signed in, getSwidgeStatus is a second check). */
   id: string
   /** The 1Click deposit address the signed intent transfers to. */
@@ -107,6 +123,10 @@ export type IntentErrorDetails = {
   quoteResponse: OneClickQuoteResponse
   /** The amounts of the origin and destination tokens in the balance read before the live quote, as on a spend result; waitForConfidentialSettlement compares with them. */
   confidentialBalanceBefore: ConfidentialBalanceEntry[]
+  /** With 'outcome' 'unknown' only: the support page and what support needs to find the spend. */
+  support?: SupportInfo
+  /** With 'outcome' 'unknown' only: renders a plain ticket body from 'support'. */
+  supportText?: () => string
 }
 
 /** The details of a failed 1Click request. */
@@ -350,8 +370,8 @@ export const ConfidentialSwapErrorReason: {
   readonly QUOTE_PROVIDER_UNSUPPORTED: 'CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED'
   /** The intent 1Click generated for a spend from a NEAR Confidential Balance is not exactly the expected transfer: the module refused to sign it. */
   readonly INTENT_REJECTED: 'CONFIDENTIAL_INTENT_REJECTED'
-  /** 1Click refused the signed intent of a spend with HTTP 400 or 401 and exactly one of its documented messages (a failed signature verification, an invalid nonce or a failed timestamp validation), and reports it as not executed. */
-  readonly SIGNATURE_REJECTED: 'CONFIDENTIAL_SIGNATURE_REJECTED'
+  /** 1Click rejected the signed intent of a spend before publishing it (HTTP 400, 401 or 422, e.g. 'Signed intent simulation failed' or a failed signature check): it was not executed and will not execute, nothing was spent ('outcome' 'rejected'). */
+  readonly SUBMIT_REJECTED: 'CONFIDENTIAL_SUBMIT_REJECTED'
 }
 
 /** The reasons of a {@link ConfidentialSwapError}. */

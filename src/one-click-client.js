@@ -196,6 +196,7 @@ import { asRecord, parseServiceUrl, sleep, toIntegerOption } from './utils.js'
  * @property {string} [bearer] - A User-Session access token, sent as 'Authorization: Bearer <token>' (default: none).
  * @property {string[]} [secrets] - Values removed from every error of the request, like the API key (default: none).
  * @property {boolean} [privateResponse] - True if a successful response holds private data: an error about its body carries neither the body nor the parse error (default: false).
+ * @property {AbortSignal} [signal] - The caller's abort signal: it ends the request and the retry backoff at once (default: none).
  */
 
 /**
@@ -298,6 +299,34 @@ export function createTimeoutSignal (ms) {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), ms)
   return { signal: controller.signal, clear: () => clearTimeout(timer) }
+}
+
+/**
+ * Links a timeout signal with the caller's abort signal: the result aborts when either does.
+ * Without a caller signal, the timeout signal is returned as is.
+ *
+ * @internal
+ * @param {TimeoutSignal} timeout - The timeout signal of the request.
+ * @param {AbortSignal} [callerSignal] - The caller's abort signal, if any.
+ * @returns {TimeoutSignal} The linked signal, and a function that releases the timer and the listeners.
+ */
+export function linkSignals (timeout, callerSignal) {
+  if (callerSignal === undefined) return timeout
+
+  const controller = new AbortController()
+  const abort = () => controller.abort(callerSignal.aborted ? callerSignal.reason : timeout.signal.reason)
+  if (callerSignal.aborted || timeout.signal.aborted) abort()
+  callerSignal.addEventListener('abort', abort, { once: true })
+  timeout.signal.addEventListener('abort', abort, { once: true })
+
+  return {
+    signal: controller.signal,
+    clear: () => {
+      timeout.clear()
+      callerSignal.removeEventListener('abort', abort)
+      timeout.signal.removeEventListener('abort', abort)
+    }
+  }
 }
 
 /**
@@ -509,17 +538,19 @@ export default class OneClickClient {
    * @param {string} depositAddress - The deposit address of the swap's quote.
    * @param {string} [depositMemo] - The deposit memo, if the quote had one.
    * @param {string} [accessToken] - The owner's User-Session access token, for a shield or spend (default: none).
+   * @param {AbortSignal} [signal] - The caller's abort signal, which ends the request and its retries (default: none).
    * @returns {Promise<OneClickStatusResponse>} The status response, as 1Click returns it (not verified).
    * @throws {OneClickApiError} If 1Click knows no swap for the deposit address (HTTP 404).
    * @throws {OneClickApiError} If the request fails with an error (HTTP 401 for a refused access token).
    */
-  async getExecutionStatus (depositAddress, depositMemo, accessToken) {
+  async getExecutionStatus (depositAddress, depositMemo, accessToken, signal) {
     const params = new URLSearchParams({ depositAddress })
     if (depositMemo) params.set('depositMemo', depositMemo)
     return /** @type {Promise<OneClickStatusResponse>} */ (this._request('GET', '/v0/status', {
       query: params.toString(),
       bearer: accessToken,
-      secrets: accessToken === undefined ? [] : [accessToken]
+      secrets: accessToken === undefined ? [] : [accessToken],
+      signal
     }))
   }
 
@@ -572,16 +603,18 @@ export default class OneClickClient {
    * access token never appears in errors.
    *
    * @param {string} accessToken - The User-Session access token.
+   * @param {AbortSignal} [signal] - The caller's abort signal, which ends the request and its retries (default: none).
    * @returns {Promise<OneClickBalanceEntry[]>} The balance entries, as 1Click returns them, checked for shape.
    * @throws {OneClickApiError} If the request fails with an error (HTTP 401 for an invalid or expired token).
    * @throws {OneClickApiError} If the response is not a list of balance entries.
    */
-  async getAccountBalances (accessToken) {
+  async getAccountBalances (accessToken, signal) {
     const path = '/v0/account/balances'
     const response = asRecord(await this._request('GET', path, {
       bearer: accessToken,
       secrets: [accessToken],
-      privateResponse: true
+      privateResponse: true,
+      signal
     }))
 
     const balances = response.balances
@@ -660,7 +693,8 @@ export default class OneClickClient {
 
         const backoff = this.retryDelayMs * 2 ** (attempt - 1)
         const delay = Math.min(Math.max(backoff, error.retryAfterMs ?? 0), MAX_RETRY_DELAY_MS)
-        await sleep(delay)
+        // The caller's abort ends the backoff: the last error stands.
+        if (await sleep(delay, options.signal)) throw error
       }
     }
   }
@@ -676,7 +710,7 @@ export default class OneClickClient {
    * @throws {OneClickApiError} If the request fails with an error.
    * @throws {OneClickRequestError} If 1Click rejects the request as invalid (HTTP 400 or 422).
    */
-  async _attempt (method, path, { body, query, timeoutMs = this.timeoutMs, bearer, secrets = [], privateResponse = false }) {
+  async _attempt (method, path, { body, query, timeoutMs = this.timeoutMs, bearer, secrets = [], privateResponse = false, signal: callerSignal }) {
     const url = `${this.baseUrl}${path}${query ? `?${query}` : ''}`
 
     /** @type {Record<string, string>} */
@@ -691,7 +725,7 @@ export default class OneClickClient {
       init.body = JSON.stringify(body)
     }
 
-    const { signal, clear } = createTimeoutSignal(timeoutMs)
+    const { signal, clear } = linkSignals(createTimeoutSignal(timeoutMs), callerSignal)
     init.signal = signal
 
     let status, text, retryAfter
@@ -703,6 +737,13 @@ export default class OneClickClient {
       text = responseText
       retryAfter = response.headers.get('retry-after')
     } catch (cause) {
+      if (callerSignal?.aborted) {
+        // Not retried: the caller stopped waiting.
+        throw new OneClickApiError(`1Click API ${method} ${path} was aborted by the caller.`, {
+          reason: ProviderErrorReason.NETWORK_ERROR, method, path, cause: this._scrubCause(cause, secrets)
+        })
+      }
+
       if (signal.aborted) {
         const error = new OneClickApiError(`1Click API ${method} ${path} timed out after ${timeoutMs} ms.`, {
           reason: ProviderErrorReason.REQUEST_TIMEOUT, method, path, cause: this._scrubCause(cause, secrets)

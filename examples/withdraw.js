@@ -13,6 +13,8 @@
 // limitations under the License.
 
 import {
+  ConfidentialSwapError,
+  ConfidentialSwapErrorReason,
   NearIntentsErrorReason,
   ProviderError
 } from '@defuse-protocol/wdk-protocol-swidge-near-intents'
@@ -34,11 +36,17 @@ export async function withdrawUsdt (nearIntents, recipient, amount) {
     // The debit of the balance confirms the spend (getSwidgeStatus is a second check).
     return await nearIntents.waitForConfidentialSettlement(result)
   } catch (error) {
-    // The signed intent may still execute until error.intentDeadline: do not spend again before
-    // the balance shows whether it did. The error carries the quote, so the same check works.
+    // Rejected by 1Click before publishing: not executed, nothing spent, a new quote is safe.
+    if (error instanceof ConfidentialSwapError && error.reason === ConfidentialSwapErrorReason.SUBMIT_REJECTED) {
+      return await nearIntents.waitForConfidentialSettlement(error) // 'NOT_EXECUTED' after one read
+    }
+    // Uncertain: the signed intent may still execute until error.intentDeadline. Do not spend
+    // again before the balance shows whether it did; the error carries the quote for the check.
     if (error instanceof ProviderError && error.reason === NearIntentsErrorReason.INTENT_OUTCOME_UNKNOWN) {
       const outcome = await nearIntents.waitForConfidentialSettlement(error, { timeoutMs: 600_000 })
-      return { ...outcome, intentDeadline: error.intentDeadline } // 'TIMEOUT': not seen yet, can still run
+      if (outcome.state !== 'TIMEOUT') return outcome
+      // Still unresolved: the user opens a ticket at error.support.url with this text.
+      return { ...outcome, ticket: { url: error.support.url, text: error.supportText() } }
     }
     throw error
   }

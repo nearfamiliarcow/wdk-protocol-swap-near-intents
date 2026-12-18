@@ -18,8 +18,10 @@ import NearIntentsSwidgeProtocol, {
   ConfidentialStatusUnavailableError,
   ConfidentialSwapError,
   ConfidentialSwapErrorReason,
+  NEAR_INTENTS_SUPPORT_URL,
   NearIntentsErrorReason,
   ProviderError,
+  TimeoutError,
   UnsupportedOperationError,
   OneClickApiError,
   QuoteVerificationErrorReason,
@@ -51,7 +53,12 @@ import NearIntentsSwidgeProtocol, {
   type ConfidentialSession,
   type ConfidentialSettlement,
   type ConfidentialSettlementOptions,
+  type ConfidentialSettlementState,
   type ConfidentialSettlementTarget,
+  type SubmitOutcome,
+  type SupportDetails,
+  type SupportIds,
+  type SupportInfo,
   type ConfidentialSigningStandard,
   type NearIntentsSwidgeStatusOptions
 } from '../../types/index.js'
@@ -208,11 +215,37 @@ export async function spend (): Promise<void> {
       const intentDeadline: string = details.intentDeadline
       void intentDeadline
       const spendTarget: ConfidentialSettlementTarget = details
-      void (await protocol.waitForConfidentialSettlement(spendTarget)).status
+      const settlement = await protocol.waitForConfidentialSettlement(spendTarget)
+      const state: ConfidentialSettlementState = settlement.state
+      void state
+      void settlement.support?.ids.correlationIds
       void details.confidentialBalanceBefore
+      const outcome: SubmitOutcome = details.outcome
+      void outcome
+      const support: SupportInfo | undefined = details.support
+      const ticket: string | undefined = details.supportText?.()
+      void support
+      void ticket
+    }
+    if (error instanceof ConfidentialSwapError && error.reason === ConfidentialSwapErrorReason.SUBMIT_REJECTED) {
+      const rejected = error as ConfidentialSwapError & IntentErrorDetails
+      const notExecuted = await protocol.waitForConfidentialSettlement(rejected)
+      if (notExecuted.state === 'NOT_EXECUTED') void rejected.apiMessage
     }
   }
-  void ConfidentialSwapErrorReason.SIGNATURE_REJECTED
+  const supportUrl: 'https://near.com/support' = NEAR_INTENTS_SUPPORT_URL
+  void supportUrl
+  const failed = await protocol.getSwidgeStatus('dummy-id')
+  if (failed.status === 'failed' && failed.support !== undefined) {
+    const ids: SupportIds = failed.support.ids
+    void ids.txHashes
+    void failed.supportText?.()
+  }
+  try {
+    await protocol.waitForCompletion('dummy-id')
+  } catch (error) {
+    if (error instanceof TimeoutError) void (error as TimeoutError & SupportDetails).supportText()
+  }
 }
 
 const quoteProvider: QuoteProvider = async (request) => {

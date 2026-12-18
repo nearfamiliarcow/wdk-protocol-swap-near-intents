@@ -53,6 +53,7 @@ export type {
   ConfidentialSession,
   ConfidentialSettlement,
   ConfidentialSettlementOptions,
+  ConfidentialSettlementState,
   ConfidentialSettlementTarget,
   ConfidentialSigningStandard,
   ConfidentialVerifyingContract,
@@ -97,6 +98,7 @@ export type {
   ConfidentialSwapErrorOptions,
   DepositErrorDetails,
   IntentErrorDetails,
+  SubmitOutcome,
   OneClickApiErrorOptions,
   OneClickApiPath,
   OneClickErrorDetails,
@@ -147,6 +149,10 @@ export {
 export { DEFAULT_QUOTE_SIGNING_PUBLIC_KEY, verifyQuoteSignature } from './src/quote-signature.js'
 
 export { isValidAddress } from './src/addresses.js'
+
+export { NEAR_INTENTS_SUPPORT_URL } from './src/support.js'
+
+export type { SupportDetails, SupportIds, SupportInfo } from './src/support.js'
 
 export { resolveConfidentialOwner } from './src/confidential-owner.js'
 

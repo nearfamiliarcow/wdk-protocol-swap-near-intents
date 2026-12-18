@@ -1173,18 +1173,41 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
 
         expect(outcome).toEqual({
           status: 'SETTLED',
+          state: 'SETTLED',
           operation: 'withdraw',
           id: liveQuote.quote.depositAddress,
           debit: { token: NEAR_USDT_ASSET, expected: 2_000_000n, observed: 2_000_000n },
           credit: undefined,
           balances: [{ token: NEAR_USDT_ASSET, amount: 3_000_000n }, { token: ARB_USDC_ASSET, amount: 1_250_000n }],
-          reads: 1,
-          intentDeadline: JSON.parse(JSON.stringify(spendPayload(liveQuote, OWNER_ID))).deadline
+          reads: 1
         })
         // After the failed submission: one balance read, no status request and no second intent.
         expect(fetchMock.mock.calls.slice(-2).map(([url]) => url)).toEqual([`${DEFAULT_BASE_URL}/v0/submit-intent`, `${DEFAULT_BASE_URL}/v0/account/balances`])
         expect(postedBodies(fetchMock, '/v0/submit-intent')).toHaveLength(1)
         expect(signMock).toHaveBeenCalledTimes(2) // the sign-in, then the intent
+      })
+
+      test('should hand over the support ticket when the outcome is still unknown after the wait', async () => {
+        // The fixed clock moves 10 minutes on with every read, so the 600000 ms wait ends after one read.
+        const unchanged = balanceReads(FIXTURE_READ)
+        mockSpend({ submitIntent: () => jsonResponse({ message: 'dummy-internal-error' }, 500), balances: () => { jest.setSystemTime(Date.now() + 600_000); return unchanged() } })
+        const nearIntents = await createNearIntents(SEED)
+
+        const outcome = await withdrawUsdt(nearIntents, RECIPIENT, 2_000_000n)
+
+        expect(outcome).toMatchObject({ state: 'TIMEOUT', ticket: { url: 'https://near.com/support' } })
+        expect(outcome.ticket.text).toContain(`Swidge id: ${liveQuote.quote.depositAddress}`)
+        expect(outcome.ticket.text).toContain(`NEAR Confidential Balance owner id: ${OWNER_ID}`)
+      })
+
+      test("should report a spend 1Click rejected as 'NOT_EXECUTED' after one balance read", async () => {
+        mockSpend({ submitIntent: () => jsonResponse({ message: 'Signed intent simulation failed' }, 400), balances: balanceReads(FIXTURE_READ) })
+        const nearIntents = await createNearIntents(SEED)
+
+        const outcome = await withdrawUsdt(nearIntents, RECIPIENT, 2_000_000n)
+
+        expect(outcome).toMatchObject({ status: 'NOT_EXECUTED', state: 'NOT_EXECUTED', operation: 'withdraw', reads: 1, debit: { observed: 0n } })
+        expect(postedBodies(fetchMock, '/v0/submit-intent')).toHaveLength(1)
       })
 
       test('should rethrow any other error of the withdraw', async () => {

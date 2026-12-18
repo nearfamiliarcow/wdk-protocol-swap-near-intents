@@ -40,6 +40,7 @@ import { isValidAddress, isValidAssetId, looksLikeAssetId } from './addresses.js
 import { resolveListedChain } from './source-chain.js'
 import { getDefaultDeadlineMs } from './chains.js'
 import { errorMessage, findOptional, impliedSwapType } from './utils.js'
+import { supportHint, supportIds, withSupport } from './support.js'
 
 /** @typedef {import('@tetherto/wdk-wallet').IWalletAccount} IWalletAccount */
 
@@ -143,40 +144,21 @@ import { errorMessage, findOptional, impliedSwapType } from './utils.js'
  * @property {string} [correlationId] - The 1Click correlation id of the submission, else of the generation, if any.
  */
 
-// Only an exact match counts: a message that merely contains a documented one (a gateway echo, a
-// longer text) may follow an execution, and reporting it as "not executed" invites a second spend.
+// Decision of 2026-12-18 (Tyler, after mainnet T7): a spend 1Click rejects before publishing will
+// not go through, so say so. T7 (a tampered signature) got HTTP 400 'Signed intent simulation
+// failed'; nothing moved and the status stayed PENDING_DEPOSIT. A 5xx is never a rejection: the
+// server may have published the intent before it failed.
 
 /**
- * The 1Click error messages that say a signed payload was refused and not executed, exactly as
- * the 1Click docs and OpenAPI spec give them: 'signature verification failed', 'invalid nonce'
- * and 'timestamp validation failed' (docs), and 'Signature verification failed' (OpenAPI, HTTP
- * 401 of POST /v0/auth/authenticate).
- *
- * @internal
- * @see https://docs.near-intents.org/integration/distribution-channels/1click-api/authentication
- */
-const SIGNATURE_REJECTIONS = new Set(['signature verification failed', 'Signature verification failed', 'invalid nonce', 'timestamp validation failed'])
-
-/**
- * The HTTP statuses of a refused signature, as 1Click documents them: 400 (POST
- * /v0/submit-intent, 'Invalid signature or intent data') and 401 (POST /v0/auth/authenticate,
- * 'Signature verification failed').
- *
- * @internal
- * @see https://docs.near-intents.org/integration/distribution-channels/1click-api/authentication
- */
-const SIGNATURE_REJECTION_STATUSES = new Set([400, 401])
-
-/**
- * The HTTP statuses with which 1Click refuses a request it read (OpenAPI, POST /v0/submit-intent:
- * 400 'Bad Request - Invalid signature or intent data'). Without a documented message such a
- * refusal stays 'INTENT_OUTCOME_UNKNOWN': neither the spec nor the docs say that a refused intent
- * can never execute (mainnet T7, 2026-12-17: HTTP 400 'Signed intent simulation failed'). Only its
- * message says that 1Click refused it.
+ * The HTTP statuses with which 1Click rejects a signed intent before publishing it: 400 (OpenAPI,
+ * POST /v0/submit-intent: 'Bad Request - Invalid signature or intent data'; mainnet T7: 'Signed
+ * intent simulation failed'), 401 (OpenAPI: 'Unauthorized - API key or JWT token is invalid', a
+ * refusal before the intent is read) and 422 (a validation refusal). Any of them is
+ * ConfidentialSwapError 'CONFIDENTIAL_SUBMIT_REJECTED': not executed, will not execute.
  *
  * @internal
  */
-const REFUSAL_STATUSES = new Set([400, 422])
+const REJECTION_STATUSES = new Set([400, 401, 422])
 
 /**
  * The owner ids with a spend in progress in this process, the in-memory spend lock.
@@ -565,46 +547,47 @@ export async function generateSpendIntent (client, owner, response, depositAddre
 }
 
 /**
- * Maps a failed submission of a signed intent, as the 1Click client reports it. Only HTTP 400 or
- * 401 with one of the documented 1Click messages, exactly, means 1Click reports the intent as not
- * executed: ConfidentialSwapError 'CONFIDENTIAL_SIGNATURE_REJECTED'. Any other failure (a timeout,
- * a network error, any other HTTP status or message, a malformed answer) may follow an execution:
- * ProviderError 'INTENT_OUTCOME_UNKNOWN'; when 1Click refused it with HTTP 400 or 422, the
- * message says so and that execution is unlikely but not documented as impossible. Both carry
- * the spend's 'id', 'depositAddress', 'intentDeadline', 'quoteResponse' and
- * 'confidentialBalanceBefore', and the original as 'cause', and both tell the caller to confirm
- * from the balance with waitForConfidentialSettlement(error) before a new quote (the 1Click
- * status, shown only to the signed-in owner, is a second check): 1Click can execute the signed
- * intent until its deadline.
+ * Maps a failed submission of a signed intent, as the 1Click client reports it.
+ *
+ * - HTTP 400, 401 or 422 (a OneClickRequestError, or a OneClickApiError with HTTP 401): 1Click
+ *   rejected the signed intent before publishing it. ConfidentialSwapError
+ *   'CONFIDENTIAL_SUBMIT_REJECTED' with 'outcome' 'rejected', the 1Click message and correlation id:
+ *   it was not executed and will not execute, nothing was spent, a new quote is safe.
+ * - Anything else (a 5xx, any other status, a timeout, a network error, a malformed answer):
+ *   ProviderError 'INTENT_OUTCOME_UNKNOWN' with 'outcome' 'unknown' and the support path: 1Click
+ *   may have executed it, or may until its deadline. Check again, then open a support ticket.
+ *
+ * Both carry the spend's 'id', 'depositAddress', 'intentDeadline', 'quoteResponse' and
+ * 'confidentialBalanceBefore', and the original as 'cause', so waitForConfidentialSettlement(error)
+ * works.
  *
  * @internal
  * @param {OneClickApiError | OneClickRequestError} error - The error of POST /v0/submit-intent.
- * @param {IntentErrorDetails} details - The spend's id, deposit address, intent deadline, correlation id, quote and balance read before it.
+ * @param {Omit<IntentErrorDetails, 'outcome'>} details - The spend's id, deposit address, intent deadline, correlation id, quote and balance read before it.
  * @returns {Error & IntentErrorDetails} The error to throw.
  */
 export function mapSubmitError (error, details) {
   const status = error.status ?? 0
-  const apiMessage = error.apiMessage ?? ''
   const { id, depositAddress, intentDeadline, quoteResponse, confidentialBalanceBefore } = details
   const spend = { id, depositAddress, intentDeadline, quoteResponse, confidentialBalanceBefore }
-  const confirm = `Confirm from the NEAR Confidential Balance with waitForConfidentialSettlement(error) (getSwidgeStatus('${id}') with the owner signed in is a second check)`
 
-  if (SIGNATURE_REJECTION_STATUSES.has(status) && SIGNATURE_REJECTIONS.has(apiMessage)) {
-    const correlation = error.correlationId !== undefined ? ` (correlationId: ${error.correlationId})` : ''
-    const mapped = new ConfidentialSwapError(`1Click refused the signed intent (${apiMessage})${correlation} and reports that it was not executed. ${confirm} first: the signed intent stays valid until its deadline ${intentDeadline}, and only 1Click can submit it. Never sign a second intent for this quote; it is marked used. Request a new quote only once the balance shows the spend did not happen, or after ${intentDeadline}.`, {
-      reason: ConfidentialSwapErrorReason.SIGNATURE_REJECTED, cause: error
+  if (REJECTION_STATUSES.has(status)) {
+    const apiMessage = error.apiMessage
+    const correlation = error.correlationId !== undefined ? `, correlationId: ${error.correlationId}` : ''
+    const mapped = new ConfidentialSwapError(`1Click rejected the signed intent (HTTP ${status}${apiMessage ? `: ${apiMessage}` : ''}${correlation}): it was not executed and will not execute, and nothing was spent. It is safe to get a new quote; this one is marked used.`, {
+      reason: ConfidentialSwapErrorReason.SUBMIT_REJECTED, cause: error
     })
-    return Object.assign(copyApiDetails(mapped, error), spend)
+    return Object.assign(copyApiDetails(mapped, error), spend, { outcome: /** @type {const} */ ('rejected') })
   }
 
   const correlationId = error.correlationId ?? details.correlationId
-  const outcome = REFUSAL_STATUSES.has(status)
-    ? `1Click refused the signed intent with HTTP ${status} (${errorMessage(error)}). Execution is unlikely, but 1Click does not document that a refused intent can never execute, and the signed intent stays valid until its deadline ${intentDeadline}.`
-    : `The submission of the signed intent failed (${errorMessage(error)}): 1Click may have executed it, or may still execute it until its deadline ${intentDeadline}.`
-  const unknown = new ProviderError(`${outcome} ${confirm} before a new quote; a second spend can execute next to the first. The quote is marked used.`, {
+  const summary = `The submission of the signed intent of the NEAR Confidential Balance spend '${id}' failed (${errorMessage(error)}): 1Click may have executed it, or may still execute it until its deadline ${intentDeadline}.`
+  const checks = `waitForConfidentialSettlement(error) or getSwidgeStatus('${id}') (with the owner signed in)`
+  const unknown = new ProviderError(`${summary} Do not request a new quote before the outcome is known: a second spend can execute next to the first. The quote is marked used.${supportHint(checks, 'error')}`, {
     reason: NearIntentsErrorReason.INTENT_OUTCOME_UNKNOWN, cause: error
   })
-  return Object.assign(unknown, spend, { correlationId })
+  const ids = supportIds({ id, quoteResponse, correlationIds: [details.correlationId, error.correlationId], intentDeadline }, Date.now())
+  return withSupport(Object.assign(unknown, spend, { correlationId, outcome: /** @type {const} */ ('unknown') }), summary, ids)
 }
 
 /**
@@ -622,8 +605,8 @@ export function mapSubmitError (error, details) {
  * @throws {DisposalError} If the account has been disposed: checked before signing, or the wallet's error passed through unchanged.
  * @throws {SwidgeError} If a wallet policy denies the signature (reason POLICY_VIOLATION).
  * @throws {ProviderError} If the wallet fails to sign, or returns a signature in an unexpected format (reason INTENT_SIGN_FAILED).
- * @throws {ConfidentialSwapError} If 1Click refuses the signature, nonce or timestamp with HTTP 400 or 401 and a documented message, exactly (reason CONFIDENTIAL_SIGNATURE_REJECTED).
- * @throws {ProviderError} If the submission fails otherwise (reason INTENT_OUTCOME_UNKNOWN).
+ * @throws {ConfidentialSwapError} If 1Click rejects the signed intent with HTTP 400, 401 or 422 (reason CONFIDENTIAL_SUBMIT_REJECTED, 'outcome' 'rejected'): not executed, nothing spent.
+ * @throws {ProviderError} If the submission fails otherwise (reason INTENT_OUTCOME_UNKNOWN, 'outcome' 'unknown', with the support path).
  */
 export async function submitSpendIntent (client, account, owner, intent, depositAddress, spend) {
   if (dropIfDisposed(account)) {

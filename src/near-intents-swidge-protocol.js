@@ -32,6 +32,8 @@ import { DisposalError, ProviderErrorReason, TimeoutError } from '@tetherto/wdk-
 import OneClickClient, { resolveFetch } from './one-click-client.js'
 import {
   ConfidentialStatusUnavailableError,
+  ConfidentialSwapError,
+  ConfidentialSwapErrorReason,
   NearIntentsErrorReason,
   OneClickApiError,
   OneClickRequestError,
@@ -48,6 +50,7 @@ import {
   activeSessionToken,
   getConfidentialOwner,
   openConfidentialSession,
+  openReadSession,
   readBalancesWithSession,
   readConfidentialBalances,
   validateConfidentialBalanceConfig
@@ -96,6 +99,7 @@ import { getChainInfo, getDefaultDeadlineMs, isSourceChainFamily } from './chain
 import { MS_PER_SECOND, BPS_PER_UNIT } from './constants.js'
 import { correlationIdOf, errorMessage, findOptional, impliedSwapType, sleep, toIntegerOption } from './utils.js'
 import { decodeSwidgeId, encodeSwidgeId } from './swidge-id.js'
+import { supportHint, supportIds, withSupport } from './support.js'
 import { resolveListedChain, resolveSourceChain } from './source-chain.js'
 import { checkBalances, computeMaxAmount, estimateNetworkFee, precheckBalance } from './balances.js'
 import {
@@ -451,13 +455,23 @@ import {
  * The outcome of {@link NearIntentsSwidgeProtocol#waitForConfidentialSettlement}.
  *
  * @typedef {Object} ConfidentialSettlement
- * @property {'SETTLED' | 'TIMEOUT'} status - 'SETTLED' if the balance shows every expected change; 'TIMEOUT' if it does not after 'timeoutMs' (the operation may be pending, refunded or failed).
+ * @property {ConfidentialSettlementState} status - 'SETTLED' if the balance shows every expected change; 'TIMEOUT' if it does not after 'timeoutMs' (the operation may be pending, refunded or failed); 'NOT_EXECUTED' for the error of a spend 1Click rejected (CONFIDENTIAL_SUBMIT_REJECTED) whose first read shows no change.
+ * @property {ConfidentialSettlementState} state - The same value as 'status'.
  * @property {ConfidentialOperation} operation - The kind of operation.
  * @property {string} id - The swidge id of the operation.
  * @property {ConfidentialBalanceChange} [debit] - The debit of the origin token, for a spend.
  * @property {ConfidentialBalanceChange} [credit] - The credit of the destination token, for a shield or a private swap.
  * @property {ConfidentialBalanceEntry[]} balances - The last read of the NEAR Confidential Balance.
  * @property {number} reads - How many times the balance was read.
+ * @property {true} [unexpectedAfterRejection] - Set if 1Click rejected the spend (CONFIDENTIAL_SUBMIT_REJECTED) and the balance changed anyway: the wait went on as usual; report it with 'supportText()'.
+ * @property {import('./support.js').SupportInfo} [support] - On 'TIMEOUT', and with 'unexpectedAfterRejection': the support page and what support needs to find the operation.
+ * @property {() => string} [supportText] - With 'support': renders a plain ticket body from it (not enumerable).
+ */
+
+/**
+ * The outcome of a settlement wait: 'SETTLED', 'TIMEOUT' or 'NOT_EXECUTED'.
+ *
+ * @typedef {'SETTLED' | 'TIMEOUT' | 'NOT_EXECUTED'} ConfidentialSettlementState
  */
 
 /**
@@ -473,7 +487,7 @@ import {
 /**
  * A shield or spend of a NEAR Confidential Balance to confirm: the result of swidge with
  * 'toConfidentialBalance' or 'fromConfidentialBalance', a shield deposit of createShieldDeposit,
- * or the error of a spend whose signed intent was submitted ('CONFIDENTIAL_SIGNATURE_REJECTED' or
+ * or the error of a spend whose signed intent was submitted ('CONFIDENTIAL_SUBMIT_REJECTED' or
  * 'INTENT_OUTCOME_UNKNOWN', which carry the spend's quote and the balance read before it).
  *
  * @typedef {NearIntentsSwidgeResult | ShieldDeposit | IntentErrorDetails} ConfidentialSettlementTarget
@@ -590,6 +604,8 @@ import {
  * @property {bigint} [refundedAmount] - The amount refunded to the refund address, in base units, if 1Click reported it.
  * @property {string} [refundReason] - The 1Click refund reason, or 'DEPOSIT_BELOW_MIN_AMOUNT_IN' for a FLEX_INPUT deposit below 'minAmountIn' refunded without a reason.
  * @property {NearIntentsActionRequired} [actionRequired] - The action the swidge needs, if the status is 'action-required'.
+ * @property {import('./support.js').SupportInfo} [support] - If the status is 'failed': the support page and what support needs to find the swidge.
+ * @property {() => string} [supportText] - With 'support': renders a plain ticket body from it (not enumerable).
  */
 
 /**
@@ -1307,15 +1323,15 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ConfidentialSwapError} If 'toConfidentialBalance' is set and 1Click requires a NEAR Confidential Balance session for the quote (reason CONFIDENTIAL_SESSION_REQUIRED); call authenticateConfidentialBalance first.
    * @throws {ConfidentialSwapError} If 'fromConfidentialBalance' is set and the balance cannot be read: the account has no session for this 'baseUrl' and 'apiKey' (reason CONFIDENTIAL_SESSION_REQUIRED; call authenticateConfidentialBalance first), the session has expired or 1Click no longer accepts it (CONFIDENTIAL_SESSION_EXPIRED), or, with 'cacheSession' false, 1Click refuses the sign-in (CONFIDENTIAL_AUTH_REJECTED); nothing is quoted.
    * @throws {ConfidentialSwapError} If 'fromConfidentialBalance' is set and the intent 1Click generated is not exactly a transfer of the quoted input from the balance to the quote's deposit address, signed by the owner, for an allowed verifying contract ('confidentialBalance.verifyingContracts'), with a strict RFC 3339 UTC deadline after now, not after the quote deadline and at most 'confidentialBalance.maxIntentLifetimeMs' from now, a versioned nonce whose deadline is not after the payload deadline, and no memo (or an empty one), as exactly one JSON object with no repeated key and no '\u' escape (reason CONFIDENTIAL_INTENT_REJECTED); nothing is signed.
-   * @throws {ConfidentialSwapError} If 'fromConfidentialBalance' is set and 1Click refuses the signed intent with HTTP 400 or 401 and exactly one of its documented messages, 'signature verification failed', 'Signature verification failed', 'invalid nonce' or 'timestamp validation failed' (reason CONFIDENTIAL_SIGNATURE_REJECTED); 1Click reports the intent as not executed. The error has the IntentErrorDetails ('id', 'depositAddress', 'intentDeadline', 'quoteResponse' and 'confidentialBalanceBefore'); the signed intent stays valid until 'intentDeadline', so confirm from the balance first (waitForConfidentialSettlement(error); with the owner signed in, getSwidgeStatus is a second check) and never sign a second intent for the same quote.
+   * @throws {ConfidentialSwapError} If 'fromConfidentialBalance' is set and 1Click rejects the signed intent before publishing it, with HTTP 400, 401 or 422 (e.g. 'Signed intent simulation failed') (reason CONFIDENTIAL_SUBMIT_REJECTED, 'outcome' 'rejected'): it was not executed and will not execute, nothing was spent, and a new quote is safe. The error has the IntentErrorDetails ('outcome', 'id', 'depositAddress', 'intentDeadline', 'quoteResponse' and 'confidentialBalanceBefore') and the 1Click 'status', 'apiMessage' and 'correlationId'; waitForConfidentialSettlement(error) confirms it with one balance read ('NOT_EXECUTED').
    * @throws {QuoteExpiredError} If the quote is past its deadline or older than 'maxQuoteAgeMs'; request a new quote.
    * @throws {QuoteAlreadyUsedError} If a deposit was already sent to the quote's deposit address in this process.
-   * @throws {ProviderError} If 'fromConfidentialBalance' is set and the submission of the signed intent fails in a way that does not tell whether 1Click executed it: a timeout, a network error, any other HTTP status or message (an HTTP 400 or 422 refusal such as 'Signed intent simulation failed' included: its message says 1Click refused it), or a malformed answer (reason INTENT_OUTCOME_UNKNOWN); the error has the IntentErrorDetails ('id', 'depositAddress', 'intentDeadline', 'correlationId', 'quoteResponse' and 'confidentialBalanceBefore'); 1Click may still execute the intent until 'intentDeadline', so confirm from the balance (waitForConfidentialSettlement(error); with the owner signed in, getSwidgeStatus is a second check) before a new quote.
+   * @throws {ProviderError} If 'fromConfidentialBalance' is set and the submission of the signed intent fails in a way that does not tell whether 1Click executed it: a timeout, a network error, a 5xx or any HTTP status other than 400, 401 and 422, or a malformed answer (reason INTENT_OUTCOME_UNKNOWN, 'outcome' 'unknown'); the error has the IntentErrorDetails ('outcome', 'id', 'depositAddress', 'intentDeadline', 'correlationId', 'quoteResponse', 'confidentialBalanceBefore', 'support' and 'supportText()'); 1Click may still execute the intent until 'intentDeadline', so check again (waitForConfidentialSettlement(error); with the owner signed in, getSwidgeStatus) before a new quote, and if it stays unresolved open a ticket at https://near.com/support with error.supportText().
    * @throws {ProviderError} If 'fromConfidentialBalance' is set and the wallet fails to sign the intent, or returns a signature in an unexpected format (reason INTENT_SIGN_FAILED); nothing was submitted.
    * @throws {ProviderError} If 'fromConfidentialBalance' is set with 'cacheSession' false and without 'nonceSalt', and the current salt of intents.near cannot be read from the NEAR RPC for the sign-in (reason NONCE_SALT_READ_FAILED); nothing is signed or quoted.
    * @throws {ProviderError} If the 1Click API (or the quote provider) fails.
    * @throws {ProviderError} If an EVM account's provider fails to return its chain id (reason CHAIN_ID_READ_FAILED).
-   * @throws {ProviderError} If the deposit send fails with an error that does not tell whether it was broadcast, or with a wallet error that cannot carry 'id' and 'depositAddress' (reason DEPOSIT_OUTCOME_UNKNOWN); the error has the DepositErrorDetails ('id' and 'depositAddress'), check getSwidgeStatus before a new quote.
+   * @throws {ProviderError} If the deposit send fails with an error that does not tell whether it was broadcast, or with a wallet error that cannot carry 'id' and 'depositAddress' (reason DEPOSIT_OUTCOME_UNKNOWN); the error has the DepositErrorDetails ('id', 'depositAddress', 'outcome' 'unknown', 'support' and 'supportText()'), check getSwidgeStatus before a new quote, and if it stays unresolved open a ticket at https://near.com/support with error.supportText(). A wallet ProviderError of the deposit send passes through with the same details.
    * @throws {ProviderRequiredError} If the wallet account is not connected to a provider (the wallet's error, passed through unchanged).
    * @throws {SwidgeError} If the swidge fails with an error: the quoted minimum output is below 'minAmountOut' (COULD_NOT_MET_THRESHOLD), the token balance does not cover the input (INSUFFICIENT_TOKEN_BALANCE), the native balance does not cover the input and gas (INSUFFICIENT_BALANCE), a wallet policy denies a wallet call (POLICY_VIOLATION), or the wallet fails a fee estimate or the deposit send with a transaction or transfer error (NETWORK_FEE_ESTIMATE_FAILED, DEPOSIT_SEND_FAILED). The wallet's error is the 'cause'; an error of the deposit send has the DepositErrorDetails ('id' and 'depositAddress').
    * @throws {SwidgeError} If 'fromConfidentialBalance' and 'fromTokenAmount' are set and the fresh read of the NEAR Confidential Balance holds less than the input of 'fromToken' (reason INSUFFICIENT_TOKEN_BALANCE); nothing is quoted or signed.
@@ -1388,7 +1404,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     try {
       deposit = await this._sendDeposit(context, depositAddress, depositMemo, amountIn)
     } catch (error) {
-      throw wrapSendError(error, { native: isNativeToken(context.originToken), id: depositId, depositAddress }, SWIDGE_CONTRACT)
+      throw wrapSendError(error, { native: isNativeToken(context.originToken), id: depositId, depositAddress, quoteResponse: response }, SWIDGE_CONTRACT)
     }
     const hash = typeof deposit?.hash === 'string' && deposit.hash !== '' ? deposit.hash : undefined
     const chainHash = profile.hashType === 'transaction' ? hash : undefined
@@ -1528,7 +1544,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If the id is empty or blank.
    * @throws {ValueError} If the id has a memo separator with an empty address or memo.
    * @throws {ValueError} If 'intervalMs', 'timeoutMs' or 'notFoundGraceMs' is not a non-negative integer.
-   * @throws {TimeoutError} If the swidge is not final after 'timeoutMs'.
+   * @throws {TimeoutError} If the swidge is not final after 'timeoutMs'; the error has 'support' and 'supportText()' (check again, then open a ticket at https://near.com/support).
    * @throws {NoSuchElementError} If 1Click still does not know the id after 'notFoundGraceMs'.
    * @throws {NoSuchElementError} At once if 1Click gives no status for a shield or spend of a NEAR Confidential Balance (a ConfidentialStatusUnavailableError, as getSwidgeStatus throws it): sign the owner in, or use waitForConfidentialSettlement.
    * @throws {ProviderError} If the 1Click API fails with a non-transient error.
@@ -1554,14 +1570,18 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     const start = Date.now()
 
     const aborted = () => new WaitAbortedError(`Waiting for the swidge '${id}' was aborted.`, { cause: signal?.reason })
+    /** @type {NearIntentsSwidgeStatusResult | undefined} */
+    let lastStatus
 
     for (;;) {
       if (signal?.aborted) throw aborted()
 
       let status
       try {
-        status = await this.getSwidgeStatus(id, statusOptions)
+        status = await this._readStatus(id, statusOptions ?? {}, signal)
+        lastStatus = status
       } catch (error) {
+        if (signal?.aborted) throw aborted()
         const elapsed = Date.now() - start
         // A shield or spend has a status from its quote on (with the session): no grace for them.
         const notYetSeen = error instanceof NoSuchElementError && !(error instanceof ConfidentialStatusUnavailableError) && elapsed < notFoundGraceMs
@@ -1577,7 +1597,15 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
 
       const remaining = timeoutMs - (Date.now() - start)
       if (remaining <= 0) {
-        throw new TimeoutError(`The swidge '${id}' did not complete within ${timeoutMs} ms${status ? ` (last status: ${status.status})` : ''}.`)
+        const summary = `The swidge '${id}' did not complete within ${timeoutMs} ms${status ? ` (last status: ${status.status})` : ''}.`
+        const timeout = new TimeoutError(`${summary}${supportHint(`getSwidgeStatus('${id}') or waitForCompletion('${id}')`, 'error')}`)
+        throw withSupport(timeout, summary, supportIds({
+          id,
+          correlationIds: [lastStatus?.correlationId],
+          txHashes: lastStatus?.transactions?.map(tx => tx.hash) ?? [],
+          rawStatus: lastStatus?.rawStatus,
+          statusUpdatedAt: lastStatus?.updatedAt
+        }, Date.now()))
       }
 
       if (await sleep(Math.min(intervalMs, remaining), signal)) throw aborted()
@@ -1591,7 +1619,9 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * quote deadline maps to 'expired', with 'derived: true': 'expired' is not a 1Click status, the
    * module derives it from the deadline ('rawStatus' stays PENDING_DEPOSIT). INCOMPLETE_DEPOSIT
    * maps to 'action-required' with the shortfall and deadline; SUCCESS to 'completed'; REFUNDED
-   * to 'refunded'; FAILED to 'failed'; unknown statuses to 'pending'.
+   * to 'refunded' (with 'refundedAmount' and 'refundReason' when 1Click gives them); FAILED to
+   * 'failed', with 'support' and 'supportText()' for a ticket at https://near.com/support; unknown
+   * statuses to 'pending' (never final).
    *
    * For the shields and spends of a NEAR Confidential Balance (an id this process quoted as one,
    * or with 'confidential: true'), the account's valid session from
@@ -1615,6 +1645,20 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ProviderError} If the 1Click API fails to return the status.
    */
   async getSwidgeStatus (id, options = {}) {
+    return this._readStatus(id, options)
+  }
+
+  /**
+   * Reads and maps the status of a swidge, as getSwidgeStatus documents it; the abort signal of a
+   * wait ends the request and its retries.
+   *
+   * @private
+   * @param {string} id - The swidge id.
+   * @param {NearIntentsSwidgeStatusOptions} options - The chain hints, and whether the id is a confidential operation.
+   * @param {AbortSignal} [signal] - The abort signal of a wait (default: none).
+   * @returns {Promise<NearIntentsSwidgeStatusResult>} The current swidge status.
+   */
+  async _readStatus (id, options, signal) {
     const { depositAddress, depositMemo } = decodeSwidgeId(id)
 
     // 1Click answers the status of a shield or spend only with the owner's session next to the
@@ -1629,7 +1673,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
 
     let response
     try {
-      response = await this._client.getExecutionStatus(depositAddress, depositMemo, accessToken)
+      response = await this._client.getExecutionStatus(depositAddress, depositMemo, accessToken, signal)
     } catch (error) {
       if (session !== undefined) {
         const unavailable = this._confidentialStatusError(id, error, accessToken !== undefined ? session.account : undefined, session.foreignOwner)
@@ -1846,16 +1890,25 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * withdraw, the debit only (the recipient's credit or the arrival on the chain is the caller's
    * to check). Other credits or debits of the same tokens in the meantime blur the comparison.
    *
-   * Only reads: nothing is quoted, signed or sent, and nothing is resent on a timeout. Transient
-   * API failures (network errors, timeouts, HTTP 429 and 5xx) are polled through until 'timeoutMs'.
+   * Only reads: nothing is quoted or sent, and nothing is resent on a timeout. Transient API
+   * failures (network errors, timeouts, HTTP 429 and 5xx) are retried with backoff and polled
+   * through until 'timeoutMs'; the abort signal also ends a read in flight. A session that
+   * expires mid-wait is not renewed: the wait throws CONFIDENTIAL_SESSION_EXPIRED (sign in and wait
+   * again with the same result). With 'cacheSession' false, one session is signed for the whole
+   * wait, never one per poll.
+   *
+   * For the error of a spend 1Click rejected (CONFIDENTIAL_SUBMIT_REJECTED), one read settles it:
+   * no change of the spend's tokens is 'NOT_EXECUTED', returned at once. A change (which should
+   * not happen) sets 'unexpectedAfterRejection' and the support path, and the wait goes on as
+   * usual.
    *
    * @example
    * const before = await protocol.getConfidentialBalances()
    * const shield = await protocol.swidge({ fromToken, toToken, toChain: 'near', fromTokenAmount, toConfidentialBalance: true })
    * const outcome = await protocol.waitForConfidentialSettlement(shield, { before })
-   * @param {ConfidentialSettlementTarget} result - The result of the shield or spend: a swidge result, a shield deposit of createShieldDeposit, or the error of a spend whose signed intent was submitted (CONFIDENTIAL_SIGNATURE_REJECTED or INTENT_OUTCOME_UNKNOWN).
+   * @param {ConfidentialSettlementTarget} result - The result of the shield or spend: a swidge result, a shield deposit of createShieldDeposit, or the error of a spend whose signed intent was submitted (CONFIDENTIAL_SUBMIT_REJECTED or INTENT_OUTCOME_UNKNOWN).
    * @param {ConfidentialSettlementOptions} [options] - The read from before the operation, the polling interval, the timeout and the abort signal (default: the default of each option).
-   * @returns {Promise<ConfidentialSettlement>} 'SETTLED' with the observed changes once the balance shows them, else 'TIMEOUT' with the last read after 'timeoutMs'.
+   * @returns {Promise<ConfidentialSettlement>} 'SETTLED' with the observed changes once the balance shows them, else 'TIMEOUT' with the last read after 'timeoutMs' (with 'support' and 'supportText()'); for the error of a rejected spend (CONFIDENTIAL_SUBMIT_REJECTED), 'NOT_EXECUTED' at once if the first read shows no change.
    * @throws {ValueError} If 'intervalMs' or 'timeoutMs' is not a non-negative integer.
    * @throws {ValueError} If the result is not a shield or spend of a NEAR Confidential Balance.
    * @throws {ValueError} If the result is a shield into, or a spend from, the balance of another owner than 'confidentialBalance.owner', or the bound account if it is not set.
@@ -1884,12 +1937,22 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
 
     const start = Date.now()
     const aborted = () => new WaitAbortedError(`Waiting for the NEAR Confidential Balance operation '${result.id}' was aborted.`, { cause: signal?.reason })
+    // A spend 1Click rejected before publishing it will not execute: one read confirms nothing moved.
+    const rejected = result instanceof ConfidentialSwapError && result.reason === ConfidentialSwapErrorReason.SUBMIT_REJECTED
     let reads = 0
-    /** @type {Omit<ConfidentialSettlement, 'status'> | undefined} */
+    /** @type {Omit<ConfidentialSettlement, 'status' | 'state'> | undefined} */
     let last
     /** @type {unknown} */
     let lastError
-    const request = await this._balanceRequest('waitForConfidentialSettlement')
+    /** @type {true | undefined} */
+    let unexpectedAfterRejection
+
+    if (signal?.aborted) throw aborted()
+    const request = { ...await this._balanceRequest('waitForConfidentialSettlement'), signal }
+    // With 'cacheSession' false, sign one session for the whole wait, never one per poll.
+    if (this._config.confidentialBalance?.cacheSession === false && request.foreignOwner === undefined) {
+      request.accessToken = await openReadSession(request)
+    }
 
     for (;;) {
       if (signal?.aborted) throw aborted()
@@ -1899,8 +1962,17 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
         reads++
         const seen = observeSettlement(plan, before, balances)
         last = { operation: plan.operation, id: result.id, debit: seen.debit, credit: seen.credit, balances, reads }
-        if (seen.settled) return { status: 'SETTLED', ...last }
+        if (rejected && reads === 1) {
+          if ((seen.debit?.observed ?? 0n) === 0n && (seen.credit?.observed ?? 0n) === 0n) {
+            return { status: 'NOT_EXECUTED', state: 'NOT_EXECUTED', ...last }
+          }
+          // 1Click said it rejected the intent, yet the balance moved: flag it, and wait as usual.
+          unexpectedAfterRejection = true
+        }
+        if (unexpectedAfterRejection) last.unexpectedAfterRejection = true
+        if (seen.settled) return this._settlementOutcome('SETTLED', last, result)
       } catch (error) {
+        if (signal?.aborted) throw aborted()
         if (!(error instanceof OneClickApiError && TRANSIENT_REASONS.has(/** @type {string} */ (error.reason)))) throw error
         lastError = error
       }
@@ -1908,7 +1980,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
       const remaining = timeoutMs - (Date.now() - start)
       if (remaining <= 0) {
         if (last === undefined) throw lastError
-        return { status: 'TIMEOUT', ...last }
+        return this._settlementOutcome('TIMEOUT', last, result)
       }
 
       if (await sleep(Math.min(intervalMs, remaining), signal)) throw aborted()
@@ -2019,6 +2091,34 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    */
   clearConfidentialSession () {
     if (this._account !== undefined) dropAllSessions(this._account)
+  }
+
+  /**
+   * Builds the outcome of a settlement wait. A 'TIMEOUT', and a 'SETTLED' that contradicts a
+   * rejection, carry the support path.
+   *
+   * @private
+   * @param {'SETTLED' | 'TIMEOUT'} status - The outcome.
+   * @param {Omit<ConfidentialSettlement, 'status' | 'state'>} last - The last observation.
+   * @param {ConfidentialSettlementTarget} result - The shield or spend waited for.
+   * @returns {ConfidentialSettlement} The outcome.
+   */
+  _settlementOutcome (status, last, result) {
+    /** @type {ConfidentialSettlement} */
+    const outcome = { status, state: status, ...last }
+    if (status === 'SETTLED' && last.unexpectedAfterRejection !== true) return outcome
+
+    const target = /** @type {Partial<NearIntentsSwidgeResultExtras & IntentErrorDetails>} */ (result)
+    const summary = status === 'TIMEOUT'
+      ? `The NEAR Confidential Balance did not show the expected change of the ${last.operation} '${last.id}' within the wait (${last.reads} reads): it may be pending, refunded or failed.`
+      : `1Click rejected the signed intent of the ${last.operation} '${last.id}', yet the NEAR Confidential Balance changed as if it settled.`
+    return withSupport(outcome, summary, supportIds({
+      id: last.id,
+      quoteResponse: target.quoteResponse,
+      correlationIds: [target.correlationId],
+      intentHashes: [target.intentHash],
+      intentDeadline: target.intentDeadline
+    }, Date.now()))
   }
 
   /**

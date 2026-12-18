@@ -1482,92 +1482,72 @@ describe('NearIntentsSwidgeProtocol', () => {
       /** The details every error after the signature carries: the spend's id, deposit address and intent deadline. */
       const details = () => ({ id: liveQuote.quote.depositAddress, depositAddress: liveQuote.quote.depositAddress, intentDeadline: DUMMY_SPEND_QUOTE_DEADLINE })
 
-      /** How every error after the signature tells the caller to confirm the spend. */
-      const confirm = () => `Confirm from the NEAR Confidential Balance with waitForConfidentialSettlement(error) (getSwidgeStatus('${liveQuote.quote.depositAddress}') with the owner signed in is a second check)`
-
       /** The message of INTENT_OUTCOME_UNKNOWN; `cause` is the message of the original. */
-      const unknownMessage = (cause, intentDeadline = DUMMY_SPEND_QUOTE_DEADLINE) => `The submission of the signed intent failed (${cause}): 1Click may have executed it, or may still execute it until its deadline ${intentDeadline}. ${confirm()} before a new quote; a second spend can execute next to the first. The quote is marked used.`
+      const unknownMessage = (cause, intentDeadline = DUMMY_SPEND_QUOTE_DEADLINE) => {
+        const id = liveQuote.quote.depositAddress
+        return `The submission of the signed intent of the NEAR Confidential Balance spend '${id}' failed (${cause}): 1Click may have executed it, or may still execute it until its deadline ${intentDeadline}. Do not request a new quote before the outcome is known: a second spend can execute next to the first. The quote is marked used. Check again with waitForConfidentialSettlement(error) or getSwidgeStatus('${id}') (with the owner signed in); if it is still unresolved, open a ticket at https://near.com/support with the text of error.supportText().`
+      }
 
-      /** The message of INTENT_OUTCOME_UNKNOWN for an HTTP 400 or 422 refusal without a documented message. */
-      const refusedMessage = (status, cause, intentDeadline = DUMMY_SPEND_QUOTE_DEADLINE) => `1Click refused the signed intent with HTTP ${status} (${cause}). Execution is unlikely, but 1Click does not document that a refused intent can never execute, and the signed intent stays valid until its deadline ${intentDeadline}. ${confirm()} before a new quote; a second spend can execute next to the first. The quote is marked used.`
+      /** The message of CONFIDENTIAL_SUBMIT_REJECTED; `refusal` is the HTTP status, the 1Click message and the correlation id. */
+      const rejectedMessage = (refusal) => `1Click rejected the signed intent (${refusal}): it was not executed and will not execute, and nothing was spent. It is safe to get a new quote; this one is marked used.`
 
-      /** The message of CONFIDENTIAL_SIGNATURE_REJECTED; `refusal` is the 1Click message and the correlation id. */
-      const rejectedMessage = (refusal, intentDeadline = DUMMY_SPEND_QUOTE_DEADLINE) => `1Click refused the signed intent (${refusal}) and reports that it was not executed. ${confirm()} first: the signed intent stays valid until its deadline ${intentDeadline}, and only 1Click can submit it. Never sign a second intent for this quote; it is marked used. Request a new quote only once the balance shows the spend did not happen, or after ${intentDeadline}.`
-
-      // Red-team F6: only HTTP 400 or 401 with a documented message, exactly. Before s5 any 4xx
-      // counted, so 'timestamp validation failed' with HTTP 422 moved to the unknown cases below.
+      // Decision of 2026-12-18 (mainnet T7: HTTP 400 'Signed intent simulation failed', nothing
+      // moved, status PENDING_DEPOSIT): 1Click rejects before publishing with 400, 401 or 422.
       test.each([
-        ['signature verification failed', 401],
-        ['signature verification failed', 400],
-        ['Signature verification failed', 401],
-        ['invalid nonce', 400],
-        ['timestamp validation failed', 400]
-      ])("should throw a ConfidentialSwapError 'CONFIDENTIAL_SIGNATURE_REJECTED' for '%s' (HTTP %i)", async (apiMessage, status) => {
+        ['Signed intent simulation failed', 400, OneClickRequestError, undefined],
+        ['signature verification failed', 400, OneClickRequestError, undefined],
+        ['invalid nonce', 400, OneClickRequestError, undefined],
+        ['upstream error: signature verification failed after partial execution', 400, OneClickRequestError, undefined],
+        ['timestamp validation failed', 422, OneClickRequestError, undefined],
+        ['Signature verification failed', 401, OneClickApiError, 'UNAUTHORIZED'],
+        ['dummy-invalid-api-key', 401, OneClickApiError, 'UNAUTHORIZED']
+      ])("should throw a ConfidentialSwapError 'CONFIDENTIAL_SUBMIT_REJECTED' with outcome 'rejected' for '%s' (HTTP %i)", async (apiMessage, status, CauseClass, causeReason) => {
         routeSpend({ submitIntent: () => jsonResponse({ message: apiMessage, correlationId: 'dummy-rejected-correlation-id' }, status) })
         const protocol = createProtocol(await signedInOwner())
 
-        await expectSettledRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, () => ({
-          reason: 'CONFIDENTIAL_SIGNATURE_REJECTED',
+        const error = await expectSettledRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, () => ({
+          reason: 'CONFIDENTIAL_SUBMIT_REJECTED',
+          outcome: 'rejected',
           status,
           apiMessage,
           correlationId: 'dummy-rejected-correlation-id',
           path: '/v0/submit-intent',
+          quoteResponse: liveQuote,
+          confidentialBalanceBefore: expect.any(Array),
           ...details(),
-          message: rejectedMessage(`${apiMessage}) (correlationId: dummy-rejected-correlation-id`)
+          message: rejectedMessage(`HTTP ${status}: ${apiMessage}, correlationId: dummy-rejected-correlation-id`)
         }))
+        expect(error.cause).toBeInstanceOf(CauseClass)
+        expect(error.cause.reason).toBe(causeReason)
+        // A rejection is certain: no support path.
+        expect(error.support).toBeUndefined()
+        expect(error.supportText).toBeUndefined()
         expect(postedBodies(fetchMock, '/v0/submit-intent')).toHaveLength(1)
       })
 
-      // Mainnet T7 (2026-12-17): HTTP 400 'Signed intent simulation failed'. 1Click documents no
-      // "never executes" for a 400, so it stays unknown; the message says 1Click refused it.
-      test.each([
-        ['a documented message with HTTP 422', 'timestamp validation failed', 422, OneClickRequestError, undefined, '1Click API rejected POST /v0/submit-intent (HTTP 422): timestamp validation failed', 'refused'],
-        ['a documented message with HTTP 403', 'invalid nonce', 403, OneClickApiError, 'FORBIDDEN', '1Click API POST /v0/submit-intent failed with HTTP 403: invalid nonce.', 'unknown'],
-        ['a documented message with HTTP 404', 'signature verification failed', 404, OneClickApiError, 'NOT_FOUND', '1Click API POST /v0/submit-intent failed with HTTP 404: signature verification failed.', 'unknown'],
-        ['a gateway message that contains a documented one', 'upstream error: signature verification failed after partial execution', 400, OneClickRequestError, undefined, '1Click API rejected POST /v0/submit-intent (HTTP 400): upstream error: signature verification failed after partial execution', 'refused'],
-        ['a documented message in another letter case', 'Invalid Nonce', 400, OneClickRequestError, undefined, '1Click API rejected POST /v0/submit-intent (HTTP 400): Invalid Nonce', 'refused'],
-        ['a documented message with a trailing space', 'invalid nonce ', 400, OneClickRequestError, undefined, '1Click API rejected POST /v0/submit-intent (HTTP 400): invalid nonce ', 'refused'],
-        ['a message that names the nonce', 'nonce already used', 400, OneClickRequestError, undefined, '1Click API rejected POST /v0/submit-intent (HTTP 400): nonce already used', 'refused'],
-        ['the simulation failure of mainnet T7', 'Signed intent simulation failed', 400, OneClickRequestError, undefined, '1Click API rejected POST /v0/submit-intent (HTTP 400): Signed intent simulation failed', 'refused'],
-        ['a message that names the timestamp', 'timestamp too old', 401, OneClickApiError, 'UNAUTHORIZED', '1Click API POST /v0/submit-intent failed with HTTP 401: timestamp too old. Check the API key.', 'unknown']
-      ])("should throw a ProviderError 'INTENT_OUTCOME_UNKNOWN' for %s", async (_, apiMessage, status, CauseClass, causeReason, cause, kind) => {
-        routeSpend({ submitIntent: () => jsonResponse({ message: apiMessage }, status) })
-        const protocol = createProtocol(await signedInOwner())
-
-        const error = await expectSettledRejection(protocol.swidge(WITHDRAW), ProviderError, () => ({
-          reason: 'INTENT_OUTCOME_UNKNOWN', ...details(), message: kind === 'refused' ? refusedMessage(status, cause) : unknownMessage(cause)
-        }))
-
-        expect(error.cause).toBeInstanceOf(CauseClass)
-        expect(error.cause).toMatchObject({ status, apiMessage, path: '/v0/submit-intent', message: cause })
-        expect(error.cause.reason).toBe(causeReason)
-        expect(postedBodies(fetchMock, '/v0/submit-intent')).toEqual([{
-          type: 'swap_transfer',
-          signedData: { standard: 'erc191', payload: generatedPayload(), signature: toMultiPayloadSignature(await signMock.mock.results[0].value) }
-        }])
-      })
-
-      test('should name no correlation id in a refusal without one', async () => {
-        routeSpend({ submitIntent: () => jsonResponse({ message: 'signature verification failed' }, 400) })
+      test('should name neither a message nor a correlation id in a rejection without them', async () => {
+        routeSpend({ submitIntent: () => jsonResponse({}, 400) })
         const protocol = createProtocol(await signedInOwner())
 
         await expectSettledRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, () => ({
-          reason: 'CONFIDENTIAL_SIGNATURE_REJECTED',
+          reason: 'CONFIDENTIAL_SUBMIT_REJECTED',
+          outcome: 'rejected',
           correlationId: undefined,
+          apiMessage: undefined,
           ...details(),
-          message: rejectedMessage('signature verification failed')
+          message: rejectedMessage('HTTP 400')
         }))
       })
 
-      test('should redact the signature from a refusal that echoes it', async () => {
+      test('should redact the signature from a rejection that echoes it', async () => {
         routeSpend({ submitIntent: (body) => jsonResponse({ message: 'signature verification failed', signature: body.signedData.signature }, 400) })
         const protocol = createProtocol(await signedInOwner())
 
-        const error = await expectSettledRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, () => ({ reason: 'CONFIDENTIAL_SIGNATURE_REJECTED' }))
+        const error = await expectSettledRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, () => ({ reason: 'CONFIDENTIAL_SUBMIT_REJECTED' }))
 
         expect(error.body).toBe('{"message":"signature verification failed","signature":"[redacted]"}')
         expect(error.cause.body).toBe('{"message":"signature verification failed","signature":"[redacted]"}')
-        expect(error.message).toBe(rejectedMessage('signature verification failed'))
+        expect(error.message).toBe(rejectedMessage('HTTP 400: signature verification failed'))
       })
 
       test("should throw a ProviderError 'INTENT_OUTCOME_UNKNOWN' with the id and the original as cause on a timeout, without a retry", async () => {
@@ -1576,6 +1556,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         const error = await expectSettledRejection(protocol.swidge(WITHDRAW), ProviderError, () => ({
           reason: 'INTENT_OUTCOME_UNKNOWN',
+          outcome: 'unknown',
           ...details(),
           correlationId: DUMMY_GENERATE_CORRELATION_ID,
           message: unknownMessage('1Click API POST /v0/submit-intent timed out after 20 ms.')
@@ -1586,23 +1567,66 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(postedBodies(fetchMock, '/v0/submit-intent')).toHaveLength(1)
       })
 
-      // Never a refusal on 5xx: the server may have published the intent before it failed.
+      // Never a rejection on 5xx: the server may have published the intent before it failed.
       test.each([
-        ['a server error', () => jsonResponse({ message: 'dummy-internal-error' }, 500), '1Click API POST /v0/submit-intent failed with HTTP 500: dummy-internal-error.', 'INTERNAL_SERVER_ERROR', () => unknownMessage('1Click API POST /v0/submit-intent failed with HTTP 500: dummy-internal-error.')],
-        ['a server error that says the simulation failed', () => jsonResponse({ message: 'Signed intent simulation failed' }, 500), '1Click API POST /v0/submit-intent failed with HTTP 500: Signed intent simulation failed.', 'INTERNAL_SERVER_ERROR', () => unknownMessage('1Click API POST /v0/submit-intent failed with HTTP 500: Signed intent simulation failed.')],
-        ['another refusal', () => jsonResponse({ message: 'dummy-bad-intent' }, 400), '1Click API rejected POST /v0/submit-intent (HTTP 400): dummy-bad-intent', undefined, () => refusedMessage(400, '1Click API rejected POST /v0/submit-intent (HTTP 400): dummy-bad-intent')],
-        ['an answer without an intent hash', () => ({ correlationId: 'dummy-submit-correlation-id' }), '1Click API POST /v0/submit-intent returned a malformed response: expected an intent hash.', 'INVALID_RESPONSE', () => unknownMessage('1Click API POST /v0/submit-intent returned a malformed response: expected an intent hash.')]
-      ])("should throw a ProviderError 'INTENT_OUTCOME_UNKNOWN' for %s, without a retry", async (_, handler, cause, causeReason, message) => {
+        ['a server error', () => jsonResponse({ message: 'dummy-internal-error' }, 500), '1Click API POST /v0/submit-intent failed with HTTP 500: dummy-internal-error.', 'INTERNAL_SERVER_ERROR'],
+        ['a server error that says the simulation failed', () => jsonResponse({ message: 'Signed intent simulation failed' }, 500), '1Click API POST /v0/submit-intent failed with HTTP 500: Signed intent simulation failed.', 'INTERNAL_SERVER_ERROR'],
+        ['a bad gateway', () => jsonResponse({ message: 'dummy-bad-gateway' }, 502), '1Click API POST /v0/submit-intent failed with HTTP 502: dummy-bad-gateway.', 'INTERNAL_SERVER_ERROR'],
+        ['a documented message with HTTP 403', () => jsonResponse({ message: 'invalid nonce' }, 403), '1Click API POST /v0/submit-intent failed with HTTP 403: invalid nonce.', 'FORBIDDEN'],
+        ['a documented message with HTTP 404', () => jsonResponse({ message: 'signature verification failed' }, 404), '1Click API POST /v0/submit-intent failed with HTTP 404: signature verification failed.', 'NOT_FOUND'],
+        ['HTTP 429', () => jsonResponse({ message: 'dummy-rate-limited' }, 429), '1Click API POST /v0/submit-intent failed with HTTP 429: dummy-rate-limited.', 'RATE_LIMITED'],
+        ['an answer without an intent hash', () => ({ correlationId: 'dummy-submit-correlation-id' }), '1Click API POST /v0/submit-intent returned a malformed response: expected an intent hash.', 'INVALID_RESPONSE'],
+        ['an answer that is not JSON', () => jsonResponse('dummy-not-json'), '1Click API POST /v0/submit-intent returned a malformed response: the body is not valid JSON.', 'INVALID_RESPONSE']
+      ])("should throw a ProviderError 'INTENT_OUTCOME_UNKNOWN' with outcome 'unknown' for %s, without a retry", async (_, handler, cause, causeReason) => {
         routeSpend({ submitIntent: handler })
         const protocol = createProtocol(await signedInOwner(), { retries: 3 })
 
         const error = await expectSettledRejection(protocol.swidge(WITHDRAW), ProviderError, () => ({
-          reason: 'INTENT_OUTCOME_UNKNOWN', ...details(), message: message()
+          reason: 'INTENT_OUTCOME_UNKNOWN', outcome: 'unknown', ...details(), message: unknownMessage(cause)
         }))
+        expect(error).not.toBeInstanceOf(ConfidentialSwapError)
         expect(error.cause.message).toBe(cause)
-
         expect(error.cause.reason).toBe(causeReason)
         expect(postedBodies(fetchMock, '/v0/submit-intent')).toHaveLength(1)
+      })
+
+      test("should give an 'INTENT_OUTCOME_UNKNOWN' error the support path: the NEAR support page and what support needs, never a signature or token", async () => {
+        routeSpend({ submitIntent: () => jsonResponse({ message: 'dummy-internal-error', correlationId: 'dummy-failed-correlation-id' }, 503) })
+        const protocol = createProtocol(await signedInOwner())
+
+        const error = await expectSettledRejection(protocol.swidge(WITHDRAW), ProviderError, () => ({ reason: 'INTENT_OUTCOME_UNKNOWN' }))
+
+        const id = liveQuote.quote.depositAddress
+        expect(error.support).toEqual({
+          url: 'https://near.com/support',
+          summary: `The submission of the signed intent of the NEAR Confidential Balance spend '${id}' failed (1Click API POST /v0/submit-intent failed with HTTP 503: dummy-internal-error (correlationId: dummy-failed-correlation-id).): 1Click may have executed it, or may still execute it until its deadline ${DUMMY_SPEND_QUOTE_DEADLINE}.`,
+          ids: {
+            swidgeId: id,
+            depositAddress: id,
+            depositMemo: undefined,
+            correlationIds: [liveQuote.correlationId, DUMMY_GENERATE_CORRELATION_ID, 'dummy-failed-correlation-id'],
+            quoteCorrelationId: liveQuote.correlationId,
+            ownerId: EVM.accountId,
+            intentHashes: [],
+            txHashes: [],
+            rawStatus: undefined,
+            quoteTimestamp: liveQuote.timestamp,
+            quoteDeadline: DUMMY_SPEND_QUOTE_DEADLINE,
+            intentDeadline: DUMMY_SPEND_QUOTE_DEADLINE,
+            statusUpdatedAt: undefined,
+            reportedAt: new Date(NOW).toISOString()
+          }
+        })
+        const ticket = error.supportText()
+        expect(ticket).toContain(`Swidge id: ${id}`)
+        expect(ticket).toContain(`NEAR Confidential Balance owner id: ${EVM.accountId}`)
+        expect(ticket).toContain(`Intent deadline: ${DUMMY_SPEND_QUOTE_DEADLINE}`)
+        const signature = postedBodies(fetchMock, '/v0/submit-intent')[0].signedData.signature
+        for (const secret of [signature, liveQuote.signature, DUMMY_ACCESS_TOKEN, DUMMY_API_KEY]) {
+          expect(ticket).not.toContain(secret)
+          expect(JSON.stringify(error.support)).not.toContain(secret)
+        }
+        expect(Object.keys(error)).not.toContain('supportText')
       })
 
       test("should keep the correlation id of a failed submission on an 'INTENT_OUTCOME_UNKNOWN' error", async () => {
@@ -1618,7 +1642,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       // Mainnet T4: the signed intent can run until its deadline, about 72 hours: say when.
       test.each([
-        ['CONFIDENTIAL_SIGNATURE_REJECTED', () => jsonResponse({ message: 'invalid nonce' }, 400), ConfidentialSwapError, (deadline) => rejectedMessage('invalid nonce', deadline)],
+        ['CONFIDENTIAL_SUBMIT_REJECTED', () => jsonResponse({ message: 'invalid nonce' }, 400), ConfidentialSwapError, () => rejectedMessage('HTTP 400: invalid nonce')],
         ['INTENT_OUTCOME_UNKNOWN', () => jsonResponse({ message: 'dummy-internal-error' }, 500), ProviderError, (deadline) => unknownMessage('1Click API POST /v0/submit-intent failed with HTTP 500: dummy-internal-error.', deadline)]
       ])("should carry the payload deadline as 'intentDeadline' on a '%s' error, as the payload writes it", async (reason, handler, ErrorClass, messageOf) => {
         const DUMMY_INTENT_DEADLINE = '2026-12-16T12:05:00.123456789Z'
@@ -2334,6 +2358,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       expect(result.confidentialBalanceBefore).toEqual([{ token: NEAR_USDT_ASSET, amount: 5_000_000n }, { token: NEAR_USDC_ASSET, amount: 0n }])
       expect(outcome).toEqual({
         status: 'SETTLED',
+        state: 'SETTLED',
         operation: 'private-swap',
         id: result.id,
         debit: { token: NEAR_USDT_ASSET, expected: 2_000_000n, observed: 2_000_000n },
@@ -2362,9 +2387,8 @@ describe('NearIntentsSwidgeProtocol', () => {
       }
 
       test.each([
-        ['an HTTP 400 simulation failure (INTENT_OUTCOME_UNKNOWN)', () => jsonResponse({ message: 'Signed intent simulation failed' }, 400), ProviderError],
-        ['an HTTP 500 (INTENT_OUTCOME_UNKNOWN)', () => jsonResponse({ message: 'dummy-internal-error' }, 500), ProviderError],
-        ['a documented refusal (CONFIDENTIAL_SIGNATURE_REJECTED)', () => jsonResponse({ message: 'signature verification failed' }, 400), ConfidentialSwapError]
+        ['an HTTP 400 rejection (CONFIDENTIAL_SUBMIT_REJECTED)', () => jsonResponse({ message: 'Signed intent simulation failed' }, 400), ConfidentialSwapError],
+        ['an HTTP 500 (INTENT_OUTCOME_UNKNOWN)', () => jsonResponse({ message: 'dummy-internal-error' }, 500), ProviderError]
       ])('should carry the quote and the balance before on %s', async (_, submitIntent, ErrorClass) => {
         const { error } = await failedSpend(submitIntent, ErrorClass)
 
@@ -2372,18 +2396,87 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(error.confidentialBalanceBefore).toEqual([{ token: NEAR_USDT_ASSET, amount: 5_000_000n }, { token: ARB_USDC_ASSET, amount: 1_250_000n }])
       })
 
-      test('should return TIMEOUT for the error of a refused spend while the balance is unchanged, reading only the balance', async () => {
-        const { protocol, error } = await failedSpend(() => jsonResponse({ message: 'Signed intent simulation failed' }, 400), ProviderError, FIXTURE)
+      // Mainnet T7: HTTP 400 'Signed intent simulation failed', nothing moved.
+      test("should return 'NOT_EXECUTED' at once for a rejected spend whose balance is unchanged: one read, no waiting", async () => {
+        const { protocol, error } = await failedSpend(() => jsonResponse({ message: 'Signed intent simulation failed' }, 400), ConfidentialSwapError, FIXTURE)
+
+        const outcome = await protocol.waitForConfidentialSettlement(error, { intervalMs: 60_000 })
+
+        expect(outcome).toEqual({
+          status: 'NOT_EXECUTED',
+          state: 'NOT_EXECUTED',
+          operation: 'withdraw',
+          id: error.id,
+          debit: { token: NEAR_USDT_ASSET, expected: 2_000_000n, observed: 0n },
+          credit: undefined,
+          balances: [{ token: NEAR_USDT_ASSET, amount: 5_000_000n }, { token: ARB_USDC_ASSET, amount: 1_250_000n }],
+          reads: 1
+        })
+        expect(outcome.support).toBeUndefined()
+        expectOnlyBalanceReads(1)
+      })
+
+      test("should check both tokens of a rejected private swap: 'NOT_EXECUTED' only when neither moved", async () => {
+        routeSpend({ balances: balanceReads(FIXTURE, FIXTURE), submitIntent: () => jsonResponse({ message: 'dummy-bad-intent' }, 422) })
+        const protocol = createProtocol(await signedInOwner())
+        const error = await protocol.swidge(PRIVATE_SWAP).catch(e => e)
+        fetchMock.mockClear()
+
+        const outcome = await protocol.waitForConfidentialSettlement(error)
+
+        expect(outcome).toMatchObject({ state: 'NOT_EXECUTED', operation: 'private-swap', debit: { observed: 0n }, credit: { observed: 0n }, reads: 1 })
+      })
+
+      test("should flag a rejected spend whose balance changed anyway, return it as settled with the support path, and never call it 'NOT_EXECUTED'", async () => {
+        const debited = { ...FIXTURE, [NEAR_USDT_ASSET]: '3000000' }
+        const { protocol, error } = await failedSpend(() => jsonResponse({ message: 'Signed intent simulation failed', correlationId: 'dummy-rejected-correlation-id' }, 400), ConfidentialSwapError, debited)
+
+        const outcome = await protocol.waitForConfidentialSettlement(error)
+
+        expect(outcome).toMatchObject({ status: 'SETTLED', state: 'SETTLED', unexpectedAfterRejection: true, debit: { observed: 2_000_000n }, reads: 1 })
+        expect(outcome.support).toMatchObject({
+          url: 'https://near.com/support',
+          summary: `1Click rejected the signed intent of the withdraw '${error.id}', yet the NEAR Confidential Balance changed as if it settled.`,
+          ids: { swidgeId: error.id, ownerId: EVM.accountId, correlationIds: [liveQuote.correlationId, 'dummy-rejected-correlation-id'], intentDeadline: DUMMY_SPEND_QUOTE_DEADLINE }
+        })
+        expect(outcome.supportText()).toContain(`Swidge id: ${error.id}`)
+        expectOnlyBalanceReads(1)
+      })
+
+      test('should flag a rejected spend whose balance moved only in part, and wait as usual until the timeout', async () => {
+        const partly = { ...FIXTURE, [NEAR_USDT_ASSET]: '4000000' }
+        const { protocol, error } = await failedSpend(() => jsonResponse({ message: 'Signed intent simulation failed' }, 400), ConfidentialSwapError, partly)
+
+        const outcome = await protocol.waitForConfidentialSettlement(error, { intervalMs: 0, timeoutMs: 0 })
+
+        expect(outcome).toMatchObject({ status: 'TIMEOUT', state: 'TIMEOUT', unexpectedAfterRejection: true, debit: { observed: 1_000_000n }, reads: 1 })
+        expect(outcome.support.summary).toBe(`The NEAR Confidential Balance did not show the expected change of the withdraw '${error.id}' within the wait (1 reads): it may be pending, refunded or failed.`)
+      })
+
+      test('should get past a transient failure of the read of a rejected spend, then return NOT_EXECUTED', async () => {
+        const { protocol, error } = await failedSpend(() => jsonResponse({ message: 'Signed intent simulation failed' }, 400), ConfidentialSwapError, jsonResponse({ message: 'dummy-unavailable' }, 503), FIXTURE)
+
+        const outcome = await protocol.waitForConfidentialSettlement(error, { intervalMs: 0 })
+
+        expect(outcome).toMatchObject({ state: 'NOT_EXECUTED', reads: 1 })
+        expectOnlyBalanceReads(2)
+      })
+
+      test('should wait as usual on the error of an unknown outcome, and give the support path on TIMEOUT', async () => {
+        const { protocol, error } = await failedSpend(() => jsonResponse({ message: 'dummy-internal-error', correlationId: 'dummy-failed-correlation-id' }, 500), ProviderError, FIXTURE)
 
         const outcome = await protocol.waitForConfidentialSettlement(error, { timeoutMs: 0 })
 
         expect(outcome).toMatchObject({
           status: 'TIMEOUT',
+          state: 'TIMEOUT',
           operation: 'withdraw',
           id: error.id,
           debit: { token: NEAR_USDT_ASSET, expected: 2_000_000n, observed: 0n },
           reads: 1
         })
+        expect(outcome.unexpectedAfterRejection).toBeUndefined()
+        expect(outcome.support.ids).toMatchObject({ swidgeId: error.id, correlationIds: [liveQuote.correlationId, 'dummy-failed-correlation-id'], intentDeadline: DUMMY_SPEND_QUOTE_DEADLINE })
         expectOnlyBalanceReads(1)
       })
 
@@ -2487,15 +2580,15 @@ describe('NearIntentsSwidgeProtocol', () => {
       expect(fetchMock).toHaveBeenCalledWith(`${DUMMY_PROXY_URL}/v0/status?depositAddress=${result.id}`, fetchInit('GET', { bearer: DUMMY_ACCESS_TOKEN }))
     })
 
-    test('should report PENDING_DEPOSIT as pending for a spend whose signed intent 1Click refused (T7)', async () => {
-      routeSpend({ submitIntent: () => jsonResponse({ message: 'signature verification failed' }, 400) })
+    test('should report PENDING_DEPOSIT as pending for a spend whose signed intent 1Click rejected (T7)', async () => {
+      routeSpend({ submitIntent: () => jsonResponse({ message: 'Signed intent simulation failed' }, 400) })
       const protocol = createProtocol(await signedInOwner())
       const error = await protocol.swidge(WITHDRAW).catch((e) => e)
       routeSpend({ status: () => statusResponse('PENDING_DEPOSIT') })
 
       const status = await protocol.getSwidgeStatus(error.id)
 
-      expect(error.reason).toBe('CONFIDENTIAL_SIGNATURE_REJECTED')
+      expect(error).toMatchObject({ reason: 'CONFIDENTIAL_SUBMIT_REJECTED', outcome: 'rejected' })
       expect(status).toMatchObject({ status: 'pending', rawStatus: 'PENDING_DEPOSIT' })
       expect(fetchMock).toHaveBeenCalledWith(`${DUMMY_PROXY_URL}/v0/status?depositAddress=${error.id}`, fetchInit('GET', { bearer: DUMMY_ACCESS_TOKEN }))
     })

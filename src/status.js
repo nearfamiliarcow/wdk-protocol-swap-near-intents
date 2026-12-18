@@ -17,6 +17,7 @@
 import { MS_PER_SECOND } from './constants.js'
 import { isIntegerString } from './quote-verification.js'
 import { asRecord, correlationIdOf } from './utils.js'
+import { supportIds, withSupport } from './support.js'
 
 /** @typedef {import('@tetherto/wdk-wallet/protocols').SwidgeStatus} SwidgeStatus */
 /** @typedef {import('@tetherto/wdk-wallet/protocols').SwidgeTransaction} SwidgeTransaction */
@@ -126,6 +127,21 @@ export function toStatusResult (response, { depositAddress, depositMemo, fromCha
 
   // Not a 1Click status: derived here from PENDING_DEPOSIT and the quote deadline.
   if (status === 'expired') result.derived = true
+
+  // 1Click handles FAILED swaps by hand: give the caller what support needs.
+  if (status === 'failed') {
+    const id = depositMemo === undefined ? depositAddress : `${depositAddress}#${depositMemo}`
+    const hashes = [details.originChainTxHashes, details.destinationChainTxHashes].flatMap(list => Array.isArray(list) ? list.map(tx => asRecord(tx).hash) : [])
+    withSupport(result, `1Click reports the swidge '${id}' as FAILED.`, supportIds({
+      id,
+      quoteResponse,
+      correlationIds: [response.correlationId],
+      intentHashes: Array.isArray(details.intentHashes) ? details.intentHashes : [],
+      txHashes: [...hashes, ...(Array.isArray(details.nearTxHashes) ? details.nearTxHashes : [])],
+      rawStatus,
+      statusUpdatedAt: result.updatedAt
+    }, now))
+  }
 
   if (status === 'action-required') {
     // EXACT_INPUT needs the full amountIn; EXACT_OUTPUT and FLEX_INPUT need minAmountIn.

@@ -763,9 +763,11 @@ The intent deadline is long. 1Click writes the quote deadline into the intent it
 
 The result has the deposit address as `id`, no `hash`, `transactions: []`, `hashType: 'intent'`, `intentHash`, and `confidentialBalanceBefore` (the amounts of both tokens in the read of step 1). Confirm it with `waitForConfidentialSettlement(result)`; with the owner signed in, `getSwidgeStatus(result.id)` is a second check (see [Confirming a shield or spend](#confirming-a-shield-or-spend)). There is no network fee for the account (`networkFeeMode: 'sponsored'`). `quoteSwidge` with the same options is a preview: it needs no session, reads no balance and signs nothing (so it refuses `useMaxAmount`: quote the amount `getConfidentialBalances()` shows).
 
-If 1Click refuses the signature with HTTP 400 or 401 and exactly one of its documented messages (`signature verification failed`, `Signature verification failed`, `invalid nonce`, `timestamp validation failed`), you get `ConfidentialSwapError` `CONFIDENTIAL_SIGNATURE_REJECTED`: 1Click reports that the intent was not executed. Confirm it from the balance first anyway, because the signed intent stays valid until its deadline (`error.intentDeadline`, about 72 hours out), and never sign a second intent for the same quote; request a new quote once the balance shows the spend did not happen, or after `error.intentDeadline`. Any other message or status counts as unknown. If the submission fails in any other way (a timeout, a network error, another HTTP status), you get `ProviderError` `INTENT_OUTCOME_UNKNOWN` with `id`, `depositAddress`, `intentDeadline` and `correlationId`: the intent may have been executed, or may still be until `intentDeadline`, so confirm from the balance before you try again (with the owner signed in, `getSwidgeStatus` is a second check). A second spend signed meanwhile can execute as well. An HTTP 400 or 422 refusal without one of the exact messages (mainnet: HTTP 400 `Signed intent simulation failed`) is still `INTENT_OUTCOME_UNKNOWN`, because 1Click does not document that a refused intent can never execute; its message says 1Click refused it and that execution is unlikely (mainnet T7 later showed `PENDING_DEPOSIT` on status, i.e. not executed at that time). A 5xx is never read as a refusal.
+If 1Click rejects the signed intent before publishing it (HTTP 400, 401 or 422; on mainnet, HTTP 400 `Signed intent simulation failed`), you get `ConfidentialSwapError` `CONFIDENTIAL_SUBMIT_REJECTED` with `outcome: 'rejected'`, the 1Click `status`, `apiMessage` and `correlationId`: the intent was not executed and will not execute, nothing was spent, and it is safe to get a new quote (this one stays marked used). `waitForConfidentialSettlement(error)` confirms it with one balance read and returns `NOT_EXECUTED` at once.
 
-Both errors carry the spend's `quoteResponse` and `confidentialBalanceBefore`, so you can pass the error itself to `waitForConfidentialSettlement(error)`, as the withdraw example above does: `SETTLED` means the spend executed; `TIMEOUT` means it was not seen yet and can still execute until `error.intentDeadline`.
+If the submission fails in any other way (a 5xx, a timeout, a network error, a malformed answer, any other status), you get `ProviderError` `INTENT_OUTCOME_UNKNOWN` with `outcome: 'unknown'`, `id`, `depositAddress`, `intentDeadline`, `correlationId`, `support` and `supportText()`: the intent may have been executed, or may still be until `intentDeadline`, so check again before you spend again (see [When something is uncertain](#when-something-is-uncertain)). A 5xx is never read as a rejection.
+
+Both errors carry the spend's `quoteResponse` and `confidentialBalanceBefore`, so you can pass the error itself to `waitForConfidentialSettlement(error)`, as the withdraw example below does: `SETTLED` means the spend executed; `TIMEOUT` means it was not seen yet and can still execute until `error.intentDeadline`; `NOT_EXECUTED` (rejected errors only) means nothing moved.
 
 One spend at a time per balance: while a spend of this owner is in progress in the process, a second `swidge` with `fromConfidentialBalance` throws `SwidgeError` `SPEND_IN_PROGRESS` before any request. Wait for the first, read the balance, then try again.
 
@@ -774,6 +776,8 @@ Rules: `FLEX_INPUT` and `confidential: false` throw `ValueError`; `fromChain` an
 <!-- example: examples/withdraw.js -->
 ```js
 import {
+  ConfidentialSwapError,
+  ConfidentialSwapErrorReason,
   NearIntentsErrorReason,
   ProviderError
 } from '@defuse-protocol/wdk-protocol-swidge-near-intents'
@@ -795,11 +799,17 @@ export async function withdrawUsdt (nearIntents, recipient, amount) {
     // The debit of the balance confirms the spend (getSwidgeStatus is a second check).
     return await nearIntents.waitForConfidentialSettlement(result)
   } catch (error) {
-    // The signed intent may still execute until error.intentDeadline: do not spend again before
-    // the balance shows whether it did. The error carries the quote, so the same check works.
+    // Rejected by 1Click before publishing: not executed, nothing spent, a new quote is safe.
+    if (error instanceof ConfidentialSwapError && error.reason === ConfidentialSwapErrorReason.SUBMIT_REJECTED) {
+      return await nearIntents.waitForConfidentialSettlement(error) // 'NOT_EXECUTED' after one read
+    }
+    // Uncertain: the signed intent may still execute until error.intentDeadline. Do not spend
+    // again before the balance shows whether it did; the error carries the quote for the check.
     if (error instanceof ProviderError && error.reason === NearIntentsErrorReason.INTENT_OUTCOME_UNKNOWN) {
       const outcome = await nearIntents.waitForConfidentialSettlement(error, { timeoutMs: 600_000 })
-      return { ...outcome, intentDeadline: error.intentDeadline } // 'TIMEOUT': not seen yet, can still run
+      if (outcome.state !== 'TIMEOUT') return outcome
+      // Still unresolved: the user opens a ticket at error.support.url with this text.
+      return { ...outcome, ticket: { url: error.support.url, text: error.supportText() } }
     }
     throw error
   }

@@ -97,6 +97,11 @@
 /** @typedef {import('./src/confidential-owner.js').ConfidentialOwnerRecord} ConfidentialOwnerRecord */
 /** @typedef {import('./src/confidential-owner.js').ConfidentialOwnerBalance} ConfidentialOwnerBalance */
 
+/** @typedef {import('./src/near-intents-swidge-protocol.js').ConfidentialSettlementState} ConfidentialSettlementState */
+/** @typedef {import('./src/support.js').SupportIds} SupportIds */
+/** @typedef {import('./src/support.js').SupportInfo} SupportInfo */
+/** @typedef {import('./src/support.js').SupportDetails} SupportDetails */
+/** @typedef {import('./src/errors.js').SubmitOutcome} SubmitOutcome */
 /** @typedef {import('./src/errors.js').DepositErrorDetails} DepositErrorDetails */
 /** @typedef {import('./src/errors.js').IntentErrorDetails} IntentErrorDetails */
 /** @typedef {import('./src/errors.js').OneClickApiPath} OneClickApiPath */
@@ -152,5 +157,7 @@ export {
 export { DEFAULT_QUOTE_SIGNING_PUBLIC_KEY, verifyQuoteSignature } from './src/quote-signature.js'
 
 export { isValidAddress } from './src/addresses.js'
+
+export { NEAR_INTENTS_SUPPORT_URL } from './src/support.js'
 
 export { resolveConfidentialOwner } from './src/confidential-owner-lock.js'

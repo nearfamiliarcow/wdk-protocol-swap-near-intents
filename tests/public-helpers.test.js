@@ -252,6 +252,7 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
       'DisposalError',
       'InvalidTokenError',
       'MaximumFeeExceededError',
+      'NEAR_INTENTS_SUPPORT_URL',
       'NearIntentsErrorReason',
       'NoSuchElementError',
       'OneClickApiError',
@@ -279,6 +280,10 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
       'resolveConfidentialOwner',
       'verifyQuoteSignature'
     ])
+  })
+
+  test('should export the NEAR Intents support page, the "Contact support" link of near.com', () => {
+    expect(entry.NEAR_INTENTS_SUPPORT_URL).toBe('https://near.com/support')
   })
 
   test('should export every reason the module sets as NearIntentsErrorReason', () => {
@@ -357,7 +362,7 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
       OWNER_MISMATCH: 'CONFIDENTIAL_OWNER_MISMATCH',
       QUOTE_PROVIDER_UNSUPPORTED: 'CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED',
       INTENT_REJECTED: 'CONFIDENTIAL_INTENT_REJECTED',
-      SIGNATURE_REJECTED: 'CONFIDENTIAL_SIGNATURE_REJECTED'
+      SUBMIT_REJECTED: 'CONFIDENTIAL_SUBMIT_REJECTED'
     })
   })
 })

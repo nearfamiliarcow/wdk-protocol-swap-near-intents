@@ -18,6 +18,7 @@ import { ProviderError, SwidgeError } from '@tetherto/wdk-wallet/protocols'
 
 import { NearIntentsErrorReason, balanceErrorReason, errorClassNames } from './errors.js'
 import { asRecord, errorMessage } from './utils.js'
+import { supportHint, supportIds, withSupport } from './support.js'
 
 /** @typedef {import('./errors.js').DepositErrorDetails} DepositErrorDetails */
 
@@ -51,6 +52,7 @@ import { asRecord, errorMessage } from './utils.js'
  * @property {boolean} native - True if the deposit is a native send.
  * @property {string} id - The swidge id of the deposit, set on the error and named in its message.
  * @property {string} depositAddress - The deposit address the send was for.
+ * @property {unknown} [quoteResponse] - The verified quote of the deposit, for the support identifiers (default: none).
  */
 
 /**
@@ -178,7 +180,9 @@ export function walletError (error, { contract, reason, native, action, suffix =
  * failure the wallet reports as such (a policy denial, a missing balance, a transaction or
  * transfer error) means the deposit was not made: reason DEPOSIT_SEND_FAILED or the balance
  * reason. Any other error leaves the outcome unknown (e.g. a timeout after the broadcast):
- * ProviderError 'DEPOSIT_OUTCOME_UNKNOWN', and the message says to check the status first. A
+ * ProviderError 'DEPOSIT_OUTCOME_UNKNOWN', and the message says to check the status first, then
+ * open a support ticket. A ProviderError of the send (that one, or the wallet's own) also gets
+ * 'outcome' 'unknown' and the support path ('support', 'supportText'). A
  * wallet error that cannot take the details (frozen or not extensible) is replaced by a
  * ProviderError 'DEPOSIT_OUTCOME_UNKNOWN' with the wallet's error as 'cause'. The deposit
  * address stays marked used either way.
@@ -189,9 +193,9 @@ export function walletError (error, { contract, reason, native, action, suffix =
  * @param {string[]} contract - The error class names swidge declares.
  * @returns {Error & DepositErrorDetails} The error to throw, with 'id' and 'depositAddress' set.
  */
-export function wrapSendError (error, { native, id, depositAddress }, contract) {
+export function wrapSendError (error, { native, id, depositAddress, quoteResponse }, contract) {
   const action = `send the deposit to '${depositAddress}'`
-  const unknownSuffix = ` It may have been broadcast: check getSwidgeStatus('${id}') before retrying. The quote is marked used.`
+  const unknownSuffix = ` It may have been broadcast: do not send again for this swidge. The quote is marked used.${supportHint(`getSwidgeStatus('${id}') or waitForCompletion('${id}')`, 'error')}`
 
   const mapped = /** @type {Error} */ (walletError(error, {
     contract,
@@ -205,15 +209,28 @@ export function wrapSendError (error, { native, id, depositAddress }, contract) 
 
   /** @type {DepositErrorDetails} */
   const details = { id, depositAddress }
+  const summary = `The deposit send of the swidge '${id}' to '${depositAddress}' failed (${errorMessage(error)}) without telling whether it was broadcast.`
+  /**
+   * Adds the unknown outcome and the support path to a ProviderError of the send (a wallet's
+   * ProviderError passed through, or DEPOSIT_OUTCOME_UNKNOWN): it may follow a broadcast.
+   *
+   * @param {Error & DepositErrorDetails} target - The error with the deposit details.
+   * @returns {Error & DepositErrorDetails} The error, with 'outcome' and the support path if it is a ProviderError.
+   */
+  const uncertain = (target) => {
+    if (!errorClassNames(target).has('ProviderError')) return target
+    target.outcome = 'unknown'
+    return withSupport(target, summary, supportIds({ id, quoteResponse }, Date.now()))
+  }
 
   try {
-    return Object.assign(mapped, details)
+    return uncertain(Object.assign(mapped, details))
   } catch {
     // The wallet's error is frozen or not extensible: it cannot carry the deposit details.
     const replacement = new ProviderError(`The wallet failed to ${action} (${errorMessage(error)}).${unknownSuffix}`, {
       reason: NearIntentsErrorReason.DEPOSIT_OUTCOME_UNKNOWN,
       cause: mapped
     })
-    return Object.assign(replacement, details)
+    return uncertain(Object.assign(replacement, details))
   }
 }

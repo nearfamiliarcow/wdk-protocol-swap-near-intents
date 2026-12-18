@@ -1158,6 +1158,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         expect(outcome).toEqual({
           status: 'SETTLED',
+          state: 'SETTLED',
           operation: 'shield',
           id: deposit.id,
           debit: undefined,
@@ -1175,6 +1176,8 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         expect(outcome).toEqual({
           status: 'TIMEOUT',
+          state: 'TIMEOUT',
+          support: expect.objectContaining({ url: 'https://near.com/support', ids: expect.objectContaining({ swidgeId: deposit.id, ownerId: EVM.accountId }) }),
           operation: 'shield',
           id: deposit.id,
           debit: undefined,
@@ -1195,6 +1198,8 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         expect(outcome).toEqual({
           status: 'TIMEOUT',
+          state: 'TIMEOUT',
+          support: expect.objectContaining({ url: 'https://near.com/support', ids: expect.objectContaining({ swidgeId: deposit.id, ownerId: EVM.accountId }) }),
           operation: 'shield',
           id: deposit.id,
           debit: undefined,
@@ -1247,6 +1252,110 @@ describe('NearIntentsSwidgeProtocol', () => {
         await expect(promise).rejects.toBeInstanceOf(WaitAbortedError)
         await expect(promise).rejects.toMatchObject({ cause: 'dummy-reason', message: `Waiting for the NEAR Confidential Balance operation '${deposit.id}' was aborted.` })
         expectOnlyBalanceReads(1)
+      })
+
+      test('should end a balance read in flight when the signal aborts, without waiting for its timeout', async () => {
+        const { protocol, deposit } = await shieldDeposit(UNCHANGED)
+        const controller = new AbortController()
+        routeFetch(fetchMock, {
+          balances: () => {
+            setTimeout(() => controller.abort('dummy-reason'), 1)
+            return new Promise(() => {})
+          }
+        })
+
+        const promise = protocol.waitForConfidentialSettlement(deposit, { before: BEFORE, signal: controller.signal })
+
+        await expect(promise).rejects.toBeInstanceOf(WaitAbortedError)
+        await expect(promise).rejects.toMatchObject({ cause: 'dummy-reason' })
+        expectOnlyBalanceReads(1)
+      })
+
+      test('should end the retry backoff of a balance read when the signal aborts', async () => {
+        const account = evmOwner()
+        await signIn(account)
+        const depositAddress = nextTronDepositAddress()
+        routeFetch(fetchMock, { quote: (request) => quoteResponse(request, { depositAddress }), status: STATUS_404 })
+        const deposit = await createProtocol(account).createShieldDeposit(OPTIONS)
+        const slow = createProtocol(account, { retries: 2, retryDelayMs: 5_000 })
+        const controller = new AbortController()
+        routeFetch(fetchMock, {
+          balances: () => {
+            setTimeout(() => controller.abort('dummy-reason'), 1)
+            return jsonResponse({ message: 'dummy-unavailable' }, 503)
+          }
+        })
+        fetchMock.mockClear()
+        signMock.mockClear()
+
+        const promise = slow.waitForConfidentialSettlement(deposit, { before: BEFORE, signal: controller.signal })
+
+        await expect(promise).rejects.toBeInstanceOf(WaitAbortedError)
+        expectOnlyBalanceReads(1)
+      })
+
+      // Session expiry mid-wait: like a balance read, the wait never signs; it says to sign in again.
+      test('should throw CONFIDENTIAL_SESSION_EXPIRED once the session expires mid-wait, without asking for a signature', async () => {
+        const { protocol, deposit } = await shieldDeposit(UNCHANGED)
+        const unchanged = balanceReads(UNCHANGED)
+        // The session lives 3600 s: the first read moves the clock past it.
+        routeFetch(fetchMock, { balances: () => { jest.setSystemTime(Date.now() + 3_600_000); return unchanged() } })
+
+        const promise = protocol.waitForConfidentialSettlement(deposit, { before: BEFORE, intervalMs: 0, timeoutMs: 7_200_000 })
+
+        await expect(promise).rejects.toBeInstanceOf(ConfidentialSwapError)
+        await expect(promise).rejects.toMatchObject({ reason: 'CONFIDENTIAL_SESSION_EXPIRED' })
+        expectOnlyBalanceReads(1)
+      })
+
+      test("should sign one session for the whole wait with 'cacheSession' false, never one per poll", async () => {
+        const account = evmOwner()
+        const depositAddress = nextTronDepositAddress()
+        routeFetch(fetchMock, { quote: (request) => quoteResponse(request, { depositAddress }), balances: balanceReads(UNCHANGED, UNCHANGED, CREDITED), status: STATUS_404 })
+        const protocol = createProtocol(account, { confidentialBalance: { cacheSession: false } })
+        const deposit = await protocol.createShieldDeposit(OPTIONS)
+        fetchMock.mockClear()
+        signMock.mockClear()
+
+        const outcome = await protocol.waitForConfidentialSettlement(deposit, { before: BEFORE, intervalMs: 0 })
+
+        expect(outcome).toMatchObject({ state: 'SETTLED', reads: 3 })
+        expect(signMock).toHaveBeenCalledTimes(1)
+        const balanceCalls = fetchMock.mock.calls.filter(([url]) => url === BALANCES_URL)
+        expect(balanceCalls).toHaveLength(3)
+        expect(new Set(balanceCalls.map(([, init]) => init.headers.Authorization)).size).toBe(1)
+        expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('/v0/auth/authenticate'))).toHaveLength(1)
+      })
+
+      test("should throw CONFIDENTIAL_SESSION_EXPIRED with 'cacheSession' false when 1Click refuses the wait's session, and sign no new one", async () => {
+        const account = evmOwner()
+        const depositAddress = nextTronDepositAddress()
+        routeFetch(fetchMock, { quote: (request) => quoteResponse(request, { depositAddress }), balances: balanceReads(UNCHANGED, jsonResponse({ message: 'dummy-unauthorized' }, 401)), status: STATUS_404 })
+        const protocol = createProtocol(account, { confidentialBalance: { cacheSession: false } })
+        const deposit = await protocol.createShieldDeposit(OPTIONS)
+        signMock.mockClear()
+
+        const promise = protocol.waitForConfidentialSettlement(deposit, { before: BEFORE, intervalMs: 0 })
+
+        await expect(promise).rejects.toMatchObject({ reason: 'CONFIDENTIAL_SESSION_EXPIRED' })
+        expect(signMock).toHaveBeenCalledTimes(1)
+      })
+
+      test("should check the account before it signs the wait's session with 'cacheSession' false", async () => {
+        const account = evmOwner()
+        const depositAddress = nextTronDepositAddress()
+        routeFetch(fetchMock, { quote: (request) => quoteResponse(request, { depositAddress }), status: STATUS_404 })
+        const protocol = createProtocol(account, { confidentialBalance: { cacheSession: false } })
+        const deposit = await protocol.createShieldDeposit(OPTIONS)
+        account.disposed = true
+        signMock.mockClear()
+        fetchMock.mockClear()
+
+        const promise = protocol.waitForConfidentialSettlement(deposit, { before: BEFORE })
+
+        await expect(promise).rejects.toBeInstanceOf(DisposalError)
+        expect(signMock).not.toHaveBeenCalled()
+        expect(fetchMock).not.toHaveBeenCalled()
       })
 
       test('should throw a WaitAbortedError before any read if the signal is already aborted', async () => {
