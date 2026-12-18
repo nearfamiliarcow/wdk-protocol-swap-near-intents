@@ -132,7 +132,7 @@ async function main () {
   const rateLimited = await apiError(() => limited.getSupportedChains(), 'rate limited request')
   check(rateLimited.reason === NearIntentsErrorReason.RATE_LIMITED, `rate limited reason: ${rateLimited.reason}`)
   check(rateLimited.retryAfterMs === 7000, `retry after: ${rateLimited.retryAfterMs}`)
-  check(rateLimited.message.includes('dummy-rate-limited'), `rate limited message: ${rateLimited.message}`)
+  check(rateLimited.message === '1Click API GET /v0/tokens failed with HTTP 429: dummy-rate-limited.', `rate limited message: ${rateLimited.message}`)
 
   // A request the server never answers: the runtime's AbortSignal.timeout ends it.
   const silent = new NearIntentsSwidgeProtocol(account, { ...config, baseUrl: `${baseUrl}/silent`, timeoutMs: 100 })

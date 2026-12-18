@@ -15,7 +15,6 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals'
 
 import NearIntentsSwidgeProtocol, {
-  NEAR_INTENTS_SUPPORT_URL,
   NoSuchElementError,
   OneClickApiError,
   OneClickRequestError,
@@ -151,28 +150,34 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         const result = await protocol.getSwidgeStatus(DEPOSIT_ADDRESS, CHAIN_HINTS)
 
-        expect(result).toMatchObject({ status: 'failed', rawStatus: 'FAILED' })
-        expect(result.support).toEqual({
-          url: 'https://near.com/support',
-          summary: `1Click reports the swidge '${DEPOSIT_ADDRESS}' as FAILED.`,
-          ids: {
-            swidgeId: DEPOSIT_ADDRESS,
-            depositAddress: DEPOSIT_ADDRESS,
-            depositMemo: undefined,
-            correlationIds: [DUMMY_CORRELATION_ID],
-            quoteCorrelationId: undefined,
-            ownerId: undefined,
-            intentHashes: ['dummy-intent-hash'],
-            txHashes: ['dummy-origin-tx-hash', 'dummy-destination-tx-hash', 'dummy-near-tx-hash'],
-            rawStatus: 'FAILED',
-            quoteTimestamp: '2026-12-07T20:47:05.657Z',
-            quoteDeadline: DUMMY_QUOTE_DEADLINE,
-            intentDeadline: undefined,
-            statusUpdatedAt: DUMMY_UPDATED_AT,
-            reportedAt: new Date(NOW).toISOString()
+        expect(result).toEqual(expectedStatus({
+          status: 'failed',
+          rawStatus: 'FAILED',
+          transactions: [
+            { hash: 'dummy-origin-tx-hash', chain: 'base', type: 'source' },
+            { hash: 'dummy-destination-tx-hash', chain: 'arb', type: 'destination' }
+          ],
+          support: {
+            url: 'https://near.com/support',
+            summary: `1Click reports the swidge '${DEPOSIT_ADDRESS}' as FAILED.`,
+            ids: {
+              swidgeId: DEPOSIT_ADDRESS,
+              depositAddress: DEPOSIT_ADDRESS,
+              depositMemo: undefined,
+              correlationIds: [DUMMY_CORRELATION_ID],
+              quoteCorrelationId: undefined,
+              ownerId: undefined,
+              intentHashes: ['dummy-intent-hash'],
+              txHashes: ['dummy-origin-tx-hash', 'dummy-destination-tx-hash', 'dummy-near-tx-hash'],
+              rawStatus: 'FAILED',
+              quoteTimestamp: '2026-12-07T20:47:05.657Z',
+              quoteDeadline: DUMMY_QUOTE_DEADLINE,
+              intentDeadline: undefined,
+              statusUpdatedAt: DUMMY_UPDATED_AT,
+              reportedAt: new Date(NOW).toISOString()
+            }
           }
-        })
-        expect(result.support.url).toBe(NEAR_INTENTS_SUPPORT_URL)
+        }))
         expect(result.supportText()).toBe([
           'NEAR Intents support request (from @defuse-protocol/wdk-protocol-swidge-near-intents)',
           'Support page: https://near.com/support',
@@ -201,10 +206,21 @@ describe('NearIntentsSwidgeProtocol', () => {
         const result = await protocol.getSwidgeStatus(DEPOSIT_ADDRESS, CHAIN_HINTS)
 
         expect(result.support.url).toBe('https://dummy-help.example/support')
-        expect(result.supportText().split('\n').slice(0, 2)).toEqual([
+        expect(result.supportText()).toBe([
           'NEAR Intents support request (from @defuse-protocol/wdk-protocol-swidge-near-intents)',
-          'Support page: https://dummy-help.example/support'
-        ])
+          'Support page: https://dummy-help.example/support',
+          '',
+          `1Click reports the swidge '${DEPOSIT_ADDRESS}' as FAILED.`,
+          '',
+          `Swidge id: ${DEPOSIT_ADDRESS}`,
+          `Deposit address: ${DEPOSIT_ADDRESS}`,
+          `Correlation ids: ${DUMMY_CORRELATION_ID}`,
+          'Last 1Click status: FAILED',
+          `Status updated at: ${DUMMY_UPDATED_AT}`,
+          'Quote issued at: 2026-12-07T20:47:05.657Z',
+          `Quote deadline: ${DUMMY_QUOTE_DEADLINE}`,
+          `Reported at: ${new Date(NOW).toISOString()}`
+        ].join('\n'))
       })
 
       test('should never put the quote signature into the support ids or the ticket text', async () => {
@@ -224,8 +240,38 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         const result = await protocol.getSwidgeStatus(`${DEPOSIT_ADDRESS}#dummy-memo`, CHAIN_HINTS)
 
-        expect(result.support.ids).toMatchObject({ swidgeId: `${DEPOSIT_ADDRESS}#dummy-memo`, depositAddress: DEPOSIT_ADDRESS, depositMemo: 'dummy-memo', intentHashes: [], txHashes: [] })
-        expect(result.supportText()).toContain('Deposit memo: dummy-memo')
+        expect(result.support.ids).toEqual({
+          swidgeId: `${DEPOSIT_ADDRESS}#dummy-memo`,
+          depositAddress: DEPOSIT_ADDRESS,
+          depositMemo: 'dummy-memo',
+          correlationIds: [DUMMY_CORRELATION_ID],
+          quoteCorrelationId: undefined,
+          ownerId: undefined,
+          intentHashes: [],
+          txHashes: [],
+          rawStatus: 'FAILED',
+          quoteTimestamp: '2026-12-07T20:47:05.657Z',
+          quoteDeadline: DUMMY_QUOTE_DEADLINE,
+          intentDeadline: undefined,
+          statusUpdatedAt: DUMMY_UPDATED_AT,
+          reportedAt: new Date(NOW).toISOString()
+        })
+        expect(result.supportText()).toBe([
+          'NEAR Intents support request (from @defuse-protocol/wdk-protocol-swidge-near-intents)',
+          'Support page: https://near.com/support',
+          '',
+          `1Click reports the swidge '${DEPOSIT_ADDRESS}#dummy-memo' as FAILED.`,
+          '',
+          `Swidge id: ${DEPOSIT_ADDRESS}#dummy-memo`,
+          `Deposit address: ${DEPOSIT_ADDRESS}`,
+          'Deposit memo: dummy-memo',
+          `Correlation ids: ${DUMMY_CORRELATION_ID}`,
+          'Last 1Click status: FAILED',
+          `Status updated at: ${DUMMY_UPDATED_AT}`,
+          'Quote issued at: 2026-12-07T20:47:05.657Z',
+          `Quote deadline: ${DUMMY_QUOTE_DEADLINE}`,
+          `Reported at: ${new Date(NOW).toISOString()}`
+        ].join('\n'))
       })
     })
 
@@ -816,6 +862,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         const result = await protocol.getSwidgeStatus(DEPOSIT_ADDRESS)
 
         expect(result).toEqual(expectedStatus({ status: 'completed', rawStatus: 'SUCCESS' }))
+        expectGetCalls(STATUS_URL, TOKENS_URL)
       })
 
       test('should end waitForCompletion with the INVALID_RESPONSE error, never with a final status', async () => {
@@ -964,8 +1011,45 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       const result = await protocol.waitForCompletion(DEPOSIT_ADDRESS, { intervalMs: 1 })
 
-      expect(result).toMatchObject({ status: 'failed', rawStatus: 'FAILED', support: { url: 'https://near.com/support' } })
-      expect(result.supportText()).toContain(`Swidge id: ${DEPOSIT_ADDRESS}`)
+      expect(result).toEqual(expectedStatus({
+        status: 'failed',
+        rawStatus: 'FAILED',
+        support: {
+          url: 'https://near.com/support',
+          summary: `1Click reports the swidge '${DEPOSIT_ADDRESS}' as FAILED.`,
+          ids: {
+            swidgeId: DEPOSIT_ADDRESS,
+            depositAddress: DEPOSIT_ADDRESS,
+            depositMemo: undefined,
+            correlationIds: [DUMMY_CORRELATION_ID],
+            quoteCorrelationId: undefined,
+            ownerId: undefined,
+            intentHashes: [],
+            txHashes: [],
+            rawStatus: 'FAILED',
+            quoteTimestamp: '2026-12-07T20:47:05.657Z',
+            quoteDeadline: DUMMY_QUOTE_DEADLINE,
+            intentDeadline: undefined,
+            statusUpdatedAt: DUMMY_UPDATED_AT,
+            reportedAt: new Date(NOW).toISOString()
+          }
+        }
+      }))
+      expect(result.supportText()).toBe([
+        'NEAR Intents support request (from @defuse-protocol/wdk-protocol-swidge-near-intents)',
+        'Support page: https://near.com/support',
+        '',
+        `1Click reports the swidge '${DEPOSIT_ADDRESS}' as FAILED.`,
+        '',
+        `Swidge id: ${DEPOSIT_ADDRESS}`,
+        `Deposit address: ${DEPOSIT_ADDRESS}`,
+        `Correlation ids: ${DUMMY_CORRELATION_ID}`,
+        'Last 1Click status: FAILED',
+        `Status updated at: ${DUMMY_UPDATED_AT}`,
+        'Quote issued at: 2026-12-07T20:47:05.657Z',
+        `Quote deadline: ${DUMMY_QUOTE_DEADLINE}`,
+        `Reported at: ${new Date(NOW).toISOString()}`
+      ].join('\n'))
       expectGetCalls(STATUS_URL, TOKENS_URL)
     })
 
@@ -981,9 +1065,25 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       const result = await protocol.waitForCompletion(DEPOSIT_ADDRESS, { intervalMs: 1, returnOnActionRequired: false, onStatus: onStatusMock, statusOptions: CHAIN_HINTS })
 
-      expect(onStatusMock.mock.calls.map(([status]) => [status.status, status.rawStatus])).toEqual([['action-required', 'INCOMPLETE_DEPOSIT'], ['refunded', 'REFUNDED']])
-      expect(onStatusMock.mock.calls[0][0].actionRequired).toMatchObject({ reason: 'INCOMPLETE_DEPOSIT', requiredAmount: 5_000_000n, depositedAmount: 3_000_000n, shortfall: 2_000_000n })
-      expect(result).toMatchObject({ status: 'refunded', depositedAmount: 3_000_000n, refundedAmount: 2_997_600n, refundReason: 'PARTIAL_DEPOSIT' })
+      const REFUNDED = expectedStatus({ status: 'refunded', rawStatus: 'REFUNDED', depositedAmount: 3_000_000n, refundedAmount: 2_997_600n, refundReason: 'PARTIAL_DEPOSIT' })
+      expect(onStatusMock).toHaveBeenCalledTimes(2)
+      expect(onStatusMock).toHaveBeenNthCalledWith(1, expectedStatus({
+        status: 'action-required',
+        rawStatus: 'INCOMPLETE_DEPOSIT',
+        depositedAmount: 3_000_000n,
+        actionRequired: {
+          reason: 'INCOMPLETE_DEPOSIT',
+          requiredAmount: 5_000_000n,
+          depositedAmount: 3_000_000n,
+          shortfall: 2_000_000n,
+          deadline: DUMMY_QUOTE_DEADLINE_SECONDS,
+          depositAddress: DEPOSIT_ADDRESS,
+          depositMemo: undefined
+        }
+      }))
+      expect(onStatusMock).toHaveBeenNthCalledWith(2, REFUNDED)
+      expect(result).toEqual(REFUNDED)
+      expectGetCalls(STATUS_URL, STATUS_URL)
     })
 
     test("should return 'expired' once the quote deadline has passed", async () => {
@@ -1155,9 +1255,36 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(error.support).toEqual({
           url: 'https://near.com/support',
           summary: `The swidge '${DEPOSIT_ADDRESS}' did not complete within 20 ms (last status: pending).`,
-          ids: expect.objectContaining({ swidgeId: DEPOSIT_ADDRESS, depositAddress: DEPOSIT_ADDRESS, correlationIds: [DUMMY_CORRELATION_ID], rawStatus: 'PROCESSING', statusUpdatedAt: DUMMY_UPDATED_AT, txHashes: [] })
+          ids: {
+            swidgeId: DEPOSIT_ADDRESS,
+            depositAddress: DEPOSIT_ADDRESS,
+            depositMemo: undefined,
+            correlationIds: [DUMMY_CORRELATION_ID],
+            quoteCorrelationId: undefined,
+            ownerId: undefined,
+            intentHashes: [],
+            txHashes: [],
+            rawStatus: 'PROCESSING',
+            quoteTimestamp: undefined,
+            quoteDeadline: undefined,
+            intentDeadline: undefined,
+            statusUpdatedAt: DUMMY_UPDATED_AT,
+            reportedAt: new Date(NOW + 20).toISOString()
+          }
         })
-        expect(error.supportText()).toContain('Last 1Click status: PROCESSING')
+        expect(error.supportText()).toBe([
+          'NEAR Intents support request (from @defuse-protocol/wdk-protocol-swidge-near-intents)',
+          'Support page: https://near.com/support',
+          '',
+          `The swidge '${DEPOSIT_ADDRESS}' did not complete within 20 ms (last status: pending).`,
+          '',
+          `Swidge id: ${DEPOSIT_ADDRESS}`,
+          `Deposit address: ${DEPOSIT_ADDRESS}`,
+          `Correlation ids: ${DUMMY_CORRELATION_ID}`,
+          'Last 1Click status: PROCESSING',
+          `Status updated at: ${DUMMY_UPDATED_AT}`,
+          `Reported at: ${new Date(NOW + 20).toISOString()}`
+        ].join('\n'))
         expectGetCalls(STATUS_URL, STATUS_URL)
       })
 
@@ -1175,7 +1302,19 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(error).toBeInstanceOf(TimeoutError)
         expect(error.message).toBe(`The swidge '${DEPOSIT_ADDRESS}' did not complete within 20 ms (last status: pending). Check again with getSwidgeStatus('${DEPOSIT_ADDRESS}') or waitForCompletion('${DEPOSIT_ADDRESS}'); if it is still unresolved, open a ticket at https://dummy-help.example/support with the text of error.supportText().`)
         expect(error.support.url).toBe('https://dummy-help.example/support')
-        expect(error.supportText()).toContain('Support page: https://dummy-help.example/support')
+        expect(error.supportText()).toBe([
+          'NEAR Intents support request (from @defuse-protocol/wdk-protocol-swidge-near-intents)',
+          'Support page: https://dummy-help.example/support',
+          '',
+          `The swidge '${DEPOSIT_ADDRESS}' did not complete within 20 ms (last status: pending).`,
+          '',
+          `Swidge id: ${DEPOSIT_ADDRESS}`,
+          `Deposit address: ${DEPOSIT_ADDRESS}`,
+          `Correlation ids: ${DUMMY_CORRELATION_ID}`,
+          'Last 1Click status: PROCESSING',
+          `Status updated at: ${DUMMY_UPDATED_AT}`,
+          `Reported at: ${new Date(NOW + 20).toISOString()}`
+        ].join('\n'))
       })
 
       test('should throw TimeoutError without a last status when the last poll failed', async () => {
@@ -1191,7 +1330,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         await expect(promise).rejects.toBeInstanceOf(TimeoutError)
         await expect(promise).rejects.toMatchObject({
-          message: expect.stringMatching(new RegExp(`^The swidge '${DEPOSIT_ADDRESS}' did not complete within 20 ms\\. Check again with`)),
+          message: `The swidge '${DEPOSIT_ADDRESS}' did not complete within 20 ms. Check again with getSwidgeStatus('${DEPOSIT_ADDRESS}') or waitForCompletion('${DEPOSIT_ADDRESS}'); if it is still unresolved, open a ticket at https://near.com/support with the text of error.supportText().`,
           support: { summary: `The swidge '${DEPOSIT_ADDRESS}' did not complete within 20 ms.` }
         })
         expectGetCalls(STATUS_URL, TOKENS_URL, STATUS_URL)
@@ -1204,6 +1343,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         const error = await protocol.waitForCompletion(DEPOSIT_ADDRESS, { intervalMs: 1, timeoutMs: 0 }).catch(e => e)
 
         expect(error).toBeInstanceOf(TimeoutError)
+        expect(error.message).toBe(`The swidge '${DEPOSIT_ADDRESS}' did not complete within 0 ms. Check again with getSwidgeStatus('${DEPOSIT_ADDRESS}') or waitForCompletion('${DEPOSIT_ADDRESS}'); if it is still unresolved, open a ticket at https://near.com/support with the text of error.supportText().`)
         expect(error.support.ids).toEqual({
           swidgeId: DEPOSIT_ADDRESS,
           depositAddress: DEPOSIT_ADDRESS,
@@ -1272,7 +1412,10 @@ describe('NearIntentsSwidgeProtocol', () => {
         const promise = protocol.waitForCompletion(DEPOSIT_ADDRESS, { intervalMs: 1, signal: controller.signal })
 
         await expect(promise).rejects.toBeInstanceOf(WaitAbortedError)
-        await expect(promise).rejects.toMatchObject({ cause: REASON })
+        await expect(promise).rejects.toMatchObject({
+          message: `Waiting for the swidge '${DEPOSIT_ADDRESS}' was aborted.`,
+          cause: REASON
+        })
         expectGetCalls(STATUS_URL)
       })
 
@@ -1289,6 +1432,10 @@ describe('NearIntentsSwidgeProtocol', () => {
         const promise = protocol.waitForCompletion(DEPOSIT_ADDRESS, { intervalMs: 1, signal: controller.signal })
 
         await expect(promise).rejects.toBeInstanceOf(WaitAbortedError)
+        await expect(promise).rejects.toMatchObject({
+          message: `Waiting for the swidge '${DEPOSIT_ADDRESS}' was aborted.`,
+          cause: REASON
+        })
         expectGetCalls(STATUS_URL)
       })
 
