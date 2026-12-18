@@ -24,26 +24,8 @@ import { ed25519 } from '@noble/curves/ed25519.js'
 import { secp256k1 } from '@noble/curves/secp256k1.js'
 import { sha256 } from '@noble/hashes/sha2.js'
 import { keccak_256 as keccak256 } from '@noble/hashes/sha3.js'
+import * as nobleUtils from '@noble/hashes/utils.js'
 import { base58, base58check, hex } from '@scure/base'
-
-import NearIntentsSwidgeProtocol, {
-  AccountRequiredError,
-  ConfidentialStatusUnavailableError,
-  ConfidentialSwapError,
-  DisposalError,
-  InvalidTokenError,
-  MaximumFeeExceededError,
-  NoSuchElementError,
-  OneClickApiError,
-  OneClickRequestError,
-  ProviderError,
-  QuoteAlreadyUsedError,
-  QuoteExpiredError,
-  QuoteVerificationError,
-  ReadOnlyAccountRequiredError,
-  SwidgeError,
-  ValueError
-} from '../index.js'
 
 import {
   ARB_USDC,
@@ -51,6 +33,7 @@ import {
   CONFIDENTIAL_TREASURY,
   DUMMY_API_KEY,
   DUMMY_PROXY_URL,
+  DUMMY_RANDOM_BYTES,
   ENSURE_HINT,
   EVM_ADDRESS,
   NEAR_RPC_FALLBACK_URL,
@@ -72,10 +55,37 @@ import {
   quoteRequestBody,
   quoteResponse,
   routeFetch,
+  signInPayload,
   spendPayload,
   statusResponse,
   useFixedClock
 } from './support.js'
+
+// The entropy of the sign-in nonce, like the clock: fixed, so the signed payloads are exact.
+jest.unstable_mockModule('@noble/hashes/utils.js', () => ({
+  ...nobleUtils,
+  randomBytes: (length) => DUMMY_RANDOM_BYTES.slice(0, length)
+}))
+
+const {
+  default: NearIntentsSwidgeProtocol,
+  AccountRequiredError,
+  ConfidentialStatusUnavailableError,
+  ConfidentialSwapError,
+  DisposalError,
+  InvalidTokenError,
+  MaximumFeeExceededError,
+  NoSuchElementError,
+  OneClickApiError,
+  OneClickRequestError,
+  ProviderError,
+  QuoteAlreadyUsedError,
+  QuoteExpiredError,
+  QuoteVerificationError,
+  ReadOnlyAccountRequiredError,
+  SwidgeError,
+  ValueError
+} = await import('../index.js')
 
 const fetchMock = jest.fn()
 
@@ -192,6 +202,9 @@ const DUMMY_REFRESH_TOKEN = loadFixture('confidential/auth-response.json').refre
  * renewal margin of a spend: NOW + 3600 s - 600 s + 1 ms.
  */
 const INSIDE_SPEND_MARGIN = NOW + 3_000_001
+
+/** The expiry of a spend quote requested at INSIDE_SPEND_MARGIN: + 30 minutes + 72 hours, in unix seconds. */
+const EXPIRY_INSIDE_SPEND_MARGIN = 1_797_686_400
 
 /** The assets of the NEAR Confidential Balance fixture: 5 USDT on NEAR and 1.25 USDC on Arbitrum. */
 const NEAR_USDT_ASSET = 'nep141:usdt.tether-token.near'
@@ -1159,7 +1172,7 @@ describe('NearIntentsSwidgeProtocol', () => {
           reason: 'QUOTE_ALREADY_USED',
           message: `A deposit was already sent to the 1Click deposit address '${DUMMY_DEPOSIT_ADDRESS}': one quote, one send. Nothing was sent; request a new quote.`
         })
-        expect(postedBodies(fetchMock, '/v0/generate-intent')).toHaveLength(1)
+        expect(postedBodies(fetchMock, '/v0/generate-intent')).toEqual([{ type: 'swap_transfer', standard: 'erc191', signerId: EVM.accountId, depositAddress: DUMMY_DEPOSIT_ADDRESS }])
         expect(signMock).not.toHaveBeenCalled()
       })
     })
@@ -1191,7 +1204,7 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         const result = await protocol.swidge({ ...WITHDRAW, fromTokenAmount: 5_000_000n })
 
-        expect(result.fromTokenAmount).toBe(5_000_000n)
+        expect(result).toEqual(spendResult(liveQuote, { fromTokenAmount: 5_000_000n, minAmountIn: 5_000_000n }))
       })
 
       test("should throw a ConfidentialSwapError 'CONFIDENTIAL_SESSION_REQUIRED' without a session, before the balance read", async () => {
@@ -1212,8 +1225,9 @@ describe('NearIntentsSwidgeProtocol', () => {
         signMock.mockClear()
         jest.setSystemTime(INSIDE_SPEND_MARGIN)
 
-        await protocol.swidge(WITHDRAW)
+        const result = await protocol.swidge(WITHDRAW)
 
+        expect(result).toEqual(spendResult(liveQuote, { expiry: EXPIRY_INSIDE_SPEND_MARGIN }))
         expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.refresh, URL_OF.balances, URL_OF.quote, URL_OF.generate, URL_OF.submit])
         expect(fetchMock).toHaveBeenNthCalledWith(3, URL_OF.balances, fetchInit('GET', { bearer: REFRESHED_ACCESS_TOKEN }))
         // The one signature is the spend's.
@@ -1228,8 +1242,9 @@ describe('NearIntentsSwidgeProtocol', () => {
           routeSpend({ auth: () => jsonResponse(DUMMY_LIVE_AUTH, 201) })
           const protocol = createProtocol(await signedInOwner(), { fetch: (url, init) => fetchMock(url, init) })
 
-          await protocol.swidge(WITHDRAW)
+          const result = await protocol.swidge(WITHDRAW)
 
+          expect(result).toEqual(spendResult(liveQuote))
           expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.generate, URL_OF.submit])
           expect(signMock).toHaveBeenCalledTimes(1)
           expect(signMock).toHaveBeenCalledWith(JSON.stringify(spendPayload(liveQuote, EVM.accountId)))
@@ -1240,8 +1255,10 @@ describe('NearIntentsSwidgeProtocol', () => {
           const protocol = createProtocol(await signedInOwner(), { fetch: (url, init) => fetchMock(url, init) })
           jest.setSystemTime(NOW + 300_001)
 
-          await protocol.swidge(WITHDRAW)
+          const result = await protocol.swidge(WITHDRAW)
 
+          // The expiry of a quote requested at NOW + 300_001 ms: + 30 minutes + 72 hours, in unix seconds.
+          expect(result).toEqual(spendResult(liveQuote, { expiry: 1_797_683_700 }))
           expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.refresh, URL_OF.balances, URL_OF.quote, URL_OF.generate, URL_OF.submit])
           expect(fetchMock).toHaveBeenNthCalledWith(3, URL_OF.balances, fetchInit('GET', { bearer: REFRESHED_ACCESS_TOKEN }))
           expect(signMock).toHaveBeenCalledTimes(1)
@@ -1254,8 +1271,9 @@ describe('NearIntentsSwidgeProtocol', () => {
         const protocol = createProtocol(await signedInOwner(), { fetch: (url, init) => fetchMock(url, init) })
         jest.setSystemTime(INSIDE_SPEND_MARGIN)
 
-        await protocol.swidge(WITHDRAW)
+        const result = await protocol.swidge(WITHDRAW)
 
+        expect(result).toEqual(spendResult(liveQuote, { expiry: EXPIRY_INSIDE_SPEND_MARGIN }))
         expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.refresh, URL_OF.balances, URL_OF.refresh, URL_OF.quote, URL_OF.refresh, URL_OF.generate, URL_OF.submit])
         // The one signature is the spend's: a short server lifetime never asks for a sign-in.
         expect(signMock).toHaveBeenCalledTimes(1)
@@ -1347,9 +1365,8 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         expect(fetchedUrls()).toEqual([URL_OF.tokens, NEAR_RPC_URL, `${DUMMY_PROXY_URL}/v0/auth/authenticate`, URL_OF.balances, URL_OF.quote, URL_OF.generate, URL_OF.submit])
         expect(fetchMock).toHaveBeenNthCalledWith(5, URL_OF.quote, fetchInit('POST', { body: withdrawRequest({ dry: false }), bearer: DUMMY_ACCESS_TOKEN }))
-        expect(signMock).toHaveBeenCalledTimes(2)
-        expect(signMock).toHaveBeenNthCalledWith(2, generatedPayload())
-        expect(result.intentHash).toBe(DUMMY_SUBMITTED_INTENT.intentHash)
+        expect(signMock.mock.calls).toEqual([[signInPayload(EVM.accountId)], [generatedPayload()]])
+        expect(result).toEqual(spendResult(liveQuote))
       })
     })
 
@@ -1593,8 +1610,17 @@ describe('NearIntentsSwidgeProtocol', () => {
     })
 
     describe('the submission', () => {
-      /** The details every error after the signature carries: the spend's id, deposit address and intent deadline. */
-      const details = () => ({ id: liveQuote.quote.depositAddress, depositAddress: liveQuote.quote.depositAddress, intentDeadline: DUMMY_SPEND_QUOTE_DEADLINE })
+      /**
+       * The details every error after the signature of a withdraw carries: the spend's id, deposit
+       * address and intent deadline, and the balance read before its live quote (for
+       * waitForConfidentialSettlement(error)).
+       */
+      const details = () => ({
+        id: liveQuote.quote.depositAddress,
+        depositAddress: liveQuote.quote.depositAddress,
+        intentDeadline: DUMMY_SPEND_QUOTE_DEADLINE,
+        confidentialBalanceBefore: [{ token: NEAR_USDT_ASSET, amount: 5_000_000n }, { token: ARB_USDC_ASSET, amount: 1_250_000n }]
+      })
 
       /** The message of INTENT_OUTCOME_UNKNOWN; `cause` is the message of the original. */
       const unknownMessage = (cause, intentDeadline = DUMMY_SPEND_QUOTE_DEADLINE) => {
@@ -1912,8 +1938,10 @@ describe('NearIntentsSwidgeProtocol', () => {
           reason: 'QUOTE_ALREADY_USED',
           message: `A deposit was already sent to the 1Click deposit address '${DUMMY_DEPOSIT_ADDRESS}': one quote, one send. Nothing was sent; request a new quote.`
         })
-        expect(postedBodies(fetchMock, '/v0/submit-intent')).toHaveLength(1)
+        const payload = JSON.stringify(spendPayload(liveQuote, EVM.accountId))
+        expect(postedBodies(fetchMock, '/v0/submit-intent')).toEqual([{ type: 'swap_transfer', signedData: { standard: 'erc191', payload, signature: toMultiPayloadSignature(EVM.sign(payload)) } }])
         expect(signMock).toHaveBeenCalledTimes(1)
+        expect(signMock).toHaveBeenCalledWith(payload)
       })
     })
 
@@ -2631,26 +2659,6 @@ describe('NearIntentsSwidgeProtocol', () => {
 
     // Mainnet T7 (2026-12-17): a failed submission threw, and the caller had no result to wait on.
     describe('of a failed submission', () => {
-      /** Runs a withdraw whose submit-intent fails with `submitIntent`; the balance answers the spend's read with FIXTURE, then `reads`. */
-      async function failedSpend (submitIntent, ErrorClass, ...reads) {
-        routeSpend({ balances: balanceReads(FIXTURE, ...reads), submitIntent })
-        const protocol = createProtocol(await signedInOwner())
-        const error = await protocol.swidge(WITHDRAW).then(() => { throw new Error('the spend did not fail') }, (error) => error)
-        expect(error).toBeInstanceOf(ErrorClass)
-        fetchMock.mockClear()
-        signMock.mockClear()
-        return { protocol, error }
-      }
-
-      test.each([
-        ['an HTTP 400 rejection (CONFIDENTIAL_SUBMIT_REJECTED)', () => jsonResponse({ message: 'Signed intent simulation failed' }, 400), ConfidentialSwapError],
-        ['an HTTP 500 (INTENT_OUTCOME_UNKNOWN)', () => jsonResponse({ message: 'dummy-internal-error' }, 500), ProviderError]
-      ])('should carry the quote and the balance before on %s', async (_, submitIntent, ErrorClass) => {
-        const { error } = await failedSpend(submitIntent, ErrorClass)
-
-        expect(error.quoteResponse).toEqual(liveQuote)
-        expect(error.confidentialBalanceBefore).toEqual([{ token: NEAR_USDT_ASSET, amount: 5_000_000n }, { token: ARB_USDC_ASSET, amount: 1_250_000n }])
-      })
 
       /** The correlation id of the recorded live quote the router answers from. */
       const LIVE_CORRELATION_ID = LIVE.correlationId

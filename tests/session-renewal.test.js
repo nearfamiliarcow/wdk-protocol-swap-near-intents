@@ -19,6 +19,8 @@
 
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals'
 
+import * as nobleUtils from '@noble/hashes/utils.js'
+
 import {
   DEFAULT_BASE_URL,
   DUMMY_EVM_OWNER_ADDRESS,
@@ -40,6 +42,13 @@ import {
   statusResponse,
   useFixedClock
 } from './support.js'
+
+const randomBytesMock = jest.fn()
+
+jest.unstable_mockModule('@noble/hashes/utils.js', () => ({
+  ...nobleUtils,
+  randomBytes: randomBytesMock
+}))
 
 const {
   default: NearIntentsSwidgeProtocol,
@@ -65,17 +74,17 @@ class WalletAccountEvm {
   sign (message) { return this._sign(message) }
 }
 
-const AUTH_RESPONSE = loadFixture('confidential/auth-response.json')
-const DUMMY_ACCESS_TOKEN = AUTH_RESPONSE.accessToken
-const DUMMY_REFRESH_TOKEN = AUTH_RESPONSE.refreshToken
+const DUMMY_AUTH_RESPONSE = loadFixture('confidential/auth-response.json')
+const DUMMY_ACCESS_TOKEN = DUMMY_AUTH_RESPONSE.accessToken
+const DUMMY_REFRESH_TOKEN = DUMMY_AUTH_RESPONSE.refreshToken
 
 const OWNER_ID = DUMMY_EVM_OWNER_ADDRESS.toLowerCase()
 
 /** The lifetime of the fixture's access token (expiresIn 3600 s), in ms. */
-const ACCESS_LIFETIME_MS = AUTH_RESPONSE.expiresIn * 1000
+const ACCESS_LIFETIME_MS = DUMMY_AUTH_RESPONSE.expiresIn * 1000
 
 /** The lifetime of the fixture's refresh token (refreshExpiresIn 2592000 s, 30 days), in ms. */
-const REFRESH_LIFETIME_MS = AUTH_RESPONSE.refreshExpiresIn * 1000
+const REFRESH_LIFETIME_MS = DUMMY_AUTH_RESPONSE.refreshExpiresIn * 1000
 
 /** How long before its expiry the module renews an access token: 5 minutes. */
 const RENEWAL_MARGIN_MS = 300_000
@@ -86,11 +95,8 @@ const EXPIRY_MARGIN_MS = 30_000
 /** The largest minValidityMs, the spend window: 10 minutes. */
 const MAX_MIN_VALIDITY_MS = 600_000
 
-/** How long after the sign-in its payload expires: 5 minutes. */
-const SIGN_IN_PAYLOAD_LIFETIME_MS = 300_000
-
 /** The expiry of the fixture's access token, NOW + 3600 s, in unix seconds. */
-const EXPIRES_AT = Math.floor(NOW / 1000) + AUTH_RESPONSE.expiresIn
+const EXPIRES_AT = Math.floor(NOW / 1000) + DUMMY_AUTH_RESPONSE.expiresIn
 
 /** Just under 5 minutes before the access token expires: it is renewed. */
 const RENEW_AT = NOW + ACCESS_LIFETIME_MS - RENEWAL_MARGIN_MS + 1
@@ -151,24 +157,19 @@ function oneClickCalls () {
     .map(([url, init]) => `${init?.method ?? 'GET'} ${url}`)
 }
 
-/** The payloads the owner's wallet signed, parsed. */
-function signedPayloads () {
-  return ownerSignMock.mock.calls.map(([payload]) => JSON.parse(payload))
+/** The random bytes of every sign-in nonce. */
+const DUMMY_RANDOM_BYTES = Uint8Array.of(0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17)
+
+/** The sign-in payload the owner's wallet signs, with its deadline (sign-in time + 5 minutes) and nonce. */
+function signInPayload (deadline, nonce) {
+  return `{"signer_id":"${OWNER_ID}","verifying_contract":"intents.near","deadline":"${deadline}","nonce":"${nonce}","intents":[]}`
 }
 
-/**
- * The sign-in payload the owner's wallet signs at a time (ms): it expires 5 minutes later. Its
- * nonce ends with 7 random bytes, so it cannot be known.
- */
-function signInPayload (atMs) {
-  return {
-    signer_id: OWNER_ID,
-    verifying_contract: 'intents.near',
-    deadline: new Date(atMs + SIGN_IN_PAYLOAD_LIFETIME_MS).toISOString(),
-    nonce: expect.any(String),
-    intents: []
-  }
-}
+/** The sign-in payload signed at NOW: salt 252812b3, deadline NOW + 5 min, start NOW, DUMMY_RANDOM_BYTES. */
+const PAYLOAD_AT_NOW = signInPayload('2026-12-16T12:05:00.000Z', 'Vij2xgAlKBKzADi5KGy68RgAgFRPJrrxGBESExQVFhc=')
+
+/** The sign-in payload signed at RENEW_AT (2026-12-16T12:55:00.001Z). */
+const PAYLOAD_AT_RENEW = signInPayload('2026-12-16T13:00:00.001Z', 'Vij2xgAlKBKzQGIcgGy98RhAqremJr3xGBESExQVFhc=')
 
 /** Signs the owner in, then forgets the requests and the signature. */
 async function signedIn (config = {}) {
@@ -185,6 +186,8 @@ beforeEach(() => {
   ownerSignMock.mockReset()
   ownerSignMock.mockImplementation(async (text) => signAsEvmWallet(text))
   otherSignMock.mockReset()
+  randomBytesMock.mockReset()
+  randomBytesMock.mockImplementation((length) => DUMMY_RANDOM_BYTES.slice(0, length))
   routeFetch(fetchMock)
   useFixedClock()
 })
@@ -197,11 +200,11 @@ afterEach(() => {
 describe('NearIntentsSwidgeProtocol', () => {
   describe('the sign-in response', () => {
     const MALFORMED_SIGN_IN_ANSWERS = [
-      ['no refresh token', { ...AUTH_RESPONSE, refreshToken: undefined }],
-      ['an empty refresh token', { ...AUTH_RESPONSE, refreshToken: '' }],
-      ['no refresh lifetime', { ...AUTH_RESPONSE, refreshExpiresIn: undefined }],
-      ['a refresh lifetime under 1 minute', { ...AUTH_RESPONSE, refreshExpiresIn: 59 }],
-      ['a refresh lifetime as a string', { ...AUTH_RESPONSE, refreshExpiresIn: '2592000' }],
+      ['no refresh token', { ...DUMMY_AUTH_RESPONSE, refreshToken: undefined }],
+      ['an empty refresh token', { ...DUMMY_AUTH_RESPONSE, refreshToken: '' }],
+      ['no refresh lifetime', { ...DUMMY_AUTH_RESPONSE, refreshExpiresIn: undefined }],
+      ['a refresh lifetime under 1 minute', { ...DUMMY_AUTH_RESPONSE, refreshExpiresIn: 59 }],
+      ['a refresh lifetime as a string', { ...DUMMY_AUTH_RESPONSE, refreshExpiresIn: '2592000' }],
       ['an infinite refresh lifetime (1e400)', `{"accessToken":"${DUMMY_ACCESS_TOKEN}","expiresIn":3600,"refreshToken":"${DUMMY_REFRESH_TOKEN}","refreshExpiresIn":1e400}`]
     ]
 
@@ -242,21 +245,22 @@ describe('NearIntentsSwidgeProtocol', () => {
       ['HTTP 200', 200],
       ['HTTP 201 (as 1Click answers on mainnet)', 201]
     ])('should open a session on a sign-in answered with %s', async (_, status) => {
-      routeFetch(fetchMock, { auth: () => jsonResponse(AUTH_RESPONSE, status) })
+      routeFetch(fetchMock, { auth: () => jsonResponse(DUMMY_AUTH_RESPONSE, status) })
       const protocol = createProtocol(ownerAccount())
 
       const session = await protocol.authenticateConfidentialBalance()
 
       expect(session).toEqual({ accountId: OWNER_ID, standard: 'erc191', expiresAt: EXPIRES_AT })
       expect(oneClickCalls()).toEqual([`POST ${AUTH_URL}`])
-      expect(signedPayloads()).toEqual([signInPayload(NOW)])
+      expect(ownerSignMock).toHaveBeenCalledTimes(1)
+      expect(ownerSignMock).toHaveBeenCalledWith(PAYLOAD_AT_NOW)
     })
 
     test.each([
       ['HTTP 200', 200],
       ['HTTP 201 (as 1Click answers on mainnet)', 201]
     ])('should read the balance with the session of a sign-in answered with %s', async (_, status) => {
-      routeFetch(fetchMock, { auth: () => jsonResponse(AUTH_RESPONSE, status) })
+      routeFetch(fetchMock, { auth: () => jsonResponse(DUMMY_AUTH_RESPONSE, status) })
       const protocol = createProtocol(ownerAccount())
       await protocol.authenticateConfidentialBalance()
       fetchMock.mockClear()
@@ -269,7 +273,7 @@ describe('NearIntentsSwidgeProtocol', () => {
     })
 
     test('should keep the refresh token for at most 30 days, whatever lifetime 1Click gives it', async () => {
-      routeFetch(fetchMock, { auth: () => ({ ...AUTH_RESPONSE, refreshExpiresIn: 10 * AUTH_RESPONSE.refreshExpiresIn }) })
+      routeFetch(fetchMock, { auth: () => ({ ...DUMMY_AUTH_RESPONSE, refreshExpiresIn: 10 * DUMMY_AUTH_RESPONSE.refreshExpiresIn }) })
       const protocol = createProtocol(ownerAccount())
       await protocol.authenticateConfidentialBalance()
       fetchMock.mockClear()
@@ -293,9 +297,11 @@ describe('NearIntentsSwidgeProtocol', () => {
       const protocol = createProtocol(account)
       jest.setSystemTime(RENEW_AT)
 
-      await protocol.getConfidentialBalances()
-      await protocol.getConfidentialBalances()
+      const first = await protocol.getConfidentialBalances()
+      const second = await protocol.getConfidentialBalances()
 
+      expect(first).toEqual(BALANCES)
+      expect(second).toEqual(BALANCES)
       expect(oneClickCalls()).toEqual([`POST ${REFRESH_URL}`, `GET ${BALANCES_URL}`, `GET ${BALANCES_URL}`])
       expect(fetchMock).toHaveBeenCalledWith(REFRESH_URL, fetchInit('POST', { body: { refreshToken: DUMMY_REFRESH_TOKEN } }))
       expect(fetchMock).toHaveBeenLastCalledWith(BALANCES_URL, fetchInit('GET', { bearer: REFRESHED_ACCESS_TOKEN }))
@@ -317,22 +323,46 @@ describe('NearIntentsSwidgeProtocol', () => {
       expect(ownerSignMock).not.toHaveBeenCalled()
     })
 
-    test('should share one renewal among concurrent callers (one refresh in flight per session)', async () => {
-      const account = await signedIn()
-      let release
-      const gate = new Promise(resolve => { release = resolve })
-      routeFetch(fetchMock, { refresh: async (body) => { await gate; return contractRefresh(body) } })
-      jest.setSystemTime(RENEW_AT)
+    describe('with concurrent callers (one refresh in flight per session)', () => {
+      /** Holds every renewal until the returned release is called. */
+      function gatedRefresh () {
+        let release
+        const gate = new Promise(resolve => { release = resolve })
+        routeFetch(fetchMock, { refresh: async (body) => { await gate; return contractRefresh(body) } })
+        return release
+      }
 
-      const reads = [createProtocol(account), createProtocol(account), createProtocol(account)].map(protocol => protocol.getConfidentialBalances())
-      const ensured = createProtocol(account).ensureConfidentialSession()
-      await new Promise(resolve => setTimeout(resolve, 5))
-      release()
+      test('should share one renewal among concurrent ensureConfidentialSession calls', async () => {
+        const account = await signedIn()
+        const release = gatedRefresh()
+        jest.setSystemTime(RENEW_AT)
 
-      await Promise.all(reads)
-      await expect(ensured).resolves.toEqual({ accountId: OWNER_ID, expiresAt: RENEWED_EXPIRES_AT, obtained: 'refreshed' })
-      expect(postedBodies(fetchMock, '/v0/auth/refresh')).toEqual([{ refreshToken: DUMMY_REFRESH_TOKEN }])
-      expect(ownerSignMock).not.toHaveBeenCalled()
+        const sessions = Promise.all([createProtocol(account), createProtocol(account), createProtocol(account)].map(protocol => protocol.ensureConfidentialSession()))
+        await new Promise(resolve => setTimeout(resolve, 5))
+        release()
+
+        const SESSION = { accountId: OWNER_ID, expiresAt: RENEWED_EXPIRES_AT, obtained: 'refreshed' }
+        await expect(sessions).resolves.toEqual([SESSION, SESSION, SESSION])
+        expect(oneClickCalls()).toEqual([`POST ${REFRESH_URL}`])
+        expect(fetchMock).toHaveBeenCalledWith(REFRESH_URL, fetchInit('POST', { body: { refreshToken: DUMMY_REFRESH_TOKEN } }))
+        expect(ownerSignMock).not.toHaveBeenCalled()
+      })
+
+      test('should share one renewal among concurrent balance reads', async () => {
+        const account = await signedIn()
+        const release = gatedRefresh()
+        jest.setSystemTime(RENEW_AT)
+
+        const reads = Promise.all([createProtocol(account), createProtocol(account), createProtocol(account)].map(protocol => protocol.getConfidentialBalances()))
+        await new Promise(resolve => setTimeout(resolve, 5))
+        release()
+
+        await expect(reads).resolves.toEqual([BALANCES, BALANCES, BALANCES])
+        expect(oneClickCalls()).toEqual([`POST ${REFRESH_URL}`, `GET ${BALANCES_URL}`, `GET ${BALANCES_URL}`, `GET ${BALANCES_URL}`])
+        expect(fetchMock).toHaveBeenCalledWith(REFRESH_URL, fetchInit('POST', { body: { refreshToken: DUMMY_REFRESH_TOKEN } }))
+        expect(fetchMock).toHaveBeenLastCalledWith(BALANCES_URL, fetchInit('GET', { bearer: REFRESHED_ACCESS_TOKEN }))
+        expect(ownerSignMock).not.toHaveBeenCalled()
+      })
     })
 
     test('should retry a renewal once on a 5xx, never more, and use the token it gets', async () => {
@@ -341,8 +371,9 @@ describe('NearIntentsSwidgeProtocol', () => {
       routeFetch(fetchMock, { refresh: () => ++refreshes === 1 ? jsonResponse({ message: 'dummy-unavailable' }, 503) : { accessToken: REFRESHED_ACCESS_TOKEN, expiresIn: 3600 } })
       jest.setSystemTime(RENEW_AT)
 
-      await createProtocol(account).getConfidentialBalances()
+      const balances = await createProtocol(account).getConfidentialBalances()
 
+      expect(balances).toEqual(BALANCES)
       expect(oneClickCalls()).toEqual([`POST ${REFRESH_URL}`, `POST ${REFRESH_URL}`, `GET ${BALANCES_URL}`])
       expect(fetchMock).toHaveBeenLastCalledWith(BALANCES_URL, fetchInit('GET', { bearer: REFRESHED_ACCESS_TOKEN }))
     })
@@ -353,8 +384,9 @@ describe('NearIntentsSwidgeProtocol', () => {
       routeFetch(fetchMock, { refresh: () => { if (++refreshes === 1) throw new TypeError('fetch failed'); return { accessToken: REFRESHED_ACCESS_TOKEN, expiresIn: 3600 } } })
       jest.setSystemTime(RENEW_AT)
 
-      await createProtocol(account).getConfidentialBalances()
+      const balances = await createProtocol(account).getConfidentialBalances()
 
+      expect(balances).toEqual(BALANCES)
       expect(oneClickCalls()).toEqual([`POST ${REFRESH_URL}`, `POST ${REFRESH_URL}`, `GET ${BALANCES_URL}`])
       expect(fetchMock).toHaveBeenNthCalledWith(1, REFRESH_URL, fetchInit('POST', { body: { refreshToken: DUMMY_REFRESH_TOKEN } }))
       expect(fetchMock).toHaveBeenNthCalledWith(2, REFRESH_URL, fetchInit('POST', { body: { refreshToken: DUMMY_REFRESH_TOKEN } }))
@@ -366,8 +398,9 @@ describe('NearIntentsSwidgeProtocol', () => {
       routeFetch(fetchMock, { refresh: () => jsonResponse({ message: 'dummy-unavailable' }, 503) })
       jest.setSystemTime(RENEW_AT)
 
-      await createProtocol(account).getConfidentialBalances()
+      const balances = await createProtocol(account).getConfidentialBalances()
 
+      expect(balances).toEqual(BALANCES)
       expect(oneClickCalls()).toEqual([`POST ${REFRESH_URL}`, `POST ${REFRESH_URL}`, `GET ${BALANCES_URL}`])
       expect(fetchMock).toHaveBeenLastCalledWith(BALANCES_URL, fetchInit('GET', { bearer: DUMMY_ACCESS_TOKEN }))
     })
@@ -587,15 +620,16 @@ describe('NearIntentsSwidgeProtocol', () => {
       const protocol = createProtocol(account)
       routeFetch(fetchMock, {
         refresh: async () => {
-          routeFetch(fetchMock, { auth: () => ({ ...AUTH_RESPONSE, accessToken: 'dummy-new-sign-in-token' }) })
+          routeFetch(fetchMock, { auth: () => ({ ...DUMMY_AUTH_RESPONSE, accessToken: 'dummy-new-sign-in-token' }) })
           await protocol.authenticateConfidentialBalance()
           return { accessToken: REFRESHED_ACCESS_TOKEN, expiresIn: 3600 }
         }
       })
       jest.setSystemTime(RENEW_AT)
 
-      await protocol.getConfidentialBalances()
+      const balances = await protocol.getConfidentialBalances()
 
+      expect(balances).toEqual(BALANCES)
       expect(fetchMock).toHaveBeenLastCalledWith(BALANCES_URL, fetchInit('GET', { bearer: 'dummy-new-sign-in-token' }))
     })
 
@@ -615,27 +649,62 @@ describe('NearIntentsSwidgeProtocol', () => {
     test("should keep no refresh token with 'cacheSession' false: every read signs its own session and nothing is ever renewed", async () => {
       const protocol = createProtocol(ownerAccount(), { confidentialBalance: { cacheSession: false } })
 
-      await protocol.getConfidentialBalances()
+      const first = await protocol.getConfidentialBalances()
       jest.setSystemTime(RENEW_AT)
-      await protocol.getConfidentialBalances()
+      const second = await protocol.getConfidentialBalances()
 
+      expect(first).toEqual(BALANCES)
+      expect(second).toEqual(BALANCES)
       expect(oneClickCalls()).toEqual([`POST ${AUTH_URL}`, `GET ${BALANCES_URL}`, `POST ${AUTH_URL}`, `GET ${BALANCES_URL}`])
-      expect(signedPayloads()).toEqual([signInPayload(NOW), signInPayload(RENEW_AT)])
+      expect(ownerSignMock).toHaveBeenCalledTimes(2)
+      expect(ownerSignMock).toHaveBeenNthCalledWith(1, PAYLOAD_AT_NOW)
+      expect(ownerSignMock).toHaveBeenNthCalledWith(2, PAYLOAD_AT_RENEW)
     })
 
-    test('should keep the access and refresh tokens out of the protocol, results and errors', async () => {
+    test('should keep the access and refresh tokens out of the protocol and the renewed session', async () => {
       const account = await signedIn()
       const protocol = createProtocol(account)
       jest.setSystemTime(RENEW_AT)
 
       const ensured = await protocol.ensureConfidentialSession()
-      const balances = await protocol.getConfidentialBalances()
+
+      expect(ensured).toEqual({ accountId: OWNER_ID, expiresAt: RENEWED_EXPIRES_AT, obtained: 'refreshed' })
+      expect(Object.keys(ensured)).toEqual(['accountId', 'expiresAt', 'obtained'])
+      expect(JSON.stringify(protocol)).toBe(JSON.stringify({
+        _account: { disposed: false, _address: DUMMY_EVM_OWNER_ADDRESS },
+        _config: { retryDelayMs: 0 },
+        _client: { baseUrl: DEFAULT_BASE_URL, timeoutMs: 15000, retries: 2, retryDelayMs: 0 },
+        _referral: 'tether-wdk',
+        _authenticated: false,
+        _feeCaps: {},
+        _quoteSigningPublicKey: 'ed25519:reYaWhvwu8Jzo3WUM3zhn6VrhuMEF4eADL17qtRVifc',
+        _sourceChainCache: {},
+        _supportUrl: 'https://near.com/support'
+      }))
+      expect(oneClickCalls()).toEqual([`POST ${REFRESH_URL}`])
+    })
+
+    test('should keep the access and refresh tokens out of the error of a renewed session 1Click refuses', async () => {
+      const account = await signedIn()
+      const protocol = createProtocol(account)
+      jest.setSystemTime(RENEW_AT)
+      await protocol.ensureConfidentialSession()
       routeFetch(fetchMock, { balances: () => jsonResponse({ message: 'dummy-unauthorized' }, 401), refresh: () => jsonResponse({ message: 'dummy-refused' }, 401) })
+      fetchMock.mockClear()
+
       const error = await protocol.getConfidentialBalances().catch(caught => caught)
 
-      const serialised = JSON.stringify({ ensured, balances: balances.map(entry => ({ ...entry, amount: String(entry.amount) })), protocol, error, message: error.message })
+      expect(error).toBeInstanceOf(ConfidentialSwapError)
+      expect(error).toMatchObject({
+        reason: 'CONFIDENTIAL_SESSION_EXPIRED',
+        message: `1Click refused to renew the NEAR Confidential Balance session (HTTP 401).${ENSURE_HINT} Nothing was sent.`,
+        reauth: { ownerId: OWNER_ID, family: 'evm' },
+        status: 401
+      })
+      const serialised = JSON.stringify({ error, message: error.message, cause: { ...error.cause, message: error.cause.message } })
       for (const token of [DUMMY_ACCESS_TOKEN, REFRESHED_ACCESS_TOKEN, DUMMY_REFRESH_TOKEN]) expect(serialised).not.toContain(token)
-      expect(Object.keys(ensured)).toEqual(['accountId', 'expiresAt', 'obtained'])
+      expect(oneClickCalls()).toEqual([`GET ${BALANCES_URL}`, `POST ${REFRESH_URL}`])
+      expect(fetchMock).toHaveBeenNthCalledWith(1, BALANCES_URL, fetchInit('GET', { bearer: REFRESHED_ACCESS_TOKEN }))
     })
   })
 
@@ -681,7 +750,7 @@ describe('NearIntentsSwidgeProtocol', () => {
     })
 
     describe('with the token lifetimes measured on mainnet (2026-12-18: access 900 s, refresh 604800 s)', () => {
-      const DUMMY_LIVE_AUTH = { ...AUTH_RESPONSE, expiresIn: 900, refreshExpiresIn: 604_800 }
+      const DUMMY_LIVE_AUTH = { ...DUMMY_AUTH_RESPONSE, expiresIn: 900, refreshExpiresIn: 604_800 }
 
       /** The live access token lifetime (15 minutes), in ms. */
       const LIVE_ACCESS_LIFETIME_MS = DUMMY_LIVE_AUTH.expiresIn * 1000
@@ -739,9 +808,10 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         const session = await protocol.ensureConfidentialSession()
 
-        expect(session).toEqual({ accountId: OWNER_ID, expiresAt: Math.floor(LIVE_REFRESH_END_AT / 1000) + AUTH_RESPONSE.expiresIn, obtained: 'signed' })
+        expect(session).toEqual({ accountId: OWNER_ID, expiresAt: Math.floor(LIVE_REFRESH_END_AT / 1000) + DUMMY_AUTH_RESPONSE.expiresIn, obtained: 'signed' })
         expect(oneClickCalls()).toEqual([`POST ${AUTH_URL}`])
-        expect(signedPayloads()).toEqual([signInPayload(LIVE_REFRESH_END_AT)])
+        expect(ownerSignMock).toHaveBeenCalledTimes(1)
+        expect(ownerSignMock).toHaveBeenCalledWith(signInPayload('2026-12-23T12:04:30.000Z', 'Vij2xgAlKBKzAIy+JXXg8xgA1FlML+DzGBESExQVFhc='))
       })
     })
 
@@ -751,12 +821,13 @@ describe('NearIntentsSwidgeProtocol', () => {
       const session = await protocol.ensureConfidentialSession()
 
       expect(session).toEqual({ accountId: OWNER_ID, expiresAt: EXPIRES_AT, obtained: 'signed' })
-      expect(signedPayloads()).toEqual([signInPayload(NOW)])
+      expect(ownerSignMock).toHaveBeenCalledTimes(1)
+      expect(ownerSignMock).toHaveBeenCalledWith(PAYLOAD_AT_NOW)
       expect(oneClickCalls()).toEqual([`POST ${AUTH_URL}`])
     })
 
     test('should throw a OneClickApiError INVALID_RESPONSE when the sign-in answer has no refresh token, after one signature', async () => {
-      routeFetch(fetchMock, { auth: () => ({ ...AUTH_RESPONSE, refreshToken: undefined }) })
+      routeFetch(fetchMock, { auth: () => ({ ...DUMMY_AUTH_RESPONSE, refreshToken: undefined }) })
       const protocol = createProtocol(ownerAccount())
 
       const error = await protocol.ensureConfidentialSession().catch(caught => caught)
@@ -769,7 +840,8 @@ describe('NearIntentsSwidgeProtocol', () => {
       })
       expect(JSON.stringify(error)).not.toContain(DUMMY_ACCESS_TOKEN)
       expect(oneClickCalls()).toEqual([`POST ${AUTH_URL}`])
-      expect(signedPayloads()).toEqual([signInPayload(NOW)])
+      expect(ownerSignMock).toHaveBeenCalledTimes(1)
+      expect(ownerSignMock).toHaveBeenCalledWith(PAYLOAD_AT_NOW)
     })
 
     test('should return the session it signed, with no request and no signature, on the next call', async () => {
@@ -792,9 +864,10 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       const session = await protocol.ensureConfidentialSession()
 
-      expect(session).toEqual({ accountId: OWNER_ID, expiresAt: Math.floor(RENEW_AT / 1000) + AUTH_RESPONSE.expiresIn, obtained: 'signed' })
+      expect(session).toEqual({ accountId: OWNER_ID, expiresAt: Math.floor(RENEW_AT / 1000) + DUMMY_AUTH_RESPONSE.expiresIn, obtained: 'signed' })
       expect(oneClickCalls()).toEqual([`POST ${REFRESH_URL}`, `POST ${AUTH_URL}`])
-      expect(signedPayloads()).toEqual([signInPayload(RENEW_AT)])
+      expect(ownerSignMock).toHaveBeenCalledTimes(1)
+      expect(ownerSignMock).toHaveBeenCalledWith(PAYLOAD_AT_RENEW)
     })
 
     test('should sign in once when the refresh token has expired, without a refresh request', async () => {
@@ -803,9 +876,10 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       const session = await protocol.ensureConfidentialSession()
 
-      expect(session).toEqual({ accountId: OWNER_ID, expiresAt: Math.floor(REFRESH_EXPIRES_AT / 1000) + AUTH_RESPONSE.expiresIn, obtained: 'signed' })
+      expect(session).toEqual({ accountId: OWNER_ID, expiresAt: Math.floor(REFRESH_EXPIRES_AT / 1000) + DUMMY_AUTH_RESPONSE.expiresIn, obtained: 'signed' })
       expect(oneClickCalls()).toEqual([`POST ${AUTH_URL}`])
-      expect(signedPayloads()).toEqual([signInPayload(REFRESH_EXPIRES_AT)])
+      expect(ownerSignMock).toHaveBeenCalledTimes(1)
+      expect(ownerSignMock).toHaveBeenCalledWith(signInPayload('2027-01-15T12:05:00.000Z', 'Vij2xgAlKBKzADj7L9Xv+hgAgJZWj+/6GBESExQVFhc='))
     })
 
     test('should ask the wallet for one signature for concurrent callers', async () => {
@@ -815,7 +889,8 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       const SESSION = { accountId: OWNER_ID, expiresAt: EXPIRES_AT, obtained: 'signed' }
       expect(sessions).toEqual([SESSION, SESSION, SESSION])
-      expect(signedPayloads()).toEqual([signInPayload(NOW)])
+      expect(ownerSignMock).toHaveBeenCalledTimes(1)
+      expect(ownerSignMock).toHaveBeenCalledWith(PAYLOAD_AT_NOW)
       expect(oneClickCalls()).toEqual([`POST ${AUTH_URL}`])
     })
 
@@ -894,7 +969,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       /** The configured owner of the wallet: EVM account 0. */
       const OWNER_REF = { accountId: OWNER_ID, family: 'evm', index: 0, blockchain: 'ethereum' }
 
-      const config = { confidentialBalance: { owner: OWNER_REF } }
+      const CONFIG = { confidentialBalance: { owner: OWNER_REF } }
 
       /** The error of a sign-in asked on this instance. */
       const NOT_OWNER_MESSAGE = `This private balance is owned by EVM account 0 on 'ethereum' (${OWNER_ID}): use the protocol of that account to sign in, spend, swap, withdraw or send privately. Nothing was sent.`
@@ -905,7 +980,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       test("should use the owner's session, with no request, and never sign", async () => {
         await signedIn()
 
-        const session = await createProtocol(otherAccount(), config).ensureConfidentialSession()
+        const session = await createProtocol(otherAccount(), CONFIG).ensureConfidentialSession()
 
         expect(session).toEqual({ accountId: OWNER_ID, expiresAt: EXPIRES_AT, obtained: 'cached' })
         expect(fetchMock).not.toHaveBeenCalled()
@@ -916,7 +991,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         await signedIn()
         jest.setSystemTime(RENEW_AT)
 
-        const session = await createProtocol(otherAccount(), config).ensureConfidentialSession()
+        const session = await createProtocol(otherAccount(), CONFIG).ensureConfidentialSession()
 
         expect(session).toEqual({ accountId: OWNER_ID, expiresAt: RENEWED_EXPIRES_AT, obtained: 'refreshed' })
         expect(oneClickCalls()).toEqual([`POST ${REFRESH_URL}`])
@@ -928,7 +1003,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       test("should let the owner's instances use the session it renewed", async () => {
         const owner = await signedIn()
         jest.setSystemTime(RENEW_AT)
-        await createProtocol(otherAccount(), config).ensureConfidentialSession()
+        await createProtocol(otherAccount(), CONFIG).ensureConfidentialSession()
         fetchMock.mockClear()
 
         const balances = await createProtocol(owner).getConfidentialBalances()
@@ -941,7 +1016,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       })
 
       test('should throw CONFIDENTIAL_NOT_OWNER naming the owner account, with reauth, when the owner has no session, and never sign', async () => {
-        const promise = createProtocol(otherAccount(), config).ensureConfidentialSession()
+        const promise = createProtocol(otherAccount(), CONFIG).ensureConfidentialSession()
 
         await expect(promise).rejects.toBeInstanceOf(ConfidentialSwapError)
         await expect(promise).rejects.toMatchObject({ reason: 'CONFIDENTIAL_NOT_OWNER', message: NOT_OWNER_MESSAGE, reauth: OWNER_REAUTH })
@@ -954,7 +1029,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         routeFetch(fetchMock, { refresh: () => jsonResponse({ message: 'Invalid or expired refresh token' }, 401) })
         jest.setSystemTime(RENEW_AT)
 
-        const promise = createProtocol(otherAccount(), config).ensureConfidentialSession()
+        const promise = createProtocol(otherAccount(), CONFIG).ensureConfidentialSession()
 
         await expect(promise).rejects.toBeInstanceOf(ConfidentialSwapError)
         await expect(promise).rejects.toMatchObject({ reason: 'CONFIDENTIAL_NOT_OWNER', message: NOT_OWNER_MESSAGE, reauth: OWNER_REAUTH })
@@ -966,7 +1041,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       test("should never use the owner's session of another base url", async () => {
         await signedIn({ baseUrl: OTHER_PROXY_URL })
 
-        const promise = createProtocol(otherAccount(), config).ensureConfidentialSession()
+        const promise = createProtocol(otherAccount(), CONFIG).ensureConfidentialSession()
 
         await expect(promise).rejects.toBeInstanceOf(ConfidentialSwapError)
         await expect(promise).rejects.toMatchObject({ reason: 'CONFIDENTIAL_NOT_OWNER', message: NOT_OWNER_MESSAGE, reauth: OWNER_REAUTH })
@@ -977,7 +1052,7 @@ describe('NearIntentsSwidgeProtocol', () => {
         await signedIn()
         let calls = 0
         routeFetch(fetchMock, { status: () => ++calls === 1 ? jsonResponse({ message: 'dummy-unauthorized' }, 401) : statusResponse('SUCCESS') })
-        const protocol = createProtocol(otherAccount(), config)
+        const protocol = createProtocol(otherAccount(), CONFIG)
 
         const status = await protocol.getSwidgeStatus(DUMMY_DEPOSIT_ADDRESS, { confidential: true })
 
@@ -1004,7 +1079,7 @@ describe('NearIntentsSwidgeProtocol', () => {
           status: () => jsonResponse({ message: 'dummy-unauthorized' }, 401),
           refresh: () => jsonResponse({ message: 'Invalid or expired refresh token' }, 401)
         })
-        const protocol = createProtocol(otherAccount(), config)
+        const protocol = createProtocol(otherAccount(), CONFIG)
 
         const promise = protocol.getSwidgeStatus(DUMMY_DEPOSIT_ADDRESS, { confidential: true })
 

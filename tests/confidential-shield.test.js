@@ -20,24 +20,8 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals'
 
 import { sha256 } from '@noble/hashes/sha2.js'
+import * as nobleUtils from '@noble/hashes/utils.js'
 import { base58check } from '@scure/base'
-
-import NearIntentsSwidgeProtocol, {
-  ConfidentialStatusUnavailableError,
-  ConfidentialSwapError,
-  DisposalError,
-  InvalidTokenError,
-  NoSuchElementError,
-  OneClickApiError,
-  OneClickRequestError,
-  QuoteAlreadyUsedError,
-  QuoteExpiredError,
-  QuoteVerificationError,
-  ReadOnlyAccountRequiredError,
-  SwidgeError,
-  ValueError,
-  WaitAbortedError
-} from '../index.js'
 
 import {
   ARB_USDC,
@@ -51,8 +35,11 @@ import {
   OTHER_PROXY_URL,
   DUMMY_PROXY_URL,
   DUMMY_QUOTE_DEADLINE,
+  DUMMY_RANDOM_BYTES,
   ENSURE_HINT,
   EVM_ADDRESS,
+  NEAR_RPC_FALLBACK_URL,
+  NEAR_RPC_URL,
   NOW,
   REFRESHED_ACCESS_TOKEN,
   REQUEST_DEADLINE,
@@ -60,6 +47,7 @@ import {
   TON_ADDRESS,
   TON_NATIVE_ASSET,
   balanceReads,
+  evmSignedData,
   fetchInit,
   jsonResponse,
   loadFixture,
@@ -68,10 +56,37 @@ import {
   quoteRequestBody,
   quoteResponse,
   routeFetch,
+  saltRpcInit,
   signAsEvmWallet,
+  signInPayload,
   statusResponse,
   useFixedClock
 } from './support.js'
+
+// The entropy of the sign-in nonce, like the clock: fixed, so the signed payloads are exact.
+jest.unstable_mockModule('@noble/hashes/utils.js', () => ({
+  ...nobleUtils,
+  randomBytes: (length) => DUMMY_RANDOM_BYTES.slice(0, length)
+}))
+
+const {
+  default: NearIntentsSwidgeProtocol,
+  ConfidentialStatusUnavailableError,
+  ConfidentialSwapError,
+  DisposalError,
+  InvalidTokenError,
+  NoSuchElementError,
+  OneClickApiError,
+  OneClickRequestError,
+  QuoteAlreadyUsedError,
+  QuoteExpiredError,
+  QuoteVerificationError,
+  ReadOnlyAccountRequiredError,
+  SwidgeError,
+  ValueError,
+  WaitAbortedError,
+  ProviderError
+} = await import('../index.js')
 
 const fetchMock = jest.fn()
 
@@ -155,6 +170,10 @@ const PROTOCOL_FEE = { type: 'protocol', amount: 5_300n, token: BASE_USDC_ASSET,
 const QUOTE_URL = `${DUMMY_PROXY_URL}/v0/quote`
 const TOKENS_URL = `${DUMMY_PROXY_URL}/v0/tokens`
 const REFRESH_URL = `${DUMMY_PROXY_URL}/v0/auth/refresh`
+const AUTH_URL = `${DUMMY_PROXY_URL}/v0/auth/authenticate`
+
+/** The sign-in payload the EVM owner signs at NOW (current salt, randomBytes mocked). */
+const SIGN_IN_PAYLOAD = signInPayload(EVM.accountId)
 
 /**
  * The token list cache is keyed by the fetch function, which every test shares: a zero ttl
@@ -1621,12 +1640,11 @@ describe('NearIntentsSwidgeProtocol', () => {
           balances: [{ token: TRON_USDT_ASSET, amount: 1_000_000n + MIN_OUT }],
           reads: 3
         })
-        const [{ signedData }] = postedBodies(fetchMock, '/v0/auth/authenticate')
         expect(signMock).toHaveBeenCalledTimes(1)
-        expect(signMock).toHaveBeenCalledWith(signedData.payload)
+        expect(signMock).toHaveBeenCalledWith(SIGN_IN_PAYLOAD)
         const balanceCalls = fetchMock.mock.calls.filter(([url]) => url === BALANCES_URL)
         expect(balanceCalls.map(([, init]) => init.headers.Authorization)).toEqual(Array(3).fill(`Bearer ${DUMMY_ACCESS_TOKEN}`))
-        expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('/v0/auth/authenticate'))).toEqual([[`${DUMMY_PROXY_URL}/v0/auth/authenticate`, fetchInit('POST', { body: { signedData } })]])
+        expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('/v0/auth/authenticate'))).toEqual([[AUTH_URL, fetchInit('POST', { body: { signedData: evmSignedData(SIGN_IN_PAYLOAD) } })]])
       })
 
       test("should throw CONFIDENTIAL_SESSION_EXPIRED with 'cacheSession' false when 1Click refuses the wait's session, and sign no new one", async () => {
@@ -1634,17 +1652,72 @@ describe('NearIntentsSwidgeProtocol', () => {
         routeFetch(fetchMock, { balances: balanceReads(UNCHANGED, jsonResponse({ message: 'dummy-unauthorized' }, 401)) })
         const protocol = createProtocol(account, { confidentialBalance: { cacheSession: false } })
         const deposit = shieldDepositOf(nextTronDepositAddress())
+        const options = { before: BEFORE, intervalMs: 0 }
 
-        const promise = protocol.waitForConfidentialSettlement(deposit, { before: BEFORE, intervalMs: 0 })
+        const promise = protocol.waitForConfidentialSettlement(deposit, options)
 
         await expect(promise).rejects.toBeInstanceOf(ConfidentialSwapError)
         await expect(promise).rejects.toMatchObject({
           reason: 'CONFIDENTIAL_SESSION_EXPIRED',
-          message: "1Click no longer accepts the NEAR Confidential Balance session of this read ('cacheSession' false keeps no session to renew)."
+          message: "1Click no longer accepts the NEAR Confidential Balance session of this read ('cacheSession' false keeps no session to renew).",
+          reauth: undefined,
+          progress: {
+            operation: 'shield',
+            id: deposit.id,
+            debit: undefined,
+            credit: { token: TRON_USDT_ASSET, expected: MIN_OUT, observed: 0n },
+            balances: BEFORE,
+            reads: 1
+          },
+          resume: { method: 'waitForConfidentialSettlement', args: [deposit, options] }
         })
-        const [{ signedData }] = postedBodies(fetchMock, '/v0/auth/authenticate')
         expect(signMock).toHaveBeenCalledTimes(1)
-        expect(signMock).toHaveBeenCalledWith(signedData.payload)
+        expect(signMock).toHaveBeenCalledWith(SIGN_IN_PAYLOAD)
+      })
+
+      test("should throw a ProviderError INTENT_SIGN_FAILED with 'cacheSession' false if the wallet fails to sign the wait's session, and read nothing", async () => {
+        const account = evmOwner()
+        signMock.mockRejectedValue(new Error('The device was unplugged.'))
+        // A fetch of its own: the salt is read, not taken from another test's cache.
+        const protocol = createProtocol(account, { fetch: (url, init) => fetchMock(url, init), confidentialBalance: { cacheSession: false } })
+        const deposit = shieldDepositOf(nextTronDepositAddress())
+
+        const promise = protocol.waitForConfidentialSettlement(deposit, { before: BEFORE, intervalMs: 0 })
+
+        await expect(promise).rejects.toBeInstanceOf(ProviderError)
+        await expect(promise).rejects.toMatchObject({
+          reason: 'INTENT_SIGN_FAILED',
+          message: 'The wallet failed to sign the NEAR Confidential Balance payload (The device was unplugged.). Nothing was sent.'
+        })
+        expect(signMock).toHaveBeenCalledTimes(1)
+        expect(signMock).toHaveBeenCalledWith(SIGN_IN_PAYLOAD)
+        expectFetchCalls([NEAR_RPC_URL, saltRpcInit()])
+        expectNothingSent()
+      })
+
+      test("should throw a ProviderError NONCE_SALT_READ_FAILED with 'cacheSession' false if no NEAR RPC answers the salt, with nothing signed", async () => {
+        const account = evmOwner()
+        routeFetch(fetchMock, { nearRpc: () => jsonResponse({ message: 'dummy-unavailable' }, 503) })
+        const protocol = createProtocol(account, { fetch: (url, init) => fetchMock(url, init), confidentialBalance: { cacheSession: false } })
+        const deposit = shieldDepositOf(nextTronDepositAddress())
+
+        const promise = protocol.waitForConfidentialSettlement(deposit, { before: BEFORE, intervalMs: 0 })
+
+        await expect(promise).rejects.toBeInstanceOf(ProviderError)
+        await expect(promise).rejects.toMatchObject({
+          reason: 'NONCE_SALT_READ_FAILED',
+          message: 'Could not read the current nonce salt of intents.near from the NEAR RPC ' +
+            '(https://rpc.fastnear.com: HTTP 503, then HTTP 503; https://rpc.mainnet.near.org: HTTP 503, then HTTP 503). Nothing was signed. ' +
+            "Retry later, set 'confidentialBalance.nearRpcUrl' to another NEAR RPC, or set 'confidentialBalance.nonceSalt'."
+        })
+        expect(signMock).not.toHaveBeenCalled()
+        expectFetchCalls(
+          [NEAR_RPC_URL, saltRpcInit()],
+          [NEAR_RPC_URL, saltRpcInit()],
+          [NEAR_RPC_FALLBACK_URL, saltRpcInit()],
+          [NEAR_RPC_FALLBACK_URL, saltRpcInit()]
+        )
+        expectNothingSent()
       })
 
       test("should check the account before it signs the wait's session with 'cacheSession' false", async () => {

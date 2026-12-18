@@ -240,6 +240,33 @@ function prefixedHash (prefix, text) {
   return keccak256(new Uint8Array([...utf8(`\x19${prefix} Signed Message:\n${message.length}`), ...message]))
 }
 
+/**
+ * The bytes the tests' mock of randomBytes (@noble/hashes/utils.js, the entropy source of the
+ * sign-in nonce) returns: 0x11 to 0x17.
+ */
+export const DUMMY_RANDOM_BYTES = Uint8Array.of(0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17)
+
+/** Writes a time in ms as nanoseconds, u64 little endian. */
+function nanosLE (ms) {
+  const bytes = new Uint8Array(8)
+  new DataView(bytes.buffer).setBigUint64(0, BigInt(ms) * 1_000_000n, true)
+  return bytes
+}
+
+/**
+ * The sign-in payload string an owner signs (intents.near MultiPayload, no intents), built here
+ * from the documented nonce layout: magic 5628f6c6, version 0, the salt, the deadline and the
+ * start time (ns, u64 little endian), then DUMMY_RANDOM_BYTES.
+ *
+ * @param {string} signerId - The owner id.
+ * @param {object} [options] - at: the time of the sign-in (ms, default NOW); salt: hex (default DUMMY_CURRENT_SALT); lifetimeMs: the deadline after 'at' (default 5 minutes).
+ */
+export function signInPayload (signerId, { at = NOW, salt = DUMMY_CURRENT_SALT, lifetimeMs = 300_000 } = {}) {
+  const deadline = at + lifetimeMs
+  const nonce = new Uint8Array([...hex.decode(NONCE_MAGIC_VERSION + salt), ...nanosLE(deadline), ...nanosLE(at), ...DUMMY_RANDOM_BYTES])
+  return JSON.stringify({ signer_id: signerId, verifying_contract: 'intents.near', deadline: new Date(deadline).toISOString(), nonce: base64.encode(nonce), intents: [] })
+}
+
 /** The throwaway key of the EVM owner 0x724ade1293e8d4ea213920c2983b59b78bab8fad: sha256 of 'dummy-evm-key'. */
 const DUMMY_EVM_KEY = sha256(utf8('dummy-evm-key'))
 
@@ -277,6 +304,13 @@ export function evmSignedData (payload) {
   const bytes = hex.decode(signAsEvmWallet(payload).slice(2))
   bytes[64] -= 27
   return { standard: 'erc191', payload, signature: `secp256k1:${base58.encode(bytes)}` }
+}
+
+/** The signed data 1Click receives for a payload the throwaway Tron key signs (tip191, v - 27). */
+export function tronSignedData (payload) {
+  const bytes = hex.decode(signAsTronWallet(payload).slice(2))
+  bytes[64] -= 27
+  return { standard: 'tip191', payload, signature: `secp256k1:${base58.encode(bytes)}` }
 }
 
 /**
