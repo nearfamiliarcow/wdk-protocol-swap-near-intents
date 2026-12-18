@@ -207,7 +207,8 @@ The module talks to the 1Click API: `https://1click.chaindefuser.com`, or your `
 | `POST /v0/deposit/submit` | `swidge` after the deposit, and `reportDepositTransaction`. |
 | `GET /v0/status` | `getSwidgeStatus` and `waitForCompletion`. For shields and spends of a NEAR Confidential Balance, the owner's session goes as `Authorization: Bearer` next to `X-API-Key`: 1Click answers them only with it (observed live, not in the 1Click OpenAPI), and 404 without it. |
 | NEAR RPC `query` `call_function` `intents.near` `current_salt` (POST to each `nearRpcUrl` in turn) | Before each sign-in that has no salt cached for the last 5 minutes, unless `nonceSalt` is set. Read-only; carries no account data. A url that answers HTTP 429 or 5xx, times out or cannot be reached is retried once after `retryDelayMs` (at most 1 s), then the next url is tried, all within `timeoutMs`. A malformed answer is never retried. |
-| `POST /v0/auth/authenticate` | `authenticateConfidentialBalance`, and `getConfidentialBalances` with `cacheSession: false`. Never retried. |
+| `POST /v0/auth/authenticate` | `authenticateConfidentialBalance`, `ensureConfidentialSession` when no session can be renewed, and `getConfidentialBalances` with `cacheSession: false`. Never retried. |
+| `POST /v0/auth/refresh` | Renews the access token with the refresh token (no signature): within 5 minutes of its expiry, and once after 1Click refuses it, on any call that uses the session. One renewal at a time per session. Retried once on a 5xx, a timeout or a network error, never on a 4xx (a 4xx ends the session). |
 | `GET /v0/account/balances` | `getConfidentialBalances`, the read before a spend, and every poll of `waitForConfidentialSettlement`, with the session token as `Authorization: Bearer`. |
 
 What 1Click receives: the assets, amounts, recipient, refund address, deposit address, deposit transaction hash, the referral (`tether-wdk` or `<appname>-tether-wdk`), your app fees, and the partner key as `X-API-Key` when `apiKey` is set. For a NEAR Confidential Balance: the owner id (the account's own address, also the recipient of a shield) and its signed sign-in message.
@@ -319,6 +320,7 @@ App fees must be whole bps with a non-empty recipient. The limits are in [Fees a
 | `swap`, `bridge`, `quoteSwap`, `quoteBridge` | From the WDK base class. |
 | `getConfidentialAccountId()` | Owner id of the NEAR Confidential Balance: the configured owner's, else the account's. No request. See [NEAR Confidential Balance](#near-confidential-balance-experimental). |
 | `authenticateConfidentialBalance()` | Signs a sign-in message with the account and opens a session. |
+| `ensureConfidentialSession({ minValidityMs? })` | Makes sure of the session: as is, renewed without a signature, or one sign-in. See [Keeping the user signed in](#keeping-the-user-signed-in). |
 | `getConfidentialBalances()` | Reads the NEAR Confidential Balance, fresh on every call. |
 | `waitForConfidentialSettlement(result, options?)` | Confirms a shield or spend by polling the NEAR Confidential Balance, independently of the 1Click status. See [Confirming a shield or spend](#confirming-a-shield-or-spend). |
 | `createShieldDeposit(options)` | Live shield quote into the account's NEAR Confidential Balance for another account or wallet to pay. Sends nothing. See [Shield](#shield). |
@@ -430,7 +432,7 @@ An underpaid deposit shows `action-required`, then `refunded` once 1Click refund
 
 The module returns only these statuses. The base type's `cancelled`, `refund-pending` and `partial` are never returned.
 
-Shields and spends of a NEAR Confidential Balance have a 1Click status only for their signed-in owner: with a session from `authenticateConfidentialBalance()` on this account, `baseUrl` and `apiKey`, `getSwidgeStatus` and `waitForCompletion` work as for a public swap; without one they throw `ConfidentialStatusUnavailableError`. Confirm them with `waitForConfidentialSettlement` either way (see [Confirming a shield or spend](#confirming-a-shield-or-spend)).
+Shields and spends of a NEAR Confidential Balance have a 1Click status only for their signed-in owner: with a session from `ensureConfidentialSession()` on this account, `baseUrl` and `apiKey` (renewed silently, never signed by a status read), `getSwidgeStatus` and `waitForCompletion` work as for a public swap; without one they throw `ConfidentialStatusUnavailableError` with `reauth`. Confirm them with `waitForConfidentialSettlement` either way (see [Confirming a shield or spend](#confirming-a-shield-or-spend)).
 
 The status also has `rawStatus`, `transactions` (source and destination hashes), `depositedAmount`, `refundedAmount`, `refundReason`, `swapType`, `minAmountIn` and `correlationId` when 1Click reports them.
 
@@ -521,10 +523,10 @@ A NEAR Confidential Balance is a balance held inside NEAR Intents for one owner.
 - One owner per wallet, if you set it: `confidentialBalance.owner` gives every chain's protocol the same owner, so shields from any chain land in one private balance (see [Choosing the owner](#choosing-the-owner)). Without it, the owner is the account you bound, so a wallet on two chains has two balances. The module signs only with the owner account's message signature, `account.sign(message)`, the same call as a "sign message" in your app. It never reads keys and takes no second signer.
 - Supported owners: EVM accounts including EVM 7702 gasless (`erc191`), Solana accounts including Solana gasless (`raw_ed25519`) and Tron accounts (`tip191`). ERC-4337 smart accounts, Tron gas-free accounts, gasless accounts of unknown packages, Bitcoin, TON and Aptos accounts are refused before any request: `UnsupportedOperationError` (or `ConfidentialSwapError` `CONFIDENTIAL_OWNER_UNSUPPORTED` from `getConfidentialBalances` and shields), whose message names the plain wallet to register instead (see [Gasless and smart accounts](#gasless-and-smart-accounts)).
 - Owner id (`getConfidentialAccountId()`): EVM, the lowercase address; Solana, the 64 hex characters of the public key; Tron, `0x` and the 20 address bytes (the `41` prefix dropped). It is a public identifier.
-- Sign-in (`authenticateConfidentialBalance()`): the wallet signs a JSON sign-in message with no actions, valid for `sessionDeadlineMs` (5 min). 1Click answers with an access token (1 hour). The token stays in memory, keyed by the account and by the `baseUrl` and `apiKey` it was opened with, never on the protocol instance, never in results, errors, logs or `JSON.stringify` output. Every protocol instance of the same account with the same `baseUrl` and `apiKey` shares it, so a new `getSwidgeProtocol(...)` call does not sign again. An instance with another `baseUrl` or key never gets the token and signs in itself. A token lifetime outside 1 minute to 24 hours is a failed sign-in. No refresh token is kept: after expiry, sign in again.
+- Sign-in (`authenticateConfidentialBalance()`): the wallet signs a JSON sign-in message with no actions, valid for `sessionDeadlineMs` (5 min). 1Click answers with an access token (1 hour). The token stays in memory, keyed by the account and by the `baseUrl` and `apiKey` it was opened with, never on the protocol instance, never in results, errors, logs or `JSON.stringify` output. Every protocol instance of the same account with the same `baseUrl` and `apiKey` shares it, so a new `getSwidgeProtocol(...)` call does not sign again. An instance with another `baseUrl` or key never gets the token and signs in itself. A token lifetime outside 1 minute to 24 hours is a failed sign-in, and so is an answer without a refresh token and its lifetime. The refresh token is kept the same way as the access token (in memory only, never in results, errors or logs) and renews the access token without a signature, see [Keeping the user signed in](#keeping-the-user-signed-in).
 - Nonce salt: the sign-in message carries the current salt of `intents.near`, which the contract rotates. Before it signs, the module reads it with a read-only NEAR RPC call (the view `current_salt` on `intents.near`, through the configured `fetch`) and reuses it for 5 minutes. The default NEAR RPCs are `https://rpc.fastnear.com`, then `https://rpc.mainnet.near.org` (deprecated by NEAR for production use and heavily rate limited; we could not check NEAR's current list of public RPCs, so pick your own provider for production with `nearRpcUrl`: one url, or a list of up to 5 tried in order). A url that answers HTTP 429 or 5xx, times out or cannot be reached is retried once after a short wait, then the next url is tried; each url gets an equal share of `timeoutMs`. If 1Click refuses a sign-in, the cached salt is dropped and the next sign-in reads it again. If no url gives the salt, or one answers with another HTTP status, with an answer that is not JSON or with no salt of 8 lowercase hex characters (never retried), the sign-in throws `ProviderError` `NONCE_SALT_READ_FAILED` and nothing is signed; the message names the origin of each url tried and each outcome. There is no built-in fallback salt. Set `nearRpcUrl` to another NEAR RPC, or set `nonceSalt` to a salt you read yourself, which skips the RPC call.
 - Balance (`getConfidentialBalances()`): read fresh on every call, as `{ token, amount }` with the 1Click asset id and a `bigint` in base units. Only the entries 1Click marks `source: 'private'` are returned; any other entry of the answer is dropped.
-- The session ends when it expires (30 s early), when 1Click answers 401, on `clearConfidentialSession()`, and when the account is disposed (`account.dispose()` or `wdk.dispose()`). With `confidentialBalance: { cacheSession: false }` no token is kept: every balance read signs a new session.
+- The session ends when its refresh token expires (at most 30 days) or 1Click refuses it, when 1Click refuses the access token even renewed, on `clearConfidentialSession()`, and when the account is disposed (`account.dispose()` or `wdk.dispose()`). With `confidentialBalance: { cacheSession: false }` no token is kept: every balance read signs a new session.
 - Funding comes in through a deposit address, from the account's own chain or from another account of your app (see Shield). The owner is still this one account.
 - Spending signs one intent with `account.sign(message)`, after the module checked it (see Spend). No transaction is sent from the account.
 - Privacy: confidential, not anonymous. The owner id is your public address, and the legs into and out of the balance are public transactions on their chains.
@@ -539,29 +541,58 @@ const nearIntents = account.getSwidgeProtocol('near-intents') as NearIntentsSwid
 
 <!-- example: examples/confidential-balance.js -->
 ```js
-import {
-  ConfidentialSwapError,
-  ConfidentialSwapErrorReason
-} from '@defuse-protocol/wdk-protocol-swidge-near-intents'
-
 // Experimental. The owner id is the account's own address (EVM: lowercase). No request is sent.
 export async function showOwner (nearIntents) {
   console.log('NEAR Confidential Balance owner:', await nearIntents.getConfidentialAccountId())
 }
 
-// Experimental. Reads the NEAR Confidential Balance; signs in first when there is no valid session.
-// The sign-in is a message signature in the wallet: no transaction, no funds move.
+// Experimental. Reads the NEAR Confidential Balance. ensureConfidentialSession signs in only when
+// there is no session it can renew: a message signature in the wallet, no transaction, no funds move.
 export async function readConfidentialBalance (nearIntents) {
-  try {
-    return await nearIntents.getConfidentialBalances()
-  } catch (error) {
-    const signInNeeded = error instanceof ConfidentialSwapError &&
-      (error.reason === ConfidentialSwapErrorReason.SESSION_REQUIRED ||
-        error.reason === ConfidentialSwapErrorReason.SESSION_EXPIRED)
-    if (!signInNeeded) throw error
+  await nearIntents.ensureConfidentialSession()
+  return nearIntents.getConfidentialBalances()
+}
+```
 
-    await nearIntents.authenticateConfidentialBalance()
-    return nearIntents.getConfidentialBalances()
+### Keeping the user signed in
+
+A 1Click access token lasts about 1 hour. The module keeps the refresh token of the sign-in and renews the access token with it (`POST /v0/auth/refresh`), with no wallet prompt, so a session lasts until the refresh token expires (as 1Click sets it, at most 30 days after the sign-in; a renewal does not extend it) or the user signs out. A lapsed session never surprises the user with a signature: only two calls ever sign in, and only when you call them.
+
+```text
+ensureConfidentialSession({ minValidityMs? })
+  -> Promise<{ accountId, expiresAt, obtained: 'cached' | 'refreshed' | 'signed' }>
+```
+
+- Call `ensureConfidentialSession()` at a moment your app controls: when the private balance or history screen opens, before a spend, and after an error with `reauth`. It returns at once if the session stays valid for `minValidityMs` (default 5 minutes, at most 30), renews it silently if it can, and otherwise signs in once (one wallet message signature). Concurrent calls share one renewal and one signature.
+- Call it on the protocol of the owner account (`confidentialBalance.owner`, see [Choosing the owner](#choosing-the-owner)). Another account's protocol never signs: it uses or renews the owner's session of this process, else throws `ConfidentialSwapError` `CONFIDENTIAL_NOT_OWNER` naming the owner account.
+- What never prompts: balance reads, `getSwidgeStatus`, `waitForCompletion`, `waitForConfidentialSettlement`, shield and spend quotes, and spends up to the intent signature. They renew the access token when it is within 5 minutes of its expiry, and once after 1Click refuses it (HTTP 401), with the refresh token. A live quote is never asked twice: if 1Click refuses its session, the session is renewed for the next attempt and the call throws.
+- When no session can be had without a signature, they throw one signal: `ConfidentialSwapError` `CONFIDENTIAL_SESSION_REQUIRED` (no session) or `CONFIDENTIAL_SESSION_EXPIRED` (it could not be renewed, or 1Click refused it even renewed), or for `getSwidgeStatus` and `waitForCompletion` a `ConfidentialStatusUnavailableError`. Each has `reauth: { ownerId, family, accountIndex? }`, the account that must sign, and a message that says to call `ensureConfidentialSession()` on it and try again. A wait that stops this way also has `progress` (what it saw so far) and `resume` (`{ method, args }`: the same call and arguments).
+- A spend needs a session valid for 10 minutes before it reads the balance (renewed silently if needed), and checks it again before the intent is generated: if it cannot be renewed, the spend stops with nothing signed.
+- With `cacheSession: false` nothing is kept and nothing is renewed; `ensureConfidentialSession()` throws `ValueError`.
+
+<!-- example: examples/keep-signed-in.js -->
+```js
+// Experimental. When the private balance or history screen opens (a moment the app controls),
+// make sure of the session: no request while it is valid, a silent renewal near its expiry, and
+// a wallet signature only when it cannot be renewed (signed out, or at most 30 days after the sign-in).
+export async function openPrivateBalance (ownerProtocol) {
+  const { obtained } = await ownerProtocol.ensureConfidentialSession({ minValidityMs: 600_000 })
+  console.log('NEAR Confidential Balance session:', obtained) // 'cached', 'refreshed' or 'signed'
+  return ownerProtocol.getConfidentialBalances()
+}
+
+// Experimental. Any NEAR Confidential Balance call (a balance read, a status, a spend, a wait)
+// that needs a new sign-in throws an error with 'reauth': the account that must sign. Ask the
+// user, sign in on the protocol of that account (ownerProtocol), and try once more. A wait that
+// stopped this way carries 'progress' and 'resume' (the same call and arguments).
+export async function withSignIn (ownerProtocol, call) {
+  try {
+    return await call()
+  } catch (error) {
+    if (error?.reauth === undefined) throw error
+    if (error.progress !== undefined) console.log('Stopped for a sign-in; progress so far:', error.progress)
+    await ownerProtocol.ensureConfidentialSession()
+    return call()
   }
 }
 ```
@@ -642,7 +673,7 @@ export async function moveToPrivateFromSolana (wdk, owner, amount) {
   const ownerProtocol = (await wdk.getAccount(owner.blockchain, owner.index)).getSwidgeProtocol('near-intents')
   const solana = (await wdk.getAccount('solana', 0)).getSwidgeProtocol('near-intents')
 
-  await ownerProtocol.authenticateConfidentialBalance() // a wallet message signature, no transaction
+  await ownerProtocol.ensureConfidentialSession() // a wallet message signature, no transaction
 
   const privateAddress = await solana.getConfidentialAccountId() // the owner id, on every chain
   const balances = await solana.getConfidentialBalances() // read with the owner's session
@@ -700,7 +731,7 @@ Rules:
 
 - The quote is `EXACT_INPUT` into `CONFIDENTIAL_INTENTS`, with the owner id as recipient. The amount is `fromTokenAmount`, or `useMaxAmount: true` on `quoteSwidge` and `swidge` (the max. send of `fromToken`, with the usual gas reserve). `toTokenAmount`, `FLEX_INPUT`, `confidential: false` or a `recipient` other than the owner id throw `ValueError`.
 - It needs a partner key path: `apiKey` or `baseUrl`. Keyless setups throw `ConfidentialSwapError` `CONFIDENTIAL_AUTHENTICATION_REQUIRED`, and a `quoteProvider` throws `CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED` (the session token never leaves the module). Both before any request.
-- When the account has a valid session, the quote carries it as `Authorization: Bearer`. If 1Click answers that user authentication is required, you get `ConfidentialSwapError` `CONFIDENTIAL_SESSION_REQUIRED`: call `authenticateConfidentialBalance()` and quote again.
+- When the account has a session (renewed silently near its expiry), the quote carries it as `Authorization: Bearer`. If 1Click answers that user authentication is required, you get `ConfidentialSwapError` `CONFIDENTIAL_SESSION_REQUIRED` (or `CONFIDENTIAL_SESSION_EXPIRED` if it refused the session) with `reauth`: call `ensureConfidentialSession()` and quote again. A dry quote is asked once more after a silent renewal; a live quote never is.
 - Read `getConfidentialBalances()` before a shield, then confirm it with `waitForConfidentialSettlement(result, { before })`; with the owner signed in, `getSwidgeStatus(result.id)` also shows its 1Click status (see [Confirming a shield or spend](#confirming-a-shield-or-spend)).
 - Bitcoin is refused like any Bitcoin quote today (the quote signature does not verify), before anything is sent.
 - Public: the deposit, its amount and its time are public on the source chain, and so is the transfer into the balance on `intents.near`, which names the owner id. A shield hides what you do later inside the balance, not the shield itself. Fees come from the quote's `fees`.
@@ -714,7 +745,7 @@ const TRON_USDT = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t' // USDT on Tron
 // The deposit is a normal token transfer with the usual balance checks. Needs a partner key.
 export async function shieldUsdt (nearIntents, amount) {
   // Sign in first: the quote carries the session, and the balance reads need it.
-  await nearIntents.authenticateConfidentialBalance()
+  await nearIntents.ensureConfidentialSession()
   const before = await nearIntents.getConfidentialBalances()
 
   const result = await nearIntents.swidge({ fromToken: USDT, toToken: USDT, fromTokenAmount: amount, toConfidentialBalance: true })
@@ -728,7 +759,7 @@ export async function shieldUsdt (nearIntents, amount) {
 // the deposit address. The NEAR Confidential Balance belongs to the account behind nearIntents,
 // which only signs in to read its balance. Pay the deposit address once.
 export async function shieldFromTron (nearIntents, tronAccount, amount) {
-  await nearIntents.authenticateConfidentialBalance()
+  await nearIntents.ensureConfidentialSession()
   const before = await nearIntents.getConfidentialBalances()
 
   const deposit = await nearIntents.createShieldDeposit({
@@ -756,7 +787,7 @@ Spending takes funds out of the NEAR Confidential Balance with a signed intent i
 
 What `swidge` does, in order, each request once (never retried):
 
-1. Reads the balance fresh (it needs a session: call `authenticateConfidentialBalance()` first). If the 1Click token list is not cached yet (`tokenCacheTtlMs`), it is read first (`GET /v0/tokens`, as on the first spend), to resolve the tokens. If the balance holds less than `fromTokenAmount` (exact-out and max.: none of `fromToken`), it throws `SwidgeError` `INSUFFICIENT_TOKEN_BALANCE` and asks for no quote. A max. spend takes the amount held.
+1. Reads the balance fresh (it needs a session valid for 10 minutes, renewed silently if it can be: call `ensureConfidentialSession()` first; without one it throws `CONFIDENTIAL_SESSION_REQUIRED` or `CONFIDENTIAL_SESSION_EXPIRED` with `reauth`, nothing quoted or signed). If the 1Click token list is not cached yet (`tokenCacheTtlMs`), it is read first (`GET /v0/tokens`, as on the first spend), to resolve the tokens. If the balance holds less than `fromTokenAmount` (exact-out and max.: none of `fromToken`), it throws `SwidgeError` `INSUFFICIENT_TOKEN_BALANCE` and asks for no quote. A max. spend takes the amount held.
 2. Asks for one live quote, with deposit and refunds in the balance (`CONFIDENTIAL_INTENTS`), and checks it like any quote (signature, echoed request, amounts, deadline, age, fee caps, `minAmountOut`). Exact-out: if the balance read holds less than the quoted input, it throws `INSUFFICIENT_TOKEN_BALANCE` and signs nothing. It marks the deposit address used: it is never used again in this process.
 3. Asks 1Click for the intent (`POST /v0/generate-intent`) and checks it before anything is signed: exactly one `transfer` of exactly the quoted input, from the balance (`imt:` token of the asset), to the quote's deposit address, signed by this owner, for `intents.near` or `intents.far` (or your `verifyingContracts`), with a strict RFC 3339 UTC deadline that is ahead, not after the quote's and at most `maxIntentLifetimeMs` (96 hours) away, a versioned nonce whose deadline is not after the payload's, and no memo (an empty memo is accepted). The raw string must be exactly one JSON object, with no repeated key in any object and no `\u` escape. Anything else throws `ConfidentialSwapError` `CONFIDENTIAL_INTENT_REJECTED` and nothing is signed.
 4. Checks the quote age against `maxQuoteAgeMs` again, then signs the exact payload string with `account.sign(payload)` and submits it (`POST /v0/submit-intent`).
@@ -790,7 +821,7 @@ const ARB_USDT0 = '0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9' // USDT0 on Arbit
 // Experimental. Withdraws USDT from the NEAR Confidential Balance to any wallet, here as USDT0 on
 // Arbitrum. The account signs one intent (a wallet message signature) and sends no transaction.
 export async function withdrawUsdt (nearIntents, recipient, amount) {
-  await nearIntents.authenticateConfidentialBalance() // the balance is read before the quote
+  await nearIntents.ensureConfidentialSession() // the balance is read before the quote
 
   const options = { fromConfidentialBalance: true, fromToken: BALANCE_USDT, toToken: ARB_USDT0, toChain: 'arbitrum', fromTokenAmount: amount, recipient }
   const preview = await nearIntents.quoteSwidge(options) // dry: nothing is read, signed or sent
@@ -826,7 +857,7 @@ const BALANCE_USDC = 'nep141:17208628f84f5d6ad33f0da3bbbeb27ffcb398eac501a31bd6a
 // Experimental. Swaps USDT to USDC inside the NEAR Confidential Balance: one signed intent, no
 // transaction, nothing leaves the balance. Refunds also go back into the balance.
 export async function swapPrivately (nearIntents, amount) {
-  await nearIntents.authenticateConfidentialBalance()
+  await nearIntents.ensureConfidentialSession()
 
   const result = await nearIntents.swidge({
     fromConfidentialBalance: true,
@@ -862,7 +893,7 @@ const BALANCE_USDT = 'nep141:usdt.tether-token.near' // USDT as getConfidentialB
 // owner) or 64 hex characters (Solana owner), not a chain address. A wrong id loses the funds:
 // confirm it with the recipient. One signed intent, no transaction; the token stays the same.
 export async function sendPrivately (nearIntents, recipientId, amount) {
-  await nearIntents.authenticateConfidentialBalance() // the balance is read before the quote
+  await nearIntents.ensureConfidentialSession() // the balance is read before the quote
 
   const result = await nearIntents.swidge({
     fromConfidentialBalance: true,
@@ -894,10 +925,10 @@ waitForConfidentialSettlement(result, { before?, intervalMs?, timeoutMs?, signal
 - `result` is the `swidge` result of the shield or spend, or the `createShieldDeposit` result. The module reads from its verified quote what must change, and checks that it belongs to the owner (`confidentialBalance.owner`, else the bound account).
 - `before` is the balance read before the operation. A spend result carries it (`confidentialBalanceBefore`); for a shield, call `getConfidentialBalances()` before `swidge` or the payment and pass it, else `ValueError`.
 - It reads the balance every `intervalMs` (5 s) until the change shows, or until `timeoutMs` (1 hour). `SETTLED` means: a shield credited at least the quoted `toTokenAmountMin`; a private swap debited the quoted input of `fromToken` and credited at least `toTokenAmountMin` of `toToken`; a withdraw or private send debited the quoted input (exact-out: any debit, since the unused input is refunded). On-chain arrival of a withdraw, or the other owner's credit, is yours to check.
-- `TIMEOUT` returns the last read, with `support` and `supportText()`: the operation may still be pending, refunded or failed (see [When something is uncertain](#when-something-is-uncertain)). Nothing is ever resent: the method only reads. Transient 1Click errors (network, timeout, 429, 5xx) are retried with backoff and polled through; a malformed answer is thrown at once. The wait never signs in a poll: a session that expires or that 1Click refuses mid-wait throws `ConfidentialSwapError` `CONFIDENTIAL_SESSION_EXPIRED` (sign in again and wait again with the same result); a sign-in during the wait is picked up. With `cacheSession: false`, the wait signs one session for all its reads. `signal` aborts with `WaitAbortedError`, also during a read in flight.
+- `TIMEOUT` returns the last read, with `support` and `supportText()`: the operation may still be pending, refunded or failed (see [When something is uncertain](#when-something-is-uncertain)). Nothing is ever resent: the method only reads. Transient 1Click errors (network, timeout, 429, 5xx) are retried with backoff and polled through; a malformed answer is thrown at once. The wait never signs: a session that nears its expiry, or that 1Click refuses once, is renewed with its refresh token; if it cannot be, the wait stops with `ConfidentialSwapError` `CONFIDENTIAL_SESSION_EXPIRED` (or `CONFIDENTIAL_SESSION_REQUIRED`) with `reauth`, `progress` (the last observation) and `resume` (call `ensureConfidentialSession()`, then the same call again); a sign-in during the wait is picked up. With `cacheSession: false`, the wait signs one session for all its reads. `signal` aborts with `WaitAbortedError`, also during a read in flight.
 - For the error of a spend 1Click rejected (`CONFIDENTIAL_SUBMIT_REJECTED`), one read decides: if the spend's tokens did not move, `NOT_EXECUTED` at once. If they moved (which should not happen), the outcome has `unexpectedAfterRejection: true` and the support path, and the wait goes on as usual.
 - Other moves of the same tokens in the meantime blur the comparison: avoid running two operations on one token at once.
-- `getSwidgeStatus(id)` for a shield or spend throws `ConfidentialStatusUnavailableError`, a `NoSuchElementError`, when 1Click gives no status. With `sessionSent: false`, the account has no session on this instance (another `baseUrl` or `apiKey`, signed out, or expired): sign the owner in and ask again, or use this method. With `sessionSent: true`, 1Click answered 404 or 403 with the session, or refused it with 401 (the session is dropped): use this method. `waitForCompletion` throws it at once, without the not-found grace.
+- `getSwidgeStatus(id)` for a shield or spend throws `ConfidentialStatusUnavailableError`, a `NoSuchElementError`, when 1Click gives no status. With `sessionSent: false`, the account has no session on this instance that can be had without a signature (another `baseUrl` or `apiKey`, signed out, or not renewable): the error has `reauth`, call `ensureConfidentialSession()` on that account and ask again, or use this method. With `sessionSent: true`, 1Click answered 404 or 403 with the session (use this method), or refused it with 401 even renewed (the session is dropped; `reauth` set). `waitForCompletion` throws it at once, without the not-found grace.
 - The status does not end this wait early: the balance alone decides.
 
 ### Not supported: moving to a public NEAR Intents balance
@@ -935,7 +966,7 @@ export async function bridgeNow (nearIntents, recipient, amount) {
 
 // Option B, step 1 (experimental): shield USDT on Ethereum into the NEAR Confidential Balance.
 export async function shieldOnEthereum (nearIntents, amount) {
-  await nearIntents.authenticateConfidentialBalance()
+  await nearIntents.ensureConfidentialSession()
   const before = await nearIntents.getConfidentialBalances()
 
   const result = await nearIntents.swidge({ fromToken: ETH_USDT, toToken: ETH_USDT, fromTokenAmount: amount, toConfidentialBalance: true })
@@ -945,7 +976,7 @@ export async function shieldOnEthereum (nearIntents, amount) {
 // Option B, step 2, later and in any amount (experimental): withdraw from the balance to
 // Arbitrum. Costs the fees of a second quote and one more signed intent.
 export async function withdrawOnArbitrum (nearIntents, recipient, amount) {
-  await nearIntents.authenticateConfidentialBalance()
+  await nearIntents.ensureConfidentialSession()
 
   const result = await nearIntents.swidge({
     fromConfidentialBalance: true,
@@ -989,7 +1020,7 @@ Fee caps: `maxNetworkFeeBps` and `maxProtocolFeeBps` (config or per `swidge` cal
 | `QuoteExpiredError` | `QUOTE_EXPIRED` or `QUOTE_STALE` | Get a new quote |
 | `QuoteAlreadyUsedError` | Second send to one deposit address | Get a new quote |
 | `ConfidentialSwapError` | 1Click refused a confidential quote | Add a 1Click partner key, or ask the user and use `confidential: false` |
-| `ConfidentialSwapError` `CONFIDENTIAL_SESSION_REQUIRED`, `CONFIDENTIAL_SESSION_EXPIRED` | `getConfidentialBalances` or a spend without a valid NEAR Confidential Balance session (or 1Click answered 401); a shield or spend quote for which 1Click requires user authentication. Nothing was sent. | Call `authenticateConfidentialBalance()`, then retry |
+| `ConfidentialSwapError` `CONFIDENTIAL_SESSION_REQUIRED`, `CONFIDENTIAL_SESSION_EXPIRED` | A balance read, a spend, a wait or a shield or spend quote when no NEAR Confidential Balance session can be had without a signature: none, refresh token expired or refused, or 1Click refused the access token even renewed. Has `reauth` (the account that signs); a wait also `progress` and `resume`. Nothing was signed. | Call `ensureConfidentialSession()` on the `reauth` account, then retry (see [Keeping the user signed in](#keeping-the-user-signed-in)) |
 | `ConfidentialSwapError` `CONFIDENTIAL_AUTHENTICATION_REQUIRED`, `CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED` | A shield (`toConfidentialBalance`, `createShieldDeposit`) or a spend (`fromConfidentialBalance`) without `apiKey` or `baseUrl`, or with a `quoteProvider`. No request was sent. | Configure `apiKey` or a `baseUrl` proxy |
 | `ConfidentialSwapError` `CONFIDENTIAL_AUTH_REJECTED` | 1Click refused the signed sign-in (`signature verification failed`, `invalid salt`, `invalid nonce`, `timestamp validation failed`); the 1Click error is the `cause`. 1Click reports any rejection by `intents.near` as `signature verification failed`: a stale nonce salt, or a signer the contract does not know or has locked. | Sign in again (the salt is read anew), check `nonceSalt` if you set it and the device clock; report the `correlationId` |
 | `ProviderError` `NONCE_SALT_READ_FAILED` | A sign-in could not read the current salt of `intents.near` from any NEAR RPC of `nearRpcUrl` (the message lists the origin of each url tried and each HTTP status or failure; `cause` on a network error or timeout). Nothing was signed. | Retry, set `nearRpcUrl` to another NEAR RPC, or set `nonceSalt` |
@@ -1005,7 +1036,7 @@ Fee caps: `maxNetworkFeeBps` and `maxProtocolFeeBps` (config or per `swidge` cal
 | `OneClickApiError` (a `ProviderError`) | Network error, timeout, 401, 403, 429, 5xx, bad response | Retry later. It has `reason`, `status`, `correlationId`, and a body cut to 500 characters. |
 | `ProviderError` `QUOTE_PROVIDER_ERROR` | Your `quoteProvider` threw | Check your backend |
 | `NoSuchElementError` | `getSwidgeStatus`: 1Click does not know the id | Wait, or use `waitForCompletion` |
-| `ConfidentialStatusUnavailableError` (a `NoSuchElementError`) | `getSwidgeStatus` or `waitForCompletion` for a shield or spend: 1Click gave no status (404 without the owner's session; 404, 403 or 401 with it). Has `id` and `sessionSent`. | `sessionSent: false`: call `authenticateConfidentialBalance()` and ask again. Either way, `waitForConfidentialSettlement(result)` |
+| `ConfidentialStatusUnavailableError` (a `NoSuchElementError`) | `getSwidgeStatus` or `waitForCompletion` for a shield or spend: 1Click gave no status (404 without the owner's session; 404, 403 or 401 with it). Has `id`, `sessionSent` and, when a sign-in would help, `reauth` (`waitForCompletion` also `progress` and `resume`). | With `reauth`: call `ensureConfidentialSession()` on that account and ask again. Either way, `waitForConfidentialSettlement(result)` |
 | `TimeoutError` | `waitForCompletion` timed out. Has `support` and `supportText()`. | Check the status later; if still unresolved, open a ticket (see [When something is uncertain](#when-something-is-uncertain)) |
 | `WaitAbortedError` | `waitForCompletion` or `waitForConfidentialSettlement`: its `signal` aborted (the signal's reason is the `cause`) | Nothing to do |
 | `DisposalError` | `swidge` with a disposed account: checked before any request when the account has `disposed: true`, else the wallet's own error | Use a live account |
@@ -1127,7 +1158,7 @@ A rejection is not uncertain: `ConfidentialSwapError` `CONFIDENTIAL_SUBMIT_REJEC
 
 The module keeps no keys, seeds or signatures. The account and its signer stay in the wallet, and disposing them is the wallet's job (`wdk.dispose()` or the wallet manager). After that, `swidge` throws `DisposalError` before any request; `quoteSwidge` still works where the wallet can read its address, and stays dry (a wallet that refuses the fee estimate after disposal gives `SwidgeError` `ACCOUNT_DISPOSED`).
 
-Per-account value: the NEAR Confidential Balance access token, after `authenticateConfidentialBalance()`. It is held in memory only, keyed by the account object (a `WeakMap`) and by the `baseUrl` and a non-reversible fingerprint of the `apiKey` (never exposed), and dropped on expiry, on `clearConfidentialSession()`, and on the first use after the account is disposed through `account.dispose()` or the wallet manager (`wdk.dispose()`); that use throws `DisposalError`. With `cacheSession: false` it is never kept.
+Per-account value: the NEAR Confidential Balance access and refresh tokens, after a sign-in. They are held in memory only, in closures, keyed by the account object (a `WeakMap`) and by the `baseUrl` and a non-reversible fingerprint of the `apiKey` (never exposed), and dropped when the session cannot be renewed (refresh token expired or refused), on `clearConfidentialSession()`, and on the first use after the account is disposed through `account.dispose()` or the wallet manager (`wdk.dispose()`); that use throws `DisposalError`. With `cacheSession: false` neither is kept.
 
 This state is process-wide and outlives an account on purpose:
 

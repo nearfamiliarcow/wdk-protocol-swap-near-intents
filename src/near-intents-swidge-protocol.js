@@ -1959,6 +1959,8 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
 
     const foreignOwner = await this._foreignOwner()
     const holder = { ...sessionHolder(this._account, this._client, foreignOwner), minValidityMs, strict: true }
+    // The bound account signs in below when no session can be had: no 'reauth' to build for it.
+    if (foreignOwner === undefined) holder.reauth = async () => undefined
     try {
       const { session, obtained } = await liveSession(holder)
       return { accountId: session.accountId, expiresAt: Math.floor(session.expiresAtMs / MS_PER_SECOND), obtained }

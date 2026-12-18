@@ -19,7 +19,7 @@ const TRON_USDT = 'TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t' // USDT on Tron
 // The deposit is a normal token transfer with the usual balance checks. Needs a partner key.
 export async function shieldUsdt (nearIntents, amount) {
   // Sign in first: the quote carries the session, and the balance reads need it.
-  await nearIntents.authenticateConfidentialBalance()
+  await nearIntents.ensureConfidentialSession()
   const before = await nearIntents.getConfidentialBalances()
 
   const result = await nearIntents.swidge({ fromToken: USDT, toToken: USDT, fromTokenAmount: amount, toConfidentialBalance: true })
@@ -33,7 +33,7 @@ export async function shieldUsdt (nearIntents, amount) {
 // the deposit address. The NEAR Confidential Balance belongs to the account behind nearIntents,
 // which only signs in to read its balance. Pay the deposit address once.
 export async function shieldFromTron (nearIntents, tronAccount, amount) {
-  await nearIntents.authenticateConfidentialBalance()
+  await nearIntents.ensureConfidentialSession()
   const before = await nearIntents.getConfidentialBalances()
 
   const deposit = await nearIntents.createShieldDeposit({

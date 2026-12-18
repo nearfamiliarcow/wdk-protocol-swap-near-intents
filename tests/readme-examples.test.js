@@ -38,6 +38,7 @@ import {
   DUMMY_EVM_OWNER_ADDRESS,
   EVM_ADDRESS,
   NEAR_RPC_URL,
+  NOW,
   balanceReads,
   evmSignedData,
   fetchInit,
@@ -89,6 +90,7 @@ import { track } from '../examples/status.js'
 import { explain } from '../examples/errors.js'
 import { reportOnChainHash } from '../examples/gasless.js'
 import { readConfidentialBalance, showOwner } from '../examples/confidential-balance.js'
+import { openPrivateBalance, withSignIn } from '../examples/keep-signed-in.js'
 import { shieldFromTron, shieldUsdt } from '../examples/shield.js'
 import { withdrawUsdt } from '../examples/withdraw.js'
 import { swapPrivately } from '../examples/private-swap.js'
@@ -893,7 +895,7 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
         expect(Buffer.from(nonce, 'base64').subarray(0, 9).toString('hex')).toBe(`5628f6c600${DUMMY_CURRENT_SALT}`)
       })
 
-      test('should rethrow an error that a sign-in does not fix', async () => {
+      test('should not sign again with a valid session, and pass a read error through', async () => {
         mockNetwork({ balances: () => jsonResponse({ message: 'dummy-unavailable' }, 404) })
         mockOwner()
         const nearIntents = keyless(new WalletAccountEvm())
@@ -907,6 +909,60 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
           message: '1Click API GET /v0/account/balances failed with HTTP 404: dummy-unavailable.'
         })
         expect(signMock).toHaveBeenCalledTimes(1)
+      })
+    })
+
+    describe('keeping the user signed in', () => {
+      const BALANCES = [
+        { token: 'nep141:usdt.tether-token.near', amount: 5_000_000n },
+        { token: 'nep141:arb-0xaf88d065e77c8cc2239327c5edb3a432268e5831.omft.near', amount: 1_250_000n }
+      ]
+
+      test('should sign in once when the screen first opens, then reuse and silently renew the session', async () => {
+        mockNetwork()
+        mockOwner()
+        process.env.NEAR_INTENTS_API_KEY = DUMMY_API_KEY
+        const nearIntents = await createNearIntents(SEED)
+
+        await expect(openPrivateBalance(nearIntents)).resolves.toEqual(BALANCES)
+        await expect(openPrivateBalance(nearIntents)).resolves.toEqual(BALANCES)
+        // Less than 10 minutes of the access token left: renewed with the refresh token.
+        jest.setSystemTime(NOW + 3_000_001)
+        await expect(openPrivateBalance(nearIntents)).resolves.toEqual(BALANCES)
+
+        expect(logMock.mock.calls).toEqual([
+          ['NEAR Confidential Balance session:', 'signed'],
+          ['NEAR Confidential Balance session:', 'cached'],
+          ['NEAR Confidential Balance session:', 'refreshed']
+        ])
+        expect(signMock).toHaveBeenCalledTimes(1)
+        expect(postedBodies(fetchMock, '/v0/auth/refresh')).toHaveLength(1)
+      })
+
+      test('should sign in on the reauth account and try once more when a call needs a new sign-in', async () => {
+        mockNetwork()
+        mockOwner()
+        process.env.NEAR_INTENTS_API_KEY = DUMMY_API_KEY
+        const nearIntents = await createNearIntents(SEED)
+
+        const balances = await withSignIn(nearIntents, () => nearIntents.getConfidentialBalances())
+
+        expect(balances).toEqual(BALANCES)
+        expect(signMock).toHaveBeenCalledTimes(1)
+        expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('/v0/account/balances'))).toHaveLength(1)
+      })
+
+      test('should pass through an error that a sign-in does not fix, without signing', async () => {
+        mockNetwork({ balances: () => jsonResponse({ message: 'dummy-unavailable' }, 404) })
+        mockOwner()
+        const nearIntents = keyless(new WalletAccountEvm())
+        await nearIntents.authenticateConfidentialBalance()
+        signMock.mockClear()
+
+        const promise = withSignIn(nearIntents, () => nearIntents.getConfidentialBalances())
+
+        await expect(promise).rejects.toMatchObject({ reason: 'NOT_FOUND' })
+        expect(signMock).not.toHaveBeenCalled()
       })
     })
 

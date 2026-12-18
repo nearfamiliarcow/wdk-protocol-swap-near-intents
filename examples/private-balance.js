@@ -63,7 +63,7 @@ export async function moveToPrivateFromSolana (wdk, owner, amount) {
   const ownerProtocol = (await wdk.getAccount(owner.blockchain, owner.index)).getSwidgeProtocol('near-intents')
   const solana = (await wdk.getAccount('solana', 0)).getSwidgeProtocol('near-intents')
 
-  await ownerProtocol.authenticateConfidentialBalance() // a wallet message signature, no transaction
+  await ownerProtocol.ensureConfidentialSession() // a wallet message signature, no transaction
 
   const privateAddress = await solana.getConfidentialAccountId() // the owner id, on every chain
   const balances = await solana.getConfidentialBalances() // read with the owner's session
