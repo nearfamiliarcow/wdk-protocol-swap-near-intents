@@ -157,13 +157,33 @@ import { asRecord, parseServiceUrl, sleep, toIntegerOption } from './utils.js'
  */
 
 /**
- * The User-Session access token 1Click issued, as far as the module keeps it. The refresh token
- * of the response is dropped.
+ * The User-Session tokens 1Click issued at a sign-in (POST /v0/auth/authenticate,
+ * AuthenticateResponseDto), checked for shape.
+ *
+ * @internal
+ * @typedef {Object} OneClickSessionTokens
+ * @property {string} accessToken - The User-Session access token.
+ * @property {number} expiresIn - How long the access token is valid, in seconds.
+ * @property {string} refreshToken - The refresh token, which renews the access token without a signature.
+ * @property {number} refreshExpiresIn - How long the refresh token is valid, in seconds.
+ */
+
+/**
+ * The access token 1Click issued for a refresh token (POST /v0/auth/refresh, RefreshResponseDto),
+ * checked for shape.
  *
  * @internal
  * @typedef {Object} OneClickAccessToken
- * @property {string} accessToken - The User-Session access token.
+ * @property {string} accessToken - The new User-Session access token.
  * @property {number} expiresIn - How long the access token is valid, in seconds.
+ */
+
+/**
+ * The body of an access token renewal (POST /v0/auth/refresh, RefreshRequestDto).
+ *
+ * @internal
+ * @typedef {Object} OneClickRefreshRequest
+ * @property {string} refreshToken - The refresh token of the session.
  */
 
 /**
@@ -190,7 +210,7 @@ import { asRecord, parseServiceUrl, sleep, toIntegerOption } from './utils.js'
  *
  * @internal
  * @typedef {Object} OneClickRequestOptions
- * @property {OneClickQuoteRequest | OneClickDepositSubmitRequest | OneClickAuthenticateRequest | OneClickGenerateIntentRequest | OneClickSubmitIntentRequest} [body] - The request body, sent as JSON.
+ * @property {OneClickQuoteRequest | OneClickDepositSubmitRequest | OneClickAuthenticateRequest | OneClickRefreshRequest | OneClickGenerateIntentRequest | OneClickSubmitIntentRequest} [body] - The request body, sent as JSON.
  * @property {string} [query] - The url-encoded query string, without the leading '?'.
  * @property {number} [timeoutMs] - The timeout of the request, in milliseconds (default: the client's timeout).
  * @property {string} [bearer] - A User-Session access token, sent as 'Authorization: Bearer <token>' (default: none).
@@ -241,6 +261,9 @@ const MIN_SESSION_LIFETIME_S = 60
 
 /** The longest access token lifetime a sign-in accepts: 24 hours, in seconds. */
 const MAX_SESSION_LIFETIME_S = 86_400
+
+/** The shortest refresh token lifetime a sign-in accepts: 1 minute, in seconds. */
+const MIN_REFRESH_LIFETIME_S = 60
 
 /** The longest delay between two attempts of a GET request, in ms. */
 const MAX_RETRY_DELAY_MS = 5_000
@@ -569,14 +592,15 @@ export default class OneClickClient {
   /**
    * Opens a NEAR Confidential Balance session with a signed authentication payload (POST
    * /v0/auth/authenticate). Never retried. The signature and the issued tokens never appear in
-   * errors; the refresh token is dropped.
+   * errors. The response must have every field of AuthenticateResponseDto (fail closed).
    *
    * @param {SignedPayload} signedData - The authentication payload, signed by the account.
-   * @returns {Promise<OneClickAccessToken>} The access token and its lifetime.
+   * @returns {Promise<OneClickSessionTokens>} The access token, the refresh token and their lifetimes.
    * @throws {OneClickRequestError} If 1Click rejects the request as invalid (HTTP 400 or 422).
    * @throws {OneClickApiError} If the request fails with an error.
    * @throws {OneClickApiError} If the response has no access token.
    * @throws {OneClickApiError} If the response has no lifetime ('expiresIn'), one that is not a number, or one outside 60 to 86400 seconds.
+   * @throws {OneClickApiError} If the response has no refresh token, or no finite refresh lifetime ('refreshExpiresIn') of at least 60 seconds.
    */
   async authenticate (signedData) {
     const path = '/v0/auth/authenticate'
@@ -586,14 +610,66 @@ export default class OneClickClient {
       privateResponse: true
     }))
 
-    // A lifetime outside 1 minute to 24 hours (including Infinity, which JSON writes as 1e400) is
-    // a failed sign-in: the token would otherwise stay in memory for as long as the server says.
+    const { accessToken, expiresIn } = this._checkAccessToken(response, path)
+    const { refreshToken, refreshExpiresIn } = response
+    if (typeof refreshToken !== 'string' || refreshToken === '' || typeof refreshExpiresIn !== 'number' ||
+      !(refreshExpiresIn >= MIN_REFRESH_LIFETIME_S && Number.isFinite(refreshExpiresIn))) {
+      throw this._invalidResponse('POST', path, `expected a refresh token and a finite refreshExpiresIn of at least ${MIN_REFRESH_LIFETIME_S} seconds`)
+    }
+
+    return { accessToken, expiresIn, refreshToken, refreshExpiresIn }
+  }
+
+  /**
+   * Renews the access token of a NEAR Confidential Balance session with its refresh token (POST
+   * /v0/auth/refresh); nothing is signed. Retried once on a 5xx, a timeout or a network error,
+   * never on a 4xx (HTTP 401: the refresh token is invalid or expired). The refresh token and the
+   * new access token never appear in errors. The response must have every field of
+   * RefreshResponseDto (fail closed).
+   *
+   * @param {string} refreshToken - The refresh token of the session.
+   * @returns {Promise<OneClickAccessToken>} The new access token and its lifetime.
+   * @throws {OneClickRequestError} If 1Click rejects the request as invalid (HTTP 400 or 422).
+   * @throws {OneClickApiError} If the request fails with an error (HTTP 401 for an invalid or expired refresh token).
+   * @throws {OneClickApiError} If the response has no access token, or no lifetime from 60 to 86400 seconds.
+   */
+  async refreshSession (refreshToken) {
+    const path = '/v0/auth/refresh'
+    /** @type {OneClickRequestOptions} */
+    const options = { body: { refreshToken }, secrets: [refreshToken], privateResponse: true }
+
+    let response
+    try {
+      response = await this._request('POST', path, options)
+    } catch (error) {
+      // One retry on a 5xx, a timeout or a network error (no status): a refresh signs nothing and
+      // opens no deposit address. HTTP 408 and 429 are 4xx: never retried.
+      const transient = error instanceof OneClickApiError && RETRYABLE.has(error) && (error.status === undefined || error.status >= 500)
+      if (!transient) throw error
+      await sleep(this.retryDelayMs)
+      response = await this._request('POST', path, options)
+    }
+
+    return this._checkAccessToken(asRecord(response), path)
+  }
+
+  /**
+   * Checks the access token and lifetime of a sign-in or refresh response. A lifetime outside 1
+   * minute to 24 hours (including Infinity, which JSON writes as 1e400) fails: the token would
+   * otherwise stay in memory for as long as the server says.
+   *
+   * @private
+   * @param {Record<string, unknown>} response - The response body.
+   * @param {OneClickApiPath} path - The API path of the request, for the error.
+   * @returns {OneClickAccessToken} The access token and its lifetime.
+   * @throws {OneClickApiError} If the access token or its lifetime is missing or malformed (reason INVALID_RESPONSE).
+   */
+  _checkAccessToken (response, path) {
     const { accessToken, expiresIn } = response
     if (typeof accessToken !== 'string' || accessToken === '' || typeof expiresIn !== 'number' ||
       !(expiresIn >= MIN_SESSION_LIFETIME_S && expiresIn <= MAX_SESSION_LIFETIME_S)) {
       throw this._invalidResponse('POST', path, `expected an access token and an expiresIn from ${MIN_SESSION_LIFETIME_S} to ${MAX_SESSION_LIFETIME_S} seconds`)
     }
-
     return { accessToken, expiresIn }
   }
 

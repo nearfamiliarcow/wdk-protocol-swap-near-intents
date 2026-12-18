@@ -95,7 +95,7 @@ export const NearIntentsErrorReason = {
 /**
  * The path of a 1Click API endpoint the module calls.
  *
- * @typedef {'/v0/tokens' | '/v0/quote' | '/v0/status' | '/v0/deposit/submit' | '/v0/auth/authenticate' | '/v0/account/balances' | '/v0/generate-intent' | '/v0/submit-intent'} OneClickApiPath
+ * @typedef {'/v0/tokens' | '/v0/quote' | '/v0/status' | '/v0/deposit/submit' | '/v0/auth/authenticate' | '/v0/auth/refresh' | '/v0/account/balances' | '/v0/generate-intent' | '/v0/submit-intent'} OneClickApiPath
  */
 
 /**
@@ -203,6 +203,26 @@ export const NearIntentsErrorReason = {
  * @typedef {Object} ConfidentialSwapErrorOptions
  * @property {ConfidentialSwapErrorReason} reason - The reason, a {@link ConfidentialSwapErrorReason} value.
  * @property {unknown} [cause] - The rejection of 1Click or of the quote provider, if any.
+ * @property {ConfidentialReauth} [reauth] - The account that must sign in again, for CONFIDENTIAL_SESSION_REQUIRED and CONFIDENTIAL_SESSION_EXPIRED when no session can be had without a signature (default: none).
+ */
+
+/**
+ * The account that must sign in before a NEAR Confidential Balance request can go on: call
+ * ensureConfidentialSession() on the protocol bound to it, then try again.
+ *
+ * @typedef {Object} ConfidentialReauth
+ * @property {string} ownerId - The owner id of the balance.
+ * @property {'evm' | 'solana' | 'tron'} family - The wallet family of the account that signs.
+ * @property {number} [accountIndex] - The account index of the account that signs, when the module knows it ('confidentialBalance.owner', or the bound account's 'index').
+ */
+
+/**
+ * How to resume a wait that stopped because no session could be had without a signature: after
+ * ensureConfidentialSession(), call 'method' on the same protocol with 'args'.
+ *
+ * @typedef {Object} WaitResume
+ * @property {'waitForCompletion' | 'waitForConfidentialSettlement'} method - The wait to call again.
+ * @property {unknown[]} args - Its arguments: the id or result, and the options (for a settlement wait, with 'before' set).
  */
 
 /**
@@ -219,6 +239,7 @@ export const NearIntentsErrorReason = {
  * @property {string} id - The swidge id of the shield or spend.
  * @property {boolean} [sessionSent] - True if the owner's session went with the status request (default: false).
  * @property {unknown} [cause] - The 1Click error (404, or 401 or 403 with the session), if any.
+ * @property {ConfidentialReauth} [reauth] - The account that must sign in again, when the owner has no session that can be had without a signature (default: none).
  */
 
 /**
@@ -587,6 +608,30 @@ export class ConfidentialSwapError extends ProviderError {
      * @type {string | undefined}
      */
     this.apiMessage = undefined
+
+    /**
+     * The account that must sign in again (CONFIDENTIAL_SESSION_REQUIRED or
+     * CONFIDENTIAL_SESSION_EXPIRED, when no session can be had without a signature): call
+     * ensureConfidentialSession() on its protocol and try again. Undefined otherwise.
+     *
+     * @type {ConfidentialReauth | undefined}
+     */
+    this.reauth = options.reauth
+
+    /**
+     * For a settlement wait that stopped for a sign-in: the last observation of the balance, if
+     * a read succeeded (operation, id, debit, credit, balances, reads). Undefined otherwise.
+     *
+     * @type {unknown}
+     */
+    this.progress = undefined
+
+    /**
+     * For a wait that stopped for a sign-in: the call that resumes it. Undefined otherwise.
+     *
+     * @type {WaitResume | undefined}
+     */
+    this.resume = undefined
   }
 }
 
@@ -643,6 +688,30 @@ export class ConfidentialStatusUnavailableError extends NoSuchElementError {
      * @type {boolean}
      */
     this.sessionSent = options.sessionSent ?? false
+
+    /**
+     * The account that must sign in again, when the owner has no session that can be had without
+     * a signature: call ensureConfidentialSession() on its protocol and ask again. Undefined
+     * otherwise.
+     *
+     * @type {ConfidentialReauth | undefined}
+     */
+    this.reauth = options.reauth
+
+    /**
+     * For waitForCompletion stopped for a sign-in: the last status it read, if any. Undefined
+     * otherwise.
+     *
+     * @type {unknown}
+     */
+    this.progress = undefined
+
+    /**
+     * For waitForCompletion stopped for a sign-in: the call that resumes it. Undefined otherwise.
+     *
+     * @type {WaitResume | undefined}
+     */
+    this.resume = undefined
   }
 }
 

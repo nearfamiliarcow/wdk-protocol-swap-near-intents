@@ -314,10 +314,25 @@ export function contractAuth ({ signedData }, currentSalt = DUMMY_CURRENT_SALT) 
   return loadFixture('confidential/auth-response.json')
 }
 
+/** The access token the fake 1Click refresh issues (POST /v0/auth/refresh). */
+export const REFRESHED_ACCESS_TOKEN = 'dummy-refreshed-access-token-eyJhbGciOiJFUzI1NiJ9.e30.bmV3'
+
+/**
+ * The fake 1Click refresh (POST /v0/auth/refresh): the refresh token of the sign-in fixture gets
+ * REFRESHED_ACCESS_TOKEN for 3600 s (RefreshResponseDto); any other gets HTTP 401, as the
+ * OpenAPI documents for an invalid or expired refresh token.
+ */
+export function contractRefresh ({ refreshToken }) {
+  if (refreshToken !== loadFixture('confidential/auth-response.json').refreshToken) {
+    return jsonResponse({ message: 'Invalid or expired refresh token' }, 401)
+  }
+  return { accessToken: REFRESHED_ACCESS_TOKEN, expiresIn: 3600 }
+}
+
 /**
  * Stubs a fetch mock with a 1Click router: GET /v0/tokens, POST /v0/quote, GET /v0/status,
- * POST /v0/deposit/submit, POST /v0/auth/authenticate, GET /v0/account/balances, POST
- * /v0/generate-intent and POST /v0/submit-intent call the matching handler with the parsed body
+ * POST /v0/deposit/submit, POST /v0/auth/authenticate, POST /v0/auth/refresh ('refresh'), GET
+ * /v0/account/balances, POST /v0/generate-intent and POST /v0/submit-intent call the matching handler with the parsed body
  * (POST) or query (GET), and the url, and answer with what it returns: a Response, or a JSON body (status 200).
  * A JSON-RPC POST to any url is the NEAR RPC ('nearRpc').
  * Default handlers: the recorded token list, quoteResponse(request), the recorded status and
@@ -333,6 +348,7 @@ export function routeFetch (fetchMock, handlers = {}, { currentSalt = DUMMY_CURR
     status: () => loadFixture('status-pending-deposit.json'),
     submit: () => loadFixture('deposit-submit.json'),
     auth: (body) => contractAuth(body, currentSalt),
+    refresh: (body) => contractRefresh(body),
     nearRpc: () => viewCallResponse(currentSalt),
     balances: () => loadFixture('confidential/balances.json'),
     generateIntent: () => jsonResponse({ message: 'dummy-not-found' }, 404),
@@ -349,6 +365,7 @@ export function routeFetch (fetchMock, handlers = {}, { currentSalt = DUMMY_CURR
     else if (method === 'GET' && pathname.endsWith('/v0/status')) route = 'status'
     else if (method === 'POST' && pathname.endsWith('/v0/deposit/submit')) route = 'submit'
     else if (method === 'POST' && pathname.endsWith('/v0/auth/authenticate')) route = 'auth'
+    else if (method === 'POST' && pathname.endsWith('/v0/auth/refresh')) route = 'refresh'
     else if (method === 'GET' && pathname.endsWith('/v0/account/balances')) route = 'balances'
     else if (method === 'POST' && pathname.endsWith('/v0/generate-intent')) route = 'generateIntent'
     else if (method === 'POST' && pathname.endsWith('/v0/submit-intent')) route = 'submitIntent'

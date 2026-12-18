@@ -40,6 +40,7 @@ import {
   DUMMY_PROXY_URL,
   NOW,
   PolicyViolationError,
+  REFRESHED_ACCESS_TOKEN,
   fetchInit,
   jsonResponse,
   loadFixture,
@@ -116,7 +117,13 @@ const DUMMY_ACCESS_TOKEN = AUTH_RESPONSE.accessToken
 /** NOW + 3600 s, the expiry of the fixture's access token, in unix seconds. */
 const EXPIRES_AT = 1_797_426_000
 
+const DUMMY_REFRESH_TOKEN = AUTH_RESPONSE.refreshToken
+
+/** The lifetime of the fixture's refresh token (refreshExpiresIn 2592000 s, 30 days), in ms. */
+const REFRESH_LIFETIME_MS = 2_592_000_000
+
 const AUTH_URL = `${DEFAULT_BASE_URL}/v0/auth/authenticate`
+const REFRESH_URL = `${DEFAULT_BASE_URL}/v0/auth/refresh`
 const BALANCES_URL = `${DEFAULT_BASE_URL}/v0/account/balances`
 
 /** The owners of the throwaway keys, with the payload each signs and the wallet's signature of it. */
@@ -151,7 +158,7 @@ const utf8 = (text) => new TextEncoder().encode(text)
 /** The hint of a sign-in refused as 'signature verification failed' or 'invalid salt'. */
 const SALT_HINT = " The nonce salt may be stale (a wrong 'confidentialBalance.nonceSalt', or intents.near rotated its salt: sign in again to read it anew), or intents.near does not know the signer's public key or has locked the account."
 
-const SESSION_REQUIRED_MESSAGE = 'This account has no NEAR Confidential Balance session: call authenticateConfidentialBalance() first. Nothing was sent.'
+const SESSION_REQUIRED_MESSAGE = 'There is no NEAR Confidential Balance session for this base url and API key. Call ensureConfidentialSession() on the protocol of this account (one wallet signature, at a moment the app chooses) and try again. Nothing was sent.'
 
 /** Asserts that a balance read rejects for lack of a session: the account has none (any more). */
 async function expectSessionRequired (promise) {
@@ -1091,7 +1098,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       const error = await protocol.getConfidentialBalances().catch(caught => caught)
 
       // The refusal itself is tested above ('another base url and the same API key').
-      expect(JSON.stringify(error)).toBe('{"name":"ConfidentialSwapError","reason":"CONFIDENTIAL_SESSION_REQUIRED"}')
+      expect(JSON.stringify(error)).toBe(`{"name":"ConfidentialSwapError","reason":"CONFIDENTIAL_SESSION_REQUIRED","reauth":{"ownerId":"${EVM.accountId}","family":"evm"}}`)
       expect(JSON.stringify(protocol)).toBe('{"_account":{"disposed":false},' +
         `"_config":{"retryDelayMs":0,"baseUrl":"${OTHER_PROXY_URL}"},` +
         `"_client":{"baseUrl":"${OTHER_PROXY_URL}","timeoutMs":15000,"retries":2,"retryDelayMs":0},` +
@@ -1153,56 +1160,87 @@ describe('NearIntentsSwidgeProtocol', () => {
 
       const promise = protocol.getConfidentialBalances()
 
-      await expectSessionRequired(promise)
+      await expect(promise).rejects.toBeInstanceOf(ConfidentialSwapError)
+      await expect(promise).rejects.toMatchObject({
+        reason: 'CONFIDENTIAL_SESSION_REQUIRED',
+        message: 'There is no NEAR Confidential Balance session for this base url and API key. Nothing was sent.',
+        reauth: undefined
+      })
       expect(fetchMock).not.toHaveBeenCalled()
     })
 
-    test('should use the session until 30 seconds before it expires', async () => {
+    test('should use the session as stored until 5 minutes before it expires, with no refresh', async () => {
       const protocol = createProtocol(evmAccount())
       await protocol.authenticateConfidentialBalance()
-      jest.setSystemTime(NOW + 3_569_999)
+      fetchMock.mockClear()
+      jest.setSystemTime(NOW + 3_299_999)
 
       const balances = await protocol.getConfidentialBalances()
 
       expect(balances).toEqual(BALANCES)
+      expect(oneClickCalls()).toEqual([[BALANCES_URL, fetchInit('GET', { bearer: DUMMY_ACCESS_TOKEN })]])
     })
 
-    test('should throw a ConfidentialSwapError CONFIDENTIAL_SESSION_EXPIRED once the session expires, and drop it', async () => {
+    test('should throw a ConfidentialSwapError CONFIDENTIAL_SESSION_EXPIRED with reauth once the access and refresh tokens expire, drop the session, and send nothing', async () => {
       const protocol = createProtocol(evmAccount())
       await protocol.authenticateConfidentialBalance()
       fetchMock.mockClear()
-      jest.setSystemTime(NOW + 3_570_000)
+      signMock.mockClear()
+      jest.setSystemTime(NOW + REFRESH_LIFETIME_MS - 30_000)
 
       const promise = protocol.getConfidentialBalances()
 
       await expect(promise).rejects.toBeInstanceOf(ConfidentialSwapError)
       await expect(promise).rejects.toMatchObject({
         reason: 'CONFIDENTIAL_SESSION_EXPIRED',
-        message: 'The NEAR Confidential Balance session of this account has expired: call authenticateConfidentialBalance() again. Nothing was sent.'
+        message: 'The NEAR Confidential Balance session has expired and its refresh token too. Call ensureConfidentialSession() on the protocol of this account (one wallet signature, at a moment the app chooses) and try again. Nothing was sent.',
+        reauth: { ownerId: EVM.accountId, family: 'evm' }
       })
       await expectSessionRequired(protocol.getConfidentialBalances())
       expect(fetchMock).not.toHaveBeenCalled()
+      expect(signMock).not.toHaveBeenCalled()
     })
 
-    test('should throw a ConfidentialSwapError CONFIDENTIAL_SESSION_EXPIRED if 1Click refuses the token, and drop the session', async () => {
-      routeFetch(fetchMock, { balances: () => jsonResponse({ message: `Unauthorized ${DUMMY_ACCESS_TOKEN}` }, 401) })
+    test('should renew a token 1Click refuses (HTTP 401) once with the refresh token, without a signature, and read again', async () => {
+      let reads = 0
+      routeFetch(fetchMock, { balances: () => ++reads === 1 ? jsonResponse({ message: 'Unauthorized' }, 401) : loadFixture('confidential/balances.json') })
       const protocol = createProtocol(evmAccount())
       await protocol.authenticateConfidentialBalance()
+      fetchMock.mockClear()
+      signMock.mockClear()
+
+      const balances = await protocol.getConfidentialBalances()
+
+      expect(balances).toEqual(BALANCES)
+      expect(signMock).not.toHaveBeenCalled()
+      expect(oneClickCalls()).toEqual([
+        [BALANCES_URL, fetchInit('GET', { bearer: DUMMY_ACCESS_TOKEN })],
+        [REFRESH_URL, fetchInit('POST', { body: { refreshToken: DUMMY_REFRESH_TOKEN } })],
+        [BALANCES_URL, fetchInit('GET', { bearer: REFRESHED_ACCESS_TOKEN })]
+      ])
+    })
+
+    test('should throw a ConfidentialSwapError CONFIDENTIAL_SESSION_EXPIRED with reauth if 1Click refuses the renewed token too, and drop the session', async () => {
+      routeFetch(fetchMock, { balances: (_, url) => jsonResponse({ message: `Unauthorized ${url}` }, 401) })
+      const protocol = createProtocol(evmAccount())
+      await protocol.authenticateConfidentialBalance()
+      signMock.mockClear()
 
       const promise = protocol.getConfidentialBalances()
 
       await expect(promise).rejects.toBeInstanceOf(ConfidentialSwapError)
       await expect(promise).rejects.toMatchObject({
         reason: 'CONFIDENTIAL_SESSION_EXPIRED',
-        message: '1Click no longer accepts the NEAR Confidential Balance session of this account: call authenticateConfidentialBalance() again.',
+        message: '1Click no longer accepts the NEAR Confidential Balance session, even renewed. Call ensureConfidentialSession() on the protocol of this account (one wallet signature, at a moment the app chooses) and try again. The request was refused.',
+        reauth: { ownerId: EVM.accountId, family: 'evm' },
         method: 'GET',
         path: '/v0/account/balances',
         status: 401,
-        body: '{"message":"Unauthorized [redacted]"}',
-        apiMessage: 'Unauthorized [redacted]',
         cause: { reason: 'UNAUTHORIZED', status: 401 }
       })
       await expectSessionRequired(protocol.getConfidentialBalances())
+      expect(postedBodies(fetchMock, '/v0/auth/refresh')).toHaveLength(1)
+      expect(signMock).not.toHaveBeenCalled()
     })
 
     test('should throw a OneClickApiError without the token if 1Click keeps failing', async () => {

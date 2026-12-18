@@ -78,7 +78,7 @@ export const NearIntentsErrorReason: {
 export type NearIntentsErrorReason = (typeof NearIntentsErrorReason)[keyof typeof NearIntentsErrorReason]
 
 /** The path of a 1Click API endpoint the module calls. */
-export type OneClickApiPath = '/v0/tokens' | '/v0/quote' | '/v0/status' | '/v0/deposit/submit' | '/v0/auth/authenticate' | '/v0/account/balances' | '/v0/generate-intent' | '/v0/submit-intent'
+export type OneClickApiPath = '/v0/tokens' | '/v0/quote' | '/v0/status' | '/v0/deposit/submit' | '/v0/auth/authenticate' | '/v0/auth/refresh' | '/v0/account/balances' | '/v0/generate-intent' | '/v0/submit-intent'
 
 /**
  * The swidge a failed deposit send belongs to, set on the error swidge throws once the deposit

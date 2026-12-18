@@ -44,15 +44,21 @@ import {
   balanceErrorReason,
   copyApiDetails
 } from './errors.js'
-import { dropAllSessions, dropIfDisposed, dropSession, saveSession, sessionAccountOf } from './confidential-session.js'
+import { dropAllSessions, dropIfDisposed, dropSession, saveSession, shareSignIn } from './confidential-session.js'
 import { describeOwner, isOwnerAccount, notOwnerError } from './confidential-owner.js'
 import {
-  activeSessionToken,
+  MAX_MIN_VALIDITY_MS,
+  SESSION_RENEW_MARGIN_MS,
   getConfidentialOwner,
+  isSessionRefused,
+  liveSession,
   openConfidentialSession,
   openReadSession,
+  optionalSession,
   readBalancesWithSession,
   readConfidentialBalances,
+  sessionHolder,
+  signInError,
   validateConfidentialBalanceConfig
 } from './confidential-balance.js'
 import {
@@ -62,7 +68,7 @@ import {
   checkShieldSetup,
   getBalanceOwner,
   getShieldRecipient,
-  mapShieldRejection
+  sessionDemand
 } from './confidential-shield.js'
 import {
   buildSpendRequest,
@@ -275,6 +281,8 @@ import {
  */
 
 /** @typedef {import('./confidential-owner.js').ConfidentialOwnerRef} ConfidentialOwnerRef */
+/** @typedef {import('./confidential-balance.js').SessionHolder} SessionHolder */
+/** @typedef {import('./confidential-session.js').StoredSession} StoredSession */
 
 /**
  * The intents contract a NEAR Confidential Balance spend intent may name as its verifying
@@ -297,6 +305,29 @@ import {
  * @property {string} accountId - The owner id the session was opened for, as getConfidentialAccountId returns it.
  * @property {ConfidentialSigningStandard} standard - The signing standard the account signed the authentication payload with.
  * @property {number} expiresAt - Unix timestamp (seconds) at which the access token expires.
+ */
+
+/**
+ * The options of ensureConfidentialSession.
+ *
+ * @typedef {Object} EnsureConfidentialSessionOptions
+ * @property {number} [minValidityMs] - How long the access token must stay valid, in ms, an integer from 0 to 1800000; a token closer to its expiry is renewed (default: 300000, 5 minutes).
+ */
+
+/**
+ * A NEAR Confidential Balance session that ensureConfidentialSession made sure of.
+ *
+ * @typedef {Object} EnsuredConfidentialSession
+ * @property {string} accountId - The owner id of the session, as getConfidentialAccountId returns it.
+ * @property {number} expiresAt - Unix timestamp (seconds) at which the access token expires; 1Click renews it with the refresh token, without a signature, until the refresh token expires.
+ * @property {'cached' | 'refreshed' | 'signed'} obtained - How the session was had: 'cached' (valid long enough, no request), 'refreshed' (renewed with the refresh token, no signature) or 'signed' (a new sign-in, one wallet signature).
+ */
+
+/**
+ * The account that must sign in again, on a ConfidentialSwapError or a
+ * ConfidentialStatusUnavailableError: call ensureConfidentialSession() on the protocol bound to it.
+ *
+ * @typedef {import('./errors.js').ConfidentialReauth} ConfidentialReauth
  */
 
 /**
@@ -771,6 +802,13 @@ const DEFAULT_WAIT_INTERVAL_MS = 5_000
 /** The default timeout of waitForCompletion: 1 hour. */
 const DEFAULT_WAIT_TIMEOUT_MS = 60 * 60 * 1000
 
+/**
+ * How long the session must stay valid when a spend starts: 10 minutes, for the balance read,
+ * the live quote, the signature and the first status reads. A token closer to its expiry is
+ * renewed first, without a signature.
+ */
+const SPEND_SESSION_MS = 600_000
+
 /** How long waitForCompletion counts a 404 as pending by default: 2 minutes. */
 const DEFAULT_NOT_FOUND_GRACE_MS = 120_000
 
@@ -784,6 +822,9 @@ const TRANSIENT_REASONS = new Set([
   ProviderErrorReason.INTERNAL_SERVER_ERROR,
   NearIntentsErrorReason.RATE_LIMITED
 ])
+
+/** The reasons of a ConfidentialSwapError that ask for a new sign-in. */
+const SESSION_REASONS = new Set([ConfidentialSwapErrorReason.SESSION_REQUIRED, ConfidentialSwapErrorReason.SESSION_EXPIRED])
 
 /** Max. length of a deposit memo sent as a TON text comment. */
 const MAX_TON_COMMENT_LENGTH = 120
@@ -1587,6 +1628,11 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
         // A shield or spend has a status from its quote on (with the session): no grace for them.
         const notYetSeen = error instanceof NoSuchElementError && !(error instanceof ConfidentialStatusUnavailableError) && elapsed < notFoundGraceMs
         const transient = error instanceof OneClickApiError && TRANSIENT_REASONS.has(/** @type {string} */ (error.reason))
+        // No session without a signature: stop with the progress and the call that resumes.
+        if (error instanceof ConfidentialStatusUnavailableError && error.reauth !== undefined) {
+          error.progress = lastStatus
+          error.resume = { method: 'waitForCompletion', args: [id, options] }
+        }
         if (!notYetSeen && !transient) throw error
       }
 
@@ -1666,24 +1712,33 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     // API key (observed live, mainnet, 2026-12-17; not in the OpenAPI). The valid cached session
     // goes with it, like a balance read; a status read never signs a new one. An instance bound
     // to another account than 'confidentialBalance.owner' uses the owner's cached session, under
-    // the rules of a balance read.
+    // the rules of a balance read. A token near its expiry is renewed first, and a refused one
+    // (HTTP 401) once, with the refresh token: never a signature.
     const confidential = options.confidential === true || isConfidentialId(id)
-    const scope = this._client.sessionScope()
-    const session = confidential ? await this._statusSession() : undefined
-    const accessToken = session?.account !== undefined ? findOptional(() => activeSessionToken(session.account, scope)) : undefined
+    const holder = confidential ? await this._statusHolder() : undefined
+    let session = holder?.account !== undefined ? await optionalSession(holder) : undefined
 
     let response
-    try {
-      response = await this._client.getExecutionStatus(depositAddress, depositMemo, accessToken, signal)
-    } catch (error) {
-      if (session !== undefined) {
-        const unavailable = this._confidentialStatusError(id, error, accessToken !== undefined ? session.account : undefined, session.foreignOwner)
+    for (let renewed = false; response === undefined;) {
+      try {
+        response = await this._client.getExecutionStatus(depositAddress, depositMemo, session?.accessToken(), signal)
+      } catch (error) {
+        if (holder !== undefined && session !== undefined && !renewed && isSessionRefused(error)) {
+          renewed = true
+          session = await this._renewRefusedSession(holder, session)
+          if (session !== undefined) continue
+          throw /** @type {ConfidentialStatusUnavailableError} */ (await this._confidentialStatusError(id, error, true, holder))
+        }
+        if (holder !== undefined && session !== undefined && isSessionRefused(error)) {
+          dropSession(/** @type {IWalletAccountReadOnly} */ (holder.account), this._client.sessionScope(), session)
+        }
+        const unavailable = holder !== undefined ? await this._confidentialStatusError(id, error, session !== undefined, holder) : undefined
         if (unavailable) throw unavailable
+        if (error instanceof OneClickApiError && error.status === 404) {
+          throw copyApiDetails(new NoSuchElementError(`1Click has no swap for the deposit address '${depositAddress}'.`, { cause: error }), error)
+        }
+        throw error
       }
-      if (error instanceof OneClickApiError && error.status === 404) {
-        throw copyApiDetails(new NoSuchElementError(`1Click has no swap for the deposit address '${depositAddress}'.`, { cause: error }), error)
-      }
-      throw error
     }
 
     if (typeof response?.status !== 'string') {
@@ -1851,6 +1906,72 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
   }
 
   /**
+   * Makes sure the NEAR Confidential Balance session of the owner is valid for at least
+   * 'minValidityMs', signing at most once. Call it at a moment the app controls (opening the
+   * private balance or history screen, before a spend), and after an error with 'reauth'.
+   *
+   * - The session is valid long enough: returned as is, no request ('cached').
+   * - It can be renewed with its refresh token: renewed, no signature ('refreshed'; POST
+   *   /v0/auth/refresh, one renewal in flight per session).
+   * - Otherwise: one sign-in, one wallet signature ('signed'), as authenticateConfidentialBalance.
+   *
+   * An instance bound to another account than 'confidentialBalance.owner' never signs: it uses
+   * or renews the owner account's session of this process (same 'baseUrl' and 'apiKey'), else
+   * throws CONFIDENTIAL_NOT_OWNER naming the owner account, whose protocol must call this method.
+   * Tokens never leave the module.
+   *
+   * @example
+   * // Before showing the private balance:
+   * await protocol.ensureConfidentialSession()
+   * const balances = await protocol.getConfidentialBalances()
+   * @param {EnsureConfidentialSessionOptions} [options] - How long the session must stay valid (default: 5 minutes).
+   * @returns {Promise<EnsuredConfidentialSession>} The owner id, the expiry of the access token and how the session was had.
+   * @throws {ValueError} If 'minValidityMs' is not an integer from 0 to 1800000.
+   * @throws {ValueError} If 'confidentialBalance.cacheSession' is false: no session is kept to make sure of.
+   * @throws {ConfidentialSwapError} If 'confidentialBalance.owner' is set, the bound account is not that owner, and the owner account has no session of this process that can be renewed without a signature (reason CONFIDENTIAL_NOT_OWNER, naming the owner account; with 'reauth'). Nothing is signed.
+   * @throws {OneClickApiError} If the renewal fails with a 5xx, a timeout or a network error (retried once) or a malformed answer; the session is kept, nothing is signed. Try again later.
+   * @throws {AccountRequiredError} If a sign-in is needed and no account able to sign is bound.
+   * @throws {DisposalError} If the account has been disposed.
+   * @throws {UnsupportedOperationError} If a sign-in is needed and the account has no NEAR Confidential Balance signing standard.
+   * @throws {SwidgeError} If a wallet policy denies the signature (reason POLICY_VIOLATION).
+   * @throws {ProviderError} If the wallet fails to sign, or returns a signature in an unexpected format (reason INTENT_SIGN_FAILED).
+   * @throws {ProviderError} If 'confidentialBalance.nonceSalt' is not set and the current salt of intents.near cannot be read (reason NONCE_SALT_READ_FAILED); nothing is signed.
+   * @throws {ConfidentialSwapError} If 1Click refuses the signed payload (reason CONFIDENTIAL_AUTH_REJECTED).
+   */
+  async ensureConfidentialSession (options = {}) {
+    const { minValidityMs = SESSION_RENEW_MARGIN_MS } = options
+    if (!(Number.isSafeInteger(minValidityMs) && minValidityMs >= 0 && minValidityMs <= MAX_MIN_VALIDITY_MS)) {
+      throw new ValueError(`The 'minValidityMs' option must be an integer from 0 to ${MAX_MIN_VALIDITY_MS} (ms).`)
+    }
+    if (this._config.confidentialBalance?.cacheSession === false) {
+      throw new ValueError("ensureConfidentialSession() needs 'confidentialBalance.cacheSession' true: with false, no session is kept, and every balance read signs its own.")
+    }
+    if (this._account !== undefined && dropIfDisposed(this._account)) {
+      throw new DisposalError('The account has been disposed; its NEAR Confidential Balance session was dropped. Nothing was signed.')
+    }
+
+    const foreignOwner = await this._foreignOwner()
+    const holder = { ...sessionHolder(this._account, this._client, foreignOwner), minValidityMs, strict: true }
+    try {
+      const { session, obtained } = await liveSession(holder)
+      return { accountId: session.accountId, expiresAt: Math.floor(session.expiresAtMs / MS_PER_SECOND), obtained }
+    } catch (error) {
+      if (!(error instanceof ConfidentialSwapError)) throw error
+      if (foreignOwner !== undefined) {
+        const notOwner = notOwnerError(foreignOwner)
+        notOwner.reauth = error.reauth
+        throw notOwner
+      }
+    }
+
+    // One sign-in for all concurrent callers of this account and scope. Without an account, the
+    // sign-in throws its AccountRequiredError.
+    const signIn = () => this.authenticateConfidentialBalance()
+    const session = this._account === undefined ? await signIn() : await shareSignIn(this._account, this._client.sessionScope(), signIn)
+    return { accountId: session.accountId, expiresAt: session.expiresAt, obtained: 'signed' }
+  }
+
+  /**
    * Retrieves the NEAR Confidential Balance of the bound account (GET /v0/account/balances), read
    * fresh on every call and never cached. Only entries with source 'private' are returned.
    *
@@ -1974,6 +2095,12 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
         if (seen.settled) return this._settlementOutcome('SETTLED', last, result)
       } catch (error) {
         if (signal?.aborted) throw aborted()
+        // No session without a signature (a wait never signs): stop with the progress and the
+        // call that resumes.
+        if (error instanceof ConfidentialSwapError && SESSION_REASONS.has(/** @type {string} */ (error.reason))) {
+          error.progress = last
+          error.resume = { method: 'waitForConfidentialSettlement', args: [result, { ...options, before }] }
+        }
         if (!(error instanceof OneClickApiError && TRANSIENT_REASONS.has(/** @type {string} */ (error.reason)))) throw error
         lastError = error
       }
@@ -2124,37 +2251,58 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
 
   /**
    * Maps a failed status request of a shield or spend to a ConfidentialStatusUnavailableError:
-   * a 404, or, with the owner's session, a 401 (the session is dropped) or a 403.
+   * a 404, or, with the owner's session, a 401 (the session was renewed once and is dropped) or a
+   * 403. When no session can be had without a signature, the error carries 'reauth'.
    *
    * @private
    * @param {string} id - The swidge id of the shield or spend.
    * @param {unknown} error - The error of the status request.
-   * @param {IWalletAccountReadOnly | undefined} sessionAccount - The account whose session went with the request, if one did.
-   * @param {ConfidentialOwnerRef | undefined} foreignOwner - The configured owner, if the bound account is not it.
-   * @returns {ConfidentialStatusUnavailableError | undefined} The error to throw, or undefined if the error is not one of these.
+   * @param {boolean} sessionSent - True if the owner's session went with the request.
+   * @param {SessionHolder} holder - The session holder of the status request.
+   * @returns {Promise<ConfidentialStatusUnavailableError | undefined>} The error to throw, or undefined if the error is not one of these.
    */
-  _confidentialStatusError (id, error, sessionAccount, foreignOwner) {
+  async _confidentialStatusError (id, error, sessionSent, holder) {
     if (!(error instanceof OneClickApiError)) return undefined
 
-    const sessionSent = sessionAccount !== undefined
+    const foreignOwner = holder.foreignOwner
     const confirm = 'confirm it with waitForConfidentialSettlement(), which reads the balance'
-    const owner = foreignOwner !== undefined ? `the owner of this private balance, ${describeOwner(foreignOwner)},` : 'this account'
-    const signIn = foreignOwner !== undefined ? 'call authenticateConfidentialBalance() on the protocol of that account' : 'sign the owner in with authenticateConfidentialBalance()'
+    const owner = foreignOwner !== undefined ? `the owner of this private balance, ${describeOwner(foreignOwner)}` : 'this account'
+    const signIn = foreignOwner !== undefined
+      ? 'call ensureConfidentialSession() on the protocol of that account (one wallet signature, at a moment the app chooses)'
+      : 'call ensureConfidentialSession() (one wallet signature, at a moment the app chooses)'
     let message
+    let reauth
     if (error.status === 404 && !sessionSent) {
-      message = `1Click shows the status of the NEAR Confidential Balance operation '${id}' only with its owner's session, and ${owner} has none for this 'baseUrl' and 'apiKey': ${signIn} and ask again, or ${confirm}.`
+      reauth = await holder.reauth()
+      const action = reauth !== undefined ? `${signIn} and ask again, or ` : ''
+      message = `1Click shows the status of the NEAR Confidential Balance operation '${id}' only with its owner's session, and ${foreignOwner !== undefined ? `${owner},` : owner} has none for this 'baseUrl' and 'apiKey' that can be had without a signature: ${action}${confirm}.`
     } else if (sessionSent && (error.status === 404 || error.status === 403)) {
       message = `1Click has no status for the NEAR Confidential Balance operation '${id}' with this owner's session: ${confirm}.`
     } else if (sessionSent && error.status === 401) {
-      dropSession(sessionAccount, this._client.sessionScope())
-      message = foreignOwner !== undefined
-        ? `1Click no longer accepts the NEAR Confidential Balance session of the owner of this private balance, ${describeOwner(foreignOwner)}: call authenticateConfidentialBalance() on the protocol of that account and ask for the status of '${id}' again, or ${confirm}.`
-        : `1Click no longer accepts the NEAR Confidential Balance session of this account: call authenticateConfidentialBalance() again and ask for the status of '${id}' again, or ${confirm}.`
+      reauth = await holder.reauth()
+      message = `1Click no longer accepts the NEAR Confidential Balance session of ${owner}, and it could not be renewed without a signature: ${signIn} and ask for the status of '${id}' again, or ${confirm}.`
     } else {
       return undefined
     }
 
-    return copyApiDetails(new ConfidentialStatusUnavailableError(message, { id, sessionSent, cause: error }), error)
+    return copyApiDetails(new ConfidentialStatusUnavailableError(message, { id, sessionSent, cause: error, reauth }), error)
+  }
+
+  /**
+   * Renews a session 1Click refused (HTTP 401) once, without a signature (see liveSession).
+   *
+   * @private
+   * @param {SessionHolder} holder - The session holder of the request.
+   * @param {StoredSession} session - The refused session.
+   * @returns {Promise<StoredSession | undefined>} The renewed session, or undefined if it cannot be renewed (it is dropped).
+   */
+  async _renewRefusedSession (holder, session) {
+    try {
+      return (await liveSession(holder, session)).session
+    } catch (error) {
+      if (error instanceof ConfidentialSwapError) return undefined
+      throw error
+    }
   }
 
   /**
@@ -2242,33 +2390,18 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
   }
 
   /**
-   * Returns the account whose session a shield or spend quote may carry: the bound account, or the
-   * account of the configured owner if the bound account is not it (undefined if that owner has
-   * opened no session in this process).
+   * Returns the session holder a shield or spend quote, or the status request of a shield or
+   * spend, may use, under the rules of a balance read: the bound account; or, if the bound account
+   * is not the configured owner, the owner's account through the owner-id index. With
+   * 'cacheSession' false, no session is kept: none (and no 'reauth'). Signs nothing.
    *
    * @private
-   * @returns {Promise<IWalletAccountReadOnly | undefined>} The account, if any.
+   * @returns {Promise<SessionHolder>} The holder.
    */
-  async _sessionAccount () {
-    const foreignOwner = await this._foreignOwner()
-    if (foreignOwner === undefined) return this._account
-    return findOptional(() => sessionAccountOf(foreignOwner.accountId))
-  }
-
-  /**
-   * Returns the account whose cached session the status request of a shield or spend may carry,
-   * under the rules of a balance read: the bound account; or, if the bound account is not the
-   * configured owner, the owner's account through the owner-id index (none with 'cacheSession'
-   * false). The session scope is checked when the token is read. Signs nothing.
-   *
-   * @private
-   * @returns {Promise<{ account: IWalletAccountReadOnly | undefined, foreignOwner: ConfidentialOwnerRef | undefined }>} The account, if any, and the configured owner if the bound account is not it.
-   */
-  async _statusSession () {
-    const foreignOwner = await this._foreignOwner()
-    if (foreignOwner === undefined) return { account: this._account, foreignOwner }
-    if (this._config.confidentialBalance?.cacheSession === false) return { account: undefined, foreignOwner }
-    return { account: findOptional(() => sessionAccountOf(foreignOwner.accountId)), foreignOwner }
+  async _statusHolder () {
+    const holder = sessionHolder(this._account, this._client, await this._foreignOwner())
+    if (this._config.confidentialBalance?.cacheSession === false) return { ...holder, account: undefined, reauth: async () => undefined }
+    return holder
   }
 
   /**
@@ -2442,7 +2575,10 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     // A live quote creates a deposit address: read the balance fresh, and stop first if it
     // cannot cover the input. A max. spend takes the whole balance of the token from this read;
     // an exact-out spend needs some of it now, and the quoted input below.
-    const { entries, accessToken } = await readBalancesWithSession(this._confidentialRequest('swidge'))
+    // The session must cover the whole spend: a token closer to its expiry is renewed first,
+    // without a signature, or the spend stops here with nothing quoted or signed.
+    const cached = this._config.confidentialBalance?.cacheSession !== false
+    const { entries, accessToken } = await readBalancesWithSession({ ...this._confidentialRequest('swidge'), minValidityMs: cached ? SPEND_SESSION_MS : undefined })
     const originToken = plan.tokens.originToken
     let amount = plan.amount
     if (amount === undefined) amount = requirePrivateBalance(entries, originToken)
@@ -2450,7 +2586,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
     else checkPrivateBalance(entries, originToken, amount)
 
     const { request, context } = plan.build(amount)
-    const response = await this._requestQuote(request, context, accessToken)
+    const response = await this._requestQuote(request, context, cached ? undefined : accessToken)
     const receivedAt = Date.now()
     const quote = response.quote
 
@@ -2469,6 +2605,12 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
 
     const fees = buildFees(account, context, response, undefined, this._appFees)
     checkFeeCaps(caps, fees, context, amountIn)
+
+    // Before generate-intent: the session still covers the tracking of the spend (renewed without
+    // a signature if needed), or the spend stops with nothing signed.
+    if (cached) {
+      await liveSession({ ...sessionHolder(account, this._client, undefined), minValidityMs: SESSION_RENEW_MARGIN_MS, strict: true, outcome: 'Nothing was signed; the live quote is not used (get a new one after the sign-in).' })
+    }
 
     // One quote, one signed intent: mark the deposit address used before anything is signed.
     if (!markDepositUsed(depositAddress, Date.parse(/** @type {string} */ (quote.deadline)))) {
@@ -2773,34 +2915,50 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * Requests a quote from the quote provider, if one is configured, or the 1Click API, and
    * verifies the response against the request. A shield or spend quote (never sent to a quote
    * provider) carries a NEAR Confidential Balance session token: the given one, else the
-   * account's, if it has a valid one.
+   * account's, if one can be had without a signature (renewed with the refresh token near its
+   * expiry).
+   *
+   * If 1Click refuses the session of a dry quote, the session is renewed once (no signature) and
+   * the dry quote asked once more. A live quote is never sent twice (each opens a deposit
+   * address): the session is renewed for the next attempt, and the sign-in error thrown.
    *
    * @private
    * @param {OneClickQuoteRequest} request - The body to send to POST /v0/quote, and to verify the response against.
    * @param {QuoteContext} context - The resolved chains and tokens of the request.
-   * @param {string} [sessionToken] - The access token to send with a shield or spend quote (default: the account's valid session token, if any).
+   * @param {string} [sessionToken] - The access token to send with a shield or spend quote, for a spend with 'cacheSession' false (default: the account's usable session, if any).
    * @returns {Promise<OneClickQuoteResponse>} The quote response, once its signature, echoed request and amounts are verified.
    */
   async _requestQuote (request, context, sessionToken) {
     let response
 
     if (request.recipientType === CONFIDENTIAL_INTENTS_TYPE || request.depositType === CONFIDENTIAL_INTENTS_TYPE) {
-      // The session is optional for a shield quote and a spend preview: without a valid one, the
+      // The session is optional for a shield quote and a spend preview: without a usable one, the
       // quote has no Bearer.
-      const scope = this._client.sessionScope()
-      const sessionAccount = sessionToken === undefined ? await this._sessionAccount() : this._account
-      const accessToken = sessionToken ?? findOptional(() => activeSessionToken(sessionAccount, scope))
-      try {
-        response = await this._client.getQuote(request, accessToken)
-      } catch (error) {
-        const sessionError = mapShieldRejection(error, accessToken !== undefined)
-        if (sessionError) {
-          // 1Click did not accept the token: drop it, so the account signs in again.
-          if (accessToken !== undefined) dropSession(/** @type {IWalletAccountReadOnly} */ (sessionAccount), scope)
-          throw sessionError
+      const holder = await this._statusHolder()
+      let session = sessionToken === undefined && holder.account !== undefined ? await optionalSession(holder) : undefined
+      let accessToken = sessionToken ?? session?.accessToken()
+      for (let renewed = false; response === undefined;) {
+        try {
+          response = await this._client.getQuote(request, accessToken)
+        } catch (error) {
+          const problem = sessionDemand(error, accessToken !== undefined)
+          if (problem === undefined) {
+            if (error instanceof OneClickRequestError) throw mapQuoteRejection(error, request, context)
+            throw error
+          }
+          if (session !== undefined && !renewed) {
+            renewed = true
+            session = await this._renewRefusedSession(holder, session)
+            if (session !== undefined && request.dry) {
+              accessToken = session.accessToken()
+              continue
+            }
+          } else if (session !== undefined) {
+            dropSession(/** @type {IWalletAccountReadOnly} */ (holder.account), this._client.sessionScope(), session)
+          }
+          const outcome = request.dry ? 'Nothing was sent.' : 'Nothing was signed or sent, and the live quote was not asked again (each one opens a deposit address).'
+          throw await signInError(sessionToken === undefined ? holder : { ...holder, reauth: async () => undefined }, accessToken !== undefined, problem, outcome, error)
         }
-        if (error instanceof OneClickRequestError) throw mapQuoteRejection(error, request, context)
-        throw error
       }
     } else if (this._config.quoteProvider !== undefined) {
       try {

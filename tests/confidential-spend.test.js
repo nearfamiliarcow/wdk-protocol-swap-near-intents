@@ -59,6 +59,7 @@ import {
   REQUEST_DEADLINE,
   TEST_SIGNING_PUBLIC_KEY,
   balanceReads,
+  REFRESHED_ACCESS_TOKEN,
   fetchInit,
   DUMMY_SPEND_QUOTE_DEADLINE,
   generateIntentResponse,
@@ -219,8 +220,12 @@ const URL_OF = {
   quote: `${DUMMY_PROXY_URL}/v0/quote`,
   balances: `${DUMMY_PROXY_URL}/v0/account/balances`,
   generate: `${DUMMY_PROXY_URL}/v0/generate-intent`,
-  submit: `${DUMMY_PROXY_URL}/v0/submit-intent`
+  submit: `${DUMMY_PROXY_URL}/v0/submit-intent`,
+  refresh: `${DUMMY_PROXY_URL}/v0/auth/refresh`
 }
+
+/** What a sign-in error of the bound account says to do. */
+const ENSURE_HINT = ' Call ensureConfidentialSession() on the protocol of this account (one wallet signature, at a moment the app chooses) and try again.'
 
 const PROTOCOL_FEE = { type: 'protocol', amount: 5_300n, token: ARB_USDC_ASSET, chain: 'arb', included: true, description: '1Click withdrawal fee.' }
 
@@ -463,7 +468,7 @@ describe('NearIntentsSwidgeProtocol', () => {
       await expectRejection(protocol.quoteSwidge(WITHDRAW), ConfidentialSwapError, {
         reason: 'CONFIDENTIAL_SESSION_REQUIRED',
         status: 401,
-        message: '1Click requires a session for this account: call authenticateConfidentialBalance() first, then quote again (User authentication is required for confidential intent quotes). Nothing was sent.'
+        message: `1Click requires a NEAR Confidential Balance session for this quote (User authentication is required for confidential intent quotes).${ENSURE_HINT} Nothing was sent.`
       })
     })
 
@@ -1189,33 +1194,75 @@ describe('NearIntentsSwidgeProtocol', () => {
 
         await expectRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, {
           reason: 'CONFIDENTIAL_SESSION_REQUIRED',
-          message: 'This account has no NEAR Confidential Balance session: call authenticateConfidentialBalance() first. Nothing was sent.'
+          message: `There is no NEAR Confidential Balance session for this base url and API key.${ENSURE_HINT} Nothing was sent.`,
+          reauth: { ownerId: EVM.accountId, family: 'evm' }
         })
         expect(fetchedUrls()).toEqual([URL_OF.tokens])
+        expect(signMock).not.toHaveBeenCalled()
       })
 
-      test("should throw a ConfidentialSwapError 'CONFIDENTIAL_SESSION_EXPIRED' for a session that expires within 30 seconds", async () => {
+      test('should renew a session that does not cover the whole spend (10 minutes) before the balance read, without a signature', async () => {
         // A fetch of its own: the token list it caches at the later time stays out of the other tests.
         const protocol = createProtocol(await signedInOwner(), { fetch: (url, init) => fetchMock(url, init) })
+        signMock.mockClear()
+        jest.setSystemTime(NOW + 3_000_001)
+
+        await protocol.swidge(WITHDRAW)
+
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.refresh, URL_OF.balances, URL_OF.quote, URL_OF.generate, URL_OF.submit])
+        expect(fetchMock).toHaveBeenNthCalledWith(3, URL_OF.balances, fetchInit('GET', { bearer: REFRESHED_ACCESS_TOKEN }))
+        // The one signature is the spend's.
+        expect(signMock).toHaveBeenCalledTimes(1)
+      })
+
+      test("should throw a ConfidentialSwapError 'CONFIDENTIAL_SESSION_EXPIRED' with reauth before the balance read if the session cannot be renewed, with nothing quoted or signed", async () => {
+        routeSpend({ refresh: () => jsonResponse({ message: 'Invalid or expired refresh token' }, 401) })
+        const protocol = createProtocol(await signedInOwner(), { fetch: (url, init) => fetchMock(url, init) })
+        signMock.mockClear()
         jest.setSystemTime(NOW + 3_600_000 - 29_000)
 
         await expectRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, {
           reason: 'CONFIDENTIAL_SESSION_EXPIRED',
-          message: 'The NEAR Confidential Balance session of this account has expired: call authenticateConfidentialBalance() again. Nothing was sent.'
+          message: `1Click refused to renew the NEAR Confidential Balance session (HTTP 401).${ENSURE_HINT} Nothing was sent.`,
+          reauth: { ownerId: EVM.accountId, family: 'evm' }
         })
-        expect(fetchedUrls()).toEqual([URL_OF.tokens])
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.refresh])
+        expect(signMock).not.toHaveBeenCalled()
       })
 
-      test("should throw a ConfidentialSwapError 'CONFIDENTIAL_SESSION_EXPIRED' if 1Click no longer accepts the session", async () => {
+      test('should stop before generate-intent, with nothing signed, if the session no longer covers the spend and cannot be renewed', async () => {
+        const start = NOW + 3_000_000
+        routeSpend({
+          // The live quote takes long enough for the session to near its expiry.
+          quote: (request) => { jest.setSystemTime(start + 400_000); return spendQuote(request) },
+          refresh: () => jsonResponse({ message: 'Invalid or expired refresh token' }, 401)
+        })
+        const protocol = createProtocol(await signedInOwner(), { fetch: (url, init) => fetchMock(url, init) })
+        signMock.mockClear()
+        jest.setSystemTime(start)
+
+        await expectRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, {
+          reason: 'CONFIDENTIAL_SESSION_EXPIRED',
+          message: `1Click refused to renew the NEAR Confidential Balance session (HTTP 401).${ENSURE_HINT} Nothing was signed; the live quote is not used (get a new one after the sign-in).`,
+          reauth: { ownerId: EVM.accountId, family: 'evm' }
+        })
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.refresh])
+        expect(signMock).not.toHaveBeenCalled()
+      })
+
+      test("should renew the session once if 1Click refuses it on the balance read, and throw 'CONFIDENTIAL_SESSION_EXPIRED' with reauth if it refuses the renewed one too, with nothing quoted or signed", async () => {
         routeSpend({ balances: () => jsonResponse({ message: 'dummy-unauthorized' }, 401) })
         const protocol = createProtocol(await signedInOwner())
+        signMock.mockClear()
 
         await expectRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, {
           reason: 'CONFIDENTIAL_SESSION_EXPIRED',
           status: 401,
-          message: '1Click no longer accepts the NEAR Confidential Balance session of this account: call authenticateConfidentialBalance() again.'
+          message: `1Click no longer accepts the NEAR Confidential Balance session, even renewed.${ENSURE_HINT} The request was refused.`,
+          reauth: { ownerId: EVM.accountId, family: 'evm' }
         })
-        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances])
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.refresh, URL_OF.balances])
+        expect(signMock).not.toHaveBeenCalled()
       })
 
       test("should throw a ConfidentialSwapError 'CONFIDENTIAL_AUTH_REJECTED' if 1Click refuses the sign-in of the balance read, with 'cacheSession' false", async () => {
@@ -1362,19 +1409,25 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote])
       })
 
-      test("should throw a ConfidentialSwapError 'CONFIDENTIAL_SESSION_REQUIRED' and drop the session if 1Click refuses its token on the live quote", async () => {
+      test("should never ask the live quote again if 1Click refuses its token: renew the session for the next attempt (no signature) and throw 'CONFIDENTIAL_SESSION_EXPIRED' with reauth", async () => {
         routeSpend({ quote: () => jsonResponse({ message: 'User authentication is required for confidential intent quotes' }, 401) })
         const account = await signedInOwner()
         const protocol = createProtocol(account)
+        signMock.mockClear()
 
         await expectRejection(protocol.swidge(WITHDRAW), ConfidentialSwapError, {
-          reason: 'CONFIDENTIAL_SESSION_REQUIRED',
-          message: '1Click did not accept the session of this account: call authenticateConfidentialBalance() again, then quote again (User authentication is required for confidential intent quotes). Nothing was sent.'
+          reason: 'CONFIDENTIAL_SESSION_EXPIRED',
+          message: `1Click did not accept the NEAR Confidential Balance session for this quote (User authentication is required for confidential intent quotes).${ENSURE_HINT} Nothing was signed or sent, and the live quote was not asked again (each one opens a deposit address).`,
+          reauth: { ownerId: EVM.accountId, family: 'evm' }
         })
-        await expectRejection(protocol.getConfidentialBalances(), ConfidentialSwapError, {
-          reason: 'CONFIDENTIAL_SESSION_REQUIRED',
-          message: 'This account has no NEAR Confidential Balance session: call authenticateConfidentialBalance() first. Nothing was sent.'
-        })
+        expect(fetchedUrls()).toEqual([URL_OF.tokens, URL_OF.balances, URL_OF.quote, URL_OF.refresh])
+        expect(signMock).not.toHaveBeenCalled()
+        // The renewed session reads the balance at once, without a signature.
+        fetchMock.mockClear()
+        routeSpend()
+        await protocol.getConfidentialBalances()
+        expect(fetchMock).toHaveBeenCalledWith(URL_OF.balances, fetchInit('GET', { bearer: REFRESHED_ACCESS_TOKEN }))
+        expect(signMock).not.toHaveBeenCalled()
       })
 
       test('should not retry the live quote on a server error', async () => {
