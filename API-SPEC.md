@@ -965,7 +965,7 @@ Supported range: `@tetherto/wdk-wallet` `^1.0.0-beta.28`. A single installed cop
 
 ## 10. Known limitations visible to callers
 
-- No testnet. 1Click has no testnet and cannot run on a fork; every quote and swidge is mainnet.
+- No testnet. NEAR Intents and 1Click have no testnet, and a fork cannot run the 1Click relay; every quote and swidge is mainnet. Live tests run on mainnet with small amounts from a separate harness (README, "Live tests on mainnet (waiver of WDK M18)"); the package tests use fakes only.
 - Bitcoin quote signatures: a known upstream issue, being fixed by 1Click. Quotes with Bitcoin on either side currently fail signature verification, so the module refuses them with `QuoteVerificationError` (`INVALID_SIGNATURE`) before anything is sent. No Bitcoin-specific exception exists or is planned; quotes will pass once 1Click's signatures verify.
 - Deprecated `(DEPRECATED)` HOT-bridge native assets fail signature verification; `'native'` always resolves to the current asset, and the error names the replacement asset id.
 - The quote signature does not cover `confidentiality` or `appFees`. The module checks them against the echoed request instead, so a `quoteProvider` or proxy is trusted for those two fields.
@@ -976,12 +976,12 @@ Supported range: `@tetherto/wdk-wallet` `^1.0.0-beta.28`. A single installed cop
 - A token max. send keeps no gas reserve; the native balance must cover the gas.
 - Quote age counts from the signed `timestamp`: a device clock more than about 2 minutes ahead causes `QUOTE_STALE`.
 - Address checks: EVM addresses are not EIP-55 checked; Bitcoin is mainnet only; Aptos needs the long form.
-- Not supported: limit orders, reusable deposit addresses, a private send to another owner's NEAR Confidential Balance, exact-out and max. spends from it, moving it to the public NEAR Intents balance (section 11.9), `ANY_INPUT`, NEAR Intents accounts as recipient or refund address.
+- Not supported: limit orders, reusable deposit addresses, `FLEX_INPUT` spends and a max. spend on `quoteSwidge`, a swap into another owner's NEAR Confidential Balance, shielding into another owner's balance, moving it to the public NEAR Intents balance (section 11.9), `ANY_INPUT`, NEAR Intents accounts as recipient or refund address.
 - Confidentiality covers settlement inside NEAR Intents only: the deposit and the payout are public on-chain transactions and can often be linked.
 
-## 11. NEAR Confidential Balance (experimental)
+## 11. NEAR Confidential Balance
 
-A NEAR Confidential Balance is a balance held inside NEAR Intents for one owner, read and spent through 1Click. This release adds the owner id, the sign-in session, the balance read, funding it (shield: the `toConfidentialBalance` option of `quoteSwidge` and `swidge`, and `createShieldDeposit`), and spending from it (the `fromConfidentialBalance` option: withdraw to any wallet and chain, and private swap inside the balance; sections 11.10 and 11.11). A private send to another owner is a later addition.
+A NEAR Confidential Balance is a balance held inside NEAR Intents for one owner, read and spent through 1Click. This release adds the owner id, the sign-in session, the balance read, funding it (shield: the `toConfidentialBalance` option of `quoteSwidge` and `swidge`, and `createShieldDeposit`), and spending from it (the `fromConfidentialBalance` option: withdraw to any wallet and chain, private swap inside the balance, and private send to another owner id; sections 11.10 and 11.11). What ran on mainnet and what did not is in section 11.9.
 
 ### 11.1 One host account per instance (WDK rule M8)
 
@@ -1244,7 +1244,7 @@ Returns: `Promise<ShieldDeposit>`, the deposit to pay.
 | `nearRpcUrl` | `string \| string[]` | `['https://rpc.fastnear.com', 'https://rpc.mainnet.near.org']` | The NEAR RPC the salt is read from: an https url without credentials, or a list of 1 to 5 such urls tried in order (11.2), else `ValueError`. |
 | `cacheSession` | `boolean` | `true` | `true` keeps the access token per account, base url and API key until it expires; `false` keeps none and signs a new session for every balance read. |
 | `maxIntentLifetimeMs` | `number` | `345600000` (96 h) | The longest time from now to the deadline of a spend intent the account signs, in ms; a later deadline is refused (11.11). An integer from 1 to 345600000, else `ValueError`. Seen on mainnet (2026-12-17): the quote deadline of a spend is the requested deadline plus 72 hours, and the intent deadline equals the quote deadline. 96 hours is the maximum the NEAR Intents docs give for 1Click's generated payloads. A lower value refuses every spend whose intent 1Click dates further out. |
-| `verifyingContracts` | `ConfidentialVerifyingContract[]` | `['intents.near', 'intents.far']` | The verifying contracts a spend intent may name (11.11). A non-empty list of `'intents.near'` and `'intents.far'` (the type allows only these; an empty list throws `ValueError`). Set one to pin it; the default is pinned once the first signed spend on mainnet (live test L4) shows which one 1Click uses. |
+| `verifyingContracts` | `ConfidentialVerifyingContract[]` | `['intents.near', 'intents.far']` | The verifying contracts a spend intent may name (11.11). A non-empty list of `'intents.near'` and `'intents.far'` (the type allows only these; an empty list throws `ValueError`). Set one to pin it. The spend intent inspected on mainnet (T4, 2026-12-17) named `intents.far`; the default still accepts both. |
 | `owner` | `ConfidentialOwnerRef` | none: the bound account is the owner | The one owner of the wallet's balance, as `resolveConfidentialOwner` returns it; the same value on every chain (11.1.1). Format checked in the constructor, else `ValueError`. |
 
 `ConfidentialVerifyingContract`: `'intents.near' | 'intents.far'`.
@@ -1415,12 +1415,12 @@ What is public: the deposit on the source chain (sender, amount, time), and the 
 
 ### 11.9 Limitations
 
-- Experimental: only partly run against live 1Click (mainnet tests from 2026-12-17; no spend signed yet). The payload, nonce and signature formats follow the 1Click OpenAPI and the NEAR Intents SDK; live tests will confirm them.
+- Live runs (separate harness, small amounts, mainnet; runs T0 to T25 on 2026-12-17 and C1 to C7 on 2026-12-18): spends, swaps, withdraws and private sends, shields from Solana and Base, the one owner per wallet (11.1.1), the owner lock with discovery (11.1.2), the 1Click status of shields and spends with the owner's session (11.16), and `waitForConfidentialSettlement`. Not run live yet: Bitcoin (dry quotes only), gasless and Tron owners, refunds and the session refresh and re-login path (11.2.1, 11.2.2; both being tested now), and shields from other chains.
 - Spends in this release: withdraw (`DESTINATION_CHAIN`), private swap into the own balance and private send to another owner id (`CONFIDENTIAL_INTENTS`), exact-in, exact-out, and on `swidge` a max. spend. Not supported: `FLEX_INPUT` spends, a max. spend on `quoteSwidge`, a swap into another owner's balance (a private send keeps the token), moving the balance to the public NEAR Intents balance (`INTENTS`, section 11.14), and shielding into another owner's balance.
-- Spend: no live spend has been signed yet. The intent shape the verifier accepts is the one the near.com app checks before it signs; the verifying contract is accepted as `intents.near` or `intents.far` (or the `verifyingContracts` setting) until the first signed spend on mainnet (live test L4) shows which one 1Click uses, then the default is pinned. The first live spend attempt (2026-12-17, refused before signing) showed 1Click's intent deadline: the requested deadline plus 72 hours, so the intent deadline cap is 96 hours (11.11). A spend quote with a deposit memo is refused.
+- Spend: live spends ran on mainnet (above). The intent shape the verifier accepts is the one the near.com app checks before it signs; the verifying contract is accepted as `intents.near` or `intents.far` by default (or the `verifyingContracts` setting). The spend intent inspected on mainnet (T4, 2026-12-17) named `intents.far`; the default is unchanged, and `verifyingContracts: ['intents.far']` pins it. The first live spend attempt (2026-12-17, refused before signing) showed 1Click's intent deadline: the requested deadline plus 72 hours, so the intent deadline cap is 96 hours (11.11). A spend quote with a deposit memo is refused.
 - The spend lock is per process. Two processes or devices of the same owner can still spend at the same time; the intents contract then refuses the one the balance does not cover.
 - Shield: the need for the session token on a shield quote, and the assets 1Click shields, are not confirmed. A refused asset is `OneClickRequestError`.
-- Gasless and gas-free variants of the EVM, Solana and Tron wallets are not tested as owners. A wrapper class must keep the `WalletAccountEvm`, `WalletAccountSolana` or `WalletAccountTron` name prefix.
+- Gasless owners and Tron owners have not run on mainnet (gasless variants were checked in the published wallet code only, DESIGN-OWNER). A wrapper class must keep the `WalletAccountEvm`, `WalletAccountSolana` or `WalletAccountTron` name prefix.
 - Confidential, not anonymous: the owner id is the account's public address, and the transfers into and out of the balance are public on their chains.
 
 ### 11.10 Spend: withdraw, private swap and private send
