@@ -34,8 +34,11 @@ jobs:
       - name: Run unit tests
         run: npm test
 
-      - name: Run the Bare runtime smoke test
+      - name: Run the Bare runtime tests (smoke, global fetch)
         run: npm run test:bare
+
+      - name: Run the main flow from the packed Bare entry
+        run: npm run test:bare-packed
 
       - name: Check the hand-written types
         run: npm run check:types
