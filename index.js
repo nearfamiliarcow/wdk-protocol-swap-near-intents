@@ -93,6 +93,9 @@
 /** @typedef {import('./src/confidential-owner.js').ConfidentialOwnerChoice} ConfidentialOwnerChoice */
 /** @typedef {import('./src/confidential-owner.js').ConfidentialOwnerWallet} ConfidentialOwnerWallet */
 /** @typedef {import('./src/confidential-owner.js').ResolveConfidentialOwnerOptions} ResolveConfidentialOwnerOptions */
+/** @typedef {import('./src/confidential-owner.js').ResolvedConfidentialOwner} ResolvedConfidentialOwner */
+/** @typedef {import('./src/confidential-owner.js').ConfidentialOwnerRecord} ConfidentialOwnerRecord */
+/** @typedef {import('./src/confidential-owner.js').ConfidentialOwnerBalance} ConfidentialOwnerBalance */
 
 /** @typedef {import('./src/errors.js').DepositErrorDetails} DepositErrorDetails */
 /** @typedef {import('./src/errors.js').IntentErrorDetails} IntentErrorDetails */
@@ -150,4 +153,4 @@ export { DEFAULT_QUOTE_SIGNING_PUBLIC_KEY, verifyQuoteSignature } from './src/qu
 
 export { isValidAddress } from './src/addresses.js'
 
-export { resolveConfidentialOwner } from './src/confidential-owner.js'
+export { resolveConfidentialOwner } from './src/confidential-owner-lock.js'

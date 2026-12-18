@@ -13,7 +13,8 @@
 // limitations under the License.
 
 // Stand-in for @tetherto/wdk-wallet-solana in the README example tests (jest moduleNameMapper).
-// Account 0 has the Solana address of the throwaway key 'dummy-solana-key'. It never signs.
+// Account 0 has the Solana address of the throwaway key 'dummy-solana-key'. It signs with
+// signMock (a test makes it sign with that key). Like the real manager, it caches the account.
 
 import { jest } from '@jest/globals'
 
@@ -42,7 +43,8 @@ export default class WalletManagerSolana {
   }
 
   async getAccount () {
-    return new WalletAccountSolana()
+    this.account ??= new WalletAccountSolana()
+    return this.account
   }
 
   dispose () {}

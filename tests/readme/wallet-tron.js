@@ -13,7 +13,8 @@
 // limitations under the License.
 
 // Stand-in for @tetherto/wdk-wallet-tron in the README example tests (jest moduleNameMapper).
-// Account 0 has the Tron address of the throwaway key 'dummy-tron-key'. It never signs.
+// Account 0 has the Tron address of the throwaway key 'dummy-tron-key'. It signs with signMock
+// (a test makes it sign with that key). Like the real manager, it caches the account.
 
 import { jest } from '@jest/globals'
 
@@ -38,7 +39,8 @@ export default class WalletManagerTron {
   }
 
   async getAccount () {
-    return new WalletAccountTron()
+    this.account ??= new WalletAccountTron()
+    return this.account
   }
 
   dispose () {}

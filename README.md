@@ -328,7 +328,7 @@ App fees must be whole bps with a non-empty recipient. The limits are in [Fees a
 
 The swap id (`result.id`) is the deposit address. If 1Click ever returns a deposit memo, the id is `<address>#<memo>`.
 
-Also exported by this package: `ConfidentialSwapError`, `OneClickApiError`, `OneClickRequestError`, `QuoteAlreadyUsedError`, `QuoteExpiredError`, `QuoteVerificationError`, the reason enums `QuoteVerificationErrorReason`, `ConfidentialSwapErrorReason` and `NearIntentsErrorReason`, `verifyQuoteSignature(response, publicKey?)`, `DEFAULT_QUOTE_SIGNING_PUBLIC_KEY`, `isValidAddress(chain, address)` (`chain` is a 1Click chain id, a WDK blockchain name or an EVM chain id) and `resolveConfidentialOwner(wdk, { blockchains, owner? })` (the one owner of a wallet's NEAR Confidential Balance, see [Choosing the owner](#choosing-the-owner)). The WDK errors the methods throw are re-exported too, so you can import every error from this package: `ValueError`, `ProviderError`, `ProviderRequiredError`, `SwidgeError`, `SwapError`, `BridgeError`, `MaximumFeeExceededError`, `AccountRequiredError`, `ReadOnlyAccountRequiredError`, `InvalidTokenError`, `NoSuchElementError`, `DisposalError`, `TimeoutError` and `UnsupportedOperationError`, with the reason enums `SwidgeErrorReason`, `SwapErrorReason`, `BridgeErrorReason` and `ProviderErrorReason`. They are the classes of `@tetherto/wdk-wallet`, so `instanceof` works with either import.
+Also exported by this package: `ConfidentialSwapError`, `OneClickApiError`, `OneClickRequestError`, `QuoteAlreadyUsedError`, `QuoteExpiredError`, `QuoteVerificationError`, the reason enums `QuoteVerificationErrorReason`, `ConfidentialSwapErrorReason` and `NearIntentsErrorReason`, `verifyQuoteSignature(response, publicKey?)`, `DEFAULT_QUOTE_SIGNING_PUBLIC_KEY`, `isValidAddress(chain, address)` (`chain` is a 1Click chain id, a WDK blockchain name or an EVM chain id) and `resolveConfidentialOwner(wdk, { blockchains, stored?, config?, discover?, owner? })` (the one owner of a wallet's NEAR Confidential Balance, locked by a record the app stores, see [Choosing the owner](#choosing-the-owner)). The WDK errors the methods throw are re-exported too, so you can import every error from this package: `ValueError`, `ProviderError`, `ProviderRequiredError`, `SwidgeError`, `SwapError`, `BridgeError`, `MaximumFeeExceededError`, `AccountRequiredError`, `ReadOnlyAccountRequiredError`, `InvalidTokenError`, `NoSuchElementError`, `DisposalError`, `TimeoutError` and `UnsupportedOperationError`, with the reason enums `SwidgeErrorReason`, `SwapErrorReason`, `BridgeErrorReason` and `ProviderErrorReason`. They are the classes of `@tetherto/wdk-wallet`, so `instanceof` works with either import.
 
 ### Swap types
 
@@ -570,11 +570,12 @@ A WDK wallet registers this protocol once per chain, and each protocol instance 
 
 How it works:
 
-1. After you register the wallets, call `resolveConfidentialOwner(wdk, { blockchains })` once. It reads the accounts through WDK's `getAccount` and their addresses only: nothing is signed, no key is read, no request is sent. It returns the owner, a plain object such as `{ accountId: '0x724a...', family: 'evm', index: 0, blockchain: 'ethereum' }`.
-2. Pass the same object as `confidentialBalance.owner` to the protocol of every chain. Store it with your app settings: it is public data.
-3. The protocol of the owner account works as usual: it signs in, spends, swaps, withdraws and sends privately. The protocol of any other account (another chain, a Bitcoin or smart account, or no account) shields into the owner's balance, shows the owner's private address and balance, and refuses sign-in and spends with `ConfidentialSwapError` `CONFIDENTIAL_NOT_OWNER`, before any request. The message names the account to use, e.g. "EVM account 0 on 'ethereum'".
+1. After you register the wallets, call `resolveConfidentialOwner(wdk, { blockchains, stored, config })`. It returns `{ owner, ownerRecord, otherBalances, source }`. `owner` is a plain object such as `{ accountId: '0x724a...', family: 'evm', index: 0, blockchain: 'ethereum' }`.
+2. Pass `owner` as `confidentialBalance.owner` to the protocol of every chain.
+3. Store `ownerRecord` and pass it back as `stored` on every later run (see [Locking the owner](#locking-the-owner)).
+4. The protocol of the owner account works as usual: it signs in, spends, swaps, withdraws and sends privately. The protocol of any other account (another chain, a Bitcoin or smart account, or no account) shields into the owner's balance, shows the owner's private address and balance, and refuses sign-in and spends with `ConfidentialSwapError` `CONFIDENTIAL_NOT_OWNER`, before any request. The message names the account to use, e.g. "EVM account 0 on 'ethereum'".
 
-The default rule is fixed: **EVM account 0** if the wallet has an EVM wallet, else **Solana account 0**, else **Tron account 0**. Override it with `resolveConfidentialOwner(wdk, { blockchains, owner: { family, index, blockchain } })`: `family` is `'evm'`, `'solana'` or `'tron'`, `index` the account index (default 0), and `blockchain` picks one chain of that family (default: all of them, which must agree).
+The default rule is fixed: **EVM account 0** if the wallet has an EVM wallet, else **Solana account 0**, else **Tron account 0**. It applies when no record is stored and discovery finds no funds (or `discover: false`). Override it with `owner: { family, index, blockchain }`: `family` is `'evm'`, `'solana'` or `'tron'`, `index` the account index (default 0), and `blockchain` picks one chain of that family (default: all of them, which must agree).
 
 | Wallet | Owner | Notes |
 | --- | --- | --- |
@@ -597,33 +598,49 @@ import NearIntentsSwidgeProtocol, { resolveConfidentialOwner } from '@defuse-pro
 const CHAINS = ['ethereum', 'solana', 'tron']
 const SOL_USDT = 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB' // USDT on Solana
 
-// Experimental. One private balance for the whole wallet. The owner is chosen once (here EVM
-// account 0, the default rule) and every chain's protocol gets the same 'owner'. Store 'owner'
-// with your app settings and pass it back as 'savedOwner': it is public data, and a different
-// owner later would hide the funds of the old one.
-export async function createPrivateWallet (seedPhrase, savedOwner) {
+// Experimental. One private balance for the whole wallet, with an owner that never changes on its
+// own. 'savedRecord' is the ownerRecord your app stored on an earlier run, or undefined on the
+// first run, after a reinstall or on a new device: then each candidate owner signs in once (a
+// message signature, no gas) and the one that already holds funds is kept. Store the returned
+// ownerRecord (public data): the module cannot store anything itself.
+export async function createPrivateWallet (seedPhrase, savedRecord) {
   const wdk = new WDK(seedPhrase)
     .registerWallet('ethereum', WalletManagerEvm, { provider: 'https://ethereum-rpc.publicnode.com' })
     .registerWallet('solana', WalletManagerSolana, { rpcUrl: 'https://api.mainnet-beta.solana.com' })
     .registerWallet('tron', WalletManagerTron, { provider: 'https://api.trongrid.io' })
 
-  // Reads addresses only: nothing is signed or sent.
-  const owner = savedOwner ?? await resolveConfidentialOwner(wdk, { blockchains: CHAINS })
+  const config = { apiKey: process.env.NEAR_INTENTS_API_KEY }
+  const { owner, ownerRecord, otherBalances } = await resolveConfidentialOwner(wdk, { blockchains: CHAINS, stored: savedRecord, config })
 
-  const config = { apiKey: process.env.NEAR_INTENTS_API_KEY, confidentialBalance: { owner } }
-  for (const chain of CHAINS) wdk.registerProtocol(chain, 'near-intents', NearIntentsSwidgeProtocol, config)
+  for (const chain of CHAINS) wdk.registerProtocol(chain, 'near-intents', NearIntentsSwidgeProtocol, { ...config, confidentialBalance: { owner } })
 
-  return { wdk, owner }
+  // Save ownerRecord now. otherBalances lists other private balances of this wallet (offer a merge).
+  return { wdk, owner, ownerRecord, otherBalances }
+}
+
+// Experimental. Merges another private balance of the wallet (an entry of otherBalances) into the
+// owner's: one private send per token, signed by the account that owns that balance.
+export async function mergeIntoOwner (wdk, owner, other) {
+  const from = new NearIntentsSwidgeProtocol(await wdk.getAccount(other.blockchain, other.index), { apiKey: process.env.NEAR_INTENTS_API_KEY })
+  const ownerAccount = await wdk.getAccount(owner.blockchain, owner.index)
+  // The owner's checksummed address (EVM, Tron) or, for a Solana owner, its owner id.
+  const recipient = owner.family === 'solana' ? owner.accountId : await ownerAccount.getAddress()
+
+  const sends = []
+  for (const { token, amount } of other.balances.filter(({ amount }) => amount > 0n)) {
+    sends.push(await from.swidge({ fromConfidentialBalance: true, toConfidentialBalance: true, fromToken: token, toToken: token, recipient, fromTokenAmount: amount }))
+  }
+  return sends
 }
 
 // Experimental. The owner account signs in once; the Solana account then shows the same private
 // address and balance, and quotes a move of its USDT into that balance. Only the owner account
 // spends: a spend from the Solana protocol throws CONFIDENTIAL_NOT_OWNER.
-export async function moveToPrivateFromSolana (wdk, amount) {
-  const owner = (await wdk.getAccount('ethereum', 0)).getSwidgeProtocol('near-intents')
+export async function moveToPrivateFromSolana (wdk, owner, amount) {
+  const ownerProtocol = (await wdk.getAccount(owner.blockchain, owner.index)).getSwidgeProtocol('near-intents')
   const solana = (await wdk.getAccount('solana', 0)).getSwidgeProtocol('near-intents')
 
-  await owner.authenticateConfidentialBalance() // a wallet message signature, no transaction
+  await ownerProtocol.authenticateConfidentialBalance() // a wallet message signature, no transaction
 
   const privateAddress = await solana.getConfidentialAccountId() // the owner id, on every chain
   const balances = await solana.getConfidentialBalances() // read with the owner's session
@@ -645,16 +662,23 @@ What each protocol instance does once `owner` is set:
 | `authenticateConfidentialBalance()` | signs in | `CONFIDENTIAL_NOT_OWNER`, nothing signed |
 | spend: withdraw, private swap, private send (`fromConfidentialBalance`) | signs one intent | `CONFIDENTIAL_NOT_OWNER`, before any request |
 
-Seed recovery: the owner comes from the seed and the wallets you register. Restore the same seed with the same wallets and `resolveConfidentialOwner` returns the same owner id, so the app finds the same private balance. If you stored the owner object, passing it back gives the same result without reading the accounts.
+#### Locking the owner
 
-The owner never changes on its own, but the default rule depends on the wallets you register: a Solana-only wallet that later adds an EVM wallet gets EVM account 0 as its new default owner. Store the owner after the first run (as `savedOwner` above) or pin it with `owner`. Changing the owner hides the old owner's balance from the app: its funds stay there, owned by the old account.
+The owner must never change on its own: a new owner shows an empty balance, and the funds stay with the old owner until it sends them on. The default rule alone does not guarantee that, because it depends on the wallets you register (a Solana-only wallet that later adds an EVM wallet would get EVM account 0 as its default). So the owner is locked by a record your app keeps:
 
-Migration from an old owner (for example the per-chain balances of an earlier release, or after changing `owner`): with a protocol bound to the old owner account and no `owner` setting (or `owner` set to the old owner), sign in and make a private send of each token to the new owner's id (see [Private send](#private-send)). Use the new owner's EIP-55 checksummed address as `recipient` for an EVM owner. The module has no migration helper: a private send already does it, with all its checks.
+- **Persist `ownerRecord`.** It is small, JSON-safe public data: `{ version: 1, family, index, accountId }`, no token and no key. Keep it with your app's data (and in your backup if you have one). The module cannot keep it for you: WDK protocols are stateless and this one stores nothing between runs.
+- **Pass it back as `stored` on every run.** `resolveConfidentialOwner` then checks that the wallet's account at that family and index still derives the same owner id, and returns that owner (`source: 'stored'`). It signs nothing and sends no request, and the default rule is never applied again. If the account derives another id (another seed or another wallet), it throws `ConfidentialSwapError` `CONFIDENTIAL_OWNER_MISMATCH` and never falls back to another owner.
+- **No record (first run, reinstall, restore on a new device): discovery.** For each candidate the wallet has (your `owner` choice if you set one, then EVM account 0, Solana account 0 and Tron account 0), it signs in (one message signature each, off-chain, no gas) and reads the private balance. Funds under exactly one candidate lock it as the owner, even if it is not the default (`source: 'funds'`). Funds under several pick the first of them in that order, and the others come back in `otherBalances` (owner id, family, index, blockchain, balances). No funds apply the default rule (`source: 'rule'`). Discovery never quotes, never spends and never retries a sign-in; if a sign-in or balance read fails, it throws and chooses nothing. It needs `config` (the protocol config with `apiKey` or `baseUrl`), and leaves the candidates signed in for this process (as `cacheSession` says), so a merge needs no new sign-in.
+- **Merging two balances.** When `otherBalances` is not empty, offer the user a merge: a private send of each token from that balance to the owner (`mergeIntoOwner` above). It is signed by the account that owns that balance, through a protocol instance without `owner`; each send is a normal private send with all its checks (see [Private send](#private-send)). Ask first: the user may want to keep the balances apart.
+- **`discover: false`.** Skips discovery and applies the default rule with no signature, for example for a hardware wallet that would prompt once per candidate. The risk: on a restore without the record, a balance held by another candidate is not found, and the app shows an empty balance until it passes the right record or `owner`. The funds are not lost: the account that owns them can still spend them.
+
+Migration from an old owner (for example the per-chain balances of an earlier release, or after changing `owner` on purpose): the same as a merge. With a protocol bound to the old owner account and no `owner` setting, make a private send of each token to the new owner (`mergeIntoOwner` does it for an `otherBalances` entry). Use the new owner's EIP-55 checksummed address as `recipient` for an EVM owner.
 
 Limits:
 
 - Confidential, not anonymous. The owner id is the public address of the owner account (the "private address" is not a secret), and every move into the balance (a shield) and out of it (a withdraw) is a public transfer on its chain. 1Click sees every operation.
-- The constructor checks the owner's format (lowercase id of its family, account index, no burn id), but it cannot know whether your app controls that id. Pass only what `resolveConfidentialOwner` returned.
+- The constructor checks the owner's format (lowercase id of its family, account index, no burn id), but it cannot know whether your app controls that id. Pass only the `owner` that `resolveConfidentialOwner` returned.
+- Discovery only looks at account 0 of each family (and your `owner` choice). A balance under another account index is found only if you name it with `owner`.
 - A non-owner instance reads the balance and the 1Click status of a shield or spend only with a session the owner account opened in the same process. It never signs for the owner.
 
 Suggested wording for your users:
@@ -959,6 +983,7 @@ Fee caps: `maxNetworkFeeBps` and `maxProtocolFeeBps` (config or per `swidge` cal
 | `ConfidentialSwapError` `CONFIDENTIAL_OWNER_UNSUPPORTED`, `UnsupportedOperationError` | The account cannot own a NEAR Confidential Balance (not EVM, Solana or Tron; or an ERC-4337, Tron gas-free or unknown gasless account, whose address is not its signing key), on the account itself or as the chosen account of `resolveConfidentialOwner`; or the wallet has no EVM, Solana or Tron wallet | Register the plain wallet the message names (same seed) and use it, or set `owner` to it (see [Choosing the owner](#choosing-the-owner)) |
 | `ConfidentialSwapError` `CONFIDENTIAL_NOT_OWNER` | `confidentialBalance.owner` is set and this protocol's account is not the owner: a sign-in, a spend (withdraw, private swap, private send), or a balance read with `cacheSession: false`. The message names the owner account. Nothing was signed or sent. | Use the protocol of the owner account |
 | `ProviderError` `OWNER_READ_FAILED` | `resolveConfidentialOwner`: the wallet failed to return the owner account's address (`cause`) | Retry, or check the wallet |
+| `ConfidentialSwapError` `CONFIDENTIAL_OWNER_MISMATCH` | `resolveConfidentialOwner` with `stored`: the wallet's account at the record's family and index derives another owner id (another seed or wallet). Nothing was signed or sent. | Restore the wallet the owner was created with; never drop the record to pick a new owner while funds sit with the old one |
 | `ConfidentialSwapError` `CONFIDENTIAL_INTENT_REJECTED` | A spend (`fromConfidentialBalance`): the intent 1Click generated is not exactly the expected transfer. Nothing was signed; the quote is marked used. | Do not retry blindly. Report the `correlationId`. |
 | `ConfidentialSwapError` `CONFIDENTIAL_SIGNATURE_REJECTED` | A spend: 1Click refused the signed intent with HTTP 400 or 401 and exactly `signature verification failed`, `Signature verification failed`, `invalid nonce` or `timestamp validation failed`, and reports it as not executed. Has `id`, `depositAddress`, `intentDeadline` (until then the signed intent stays valid), `quoteResponse` and `confidentialBalanceBefore`. | Confirm from the balance first (`waitForConfidentialSettlement(error)`) and check the device clock; never sign a second intent for the same quote; get a new quote once the balance shows the spend did not happen, or after `error.intentDeadline` |
 | `ProviderError` `INTENT_OUTCOME_UNKNOWN` | A spend: the submission of the signed intent failed without saying whether 1Click executed it (timeout, network error, 5xx, or an HTTP 400/422 refusal without a documented message, such as `Signed intent simulation failed`; `cause`). Has `id`, `depositAddress`, `intentDeadline`, `correlationId`, `quoteResponse`, `confidentialBalanceBefore`; 1Click may still execute it until `intentDeadline`. | Confirm from the balance (`waitForConfidentialSettlement(error)`) before a new spend: 1Click has no status for a spend |

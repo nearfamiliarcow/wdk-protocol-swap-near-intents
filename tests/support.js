@@ -236,6 +236,23 @@ export function signAsEvmWallet (text) {
   return `0x${hex.encode(recovered.subarray(1))}${(recovered[0] + 27).toString(16)}`
 }
 
+/** The throwaway key of the Tron owner TYMwLWunNTpkJVrqmezAqo8y532H1ntbtT: sha256 of 'dummy-tron-key'. */
+const DUMMY_TRON_KEY = sha256(utf8('dummy-tron-key'))
+
+/** The throwaway seed of the Solana owner DRbjaXa5TakWeswRReorQsYRGqVCqYY4bdsG3jvwarnm: sha256 of 'dummy-solana-key'. */
+const DUMMY_SOLANA_SEED = sha256(utf8('dummy-solana-key'))
+
+/** Signs a message like wdk-wallet-tron `sign`, with the throwaway Tron key: the 'TRON' prefix, 0x r s v, v 27 or 28. */
+export function signAsTronWallet (text) {
+  const recovered = secp256k1.sign(prefixedHash('TRON', text), DUMMY_TRON_KEY, { prehash: false, format: 'recovered' })
+  return `0x${hex.encode(recovered.subarray(1))}${(recovered[0] + 27).toString(16)}`
+}
+
+/** Signs a message like wdk-wallet-solana `sign` (and wdk-wallet-solana-gasless, which shares its signer), with the throwaway Solana seed: ed25519 over the UTF-8 message, hex. */
+export function signAsSolanaWallet (text) {
+  return hex.encode(ed25519.sign(utf8(text), DUMMY_SOLANA_SEED))
+}
+
 /**
  * The erc191 signed data the module sends for a payload the throwaway EVM key signed: the wallet
  * signature as base58 of r, s and v - 27.
@@ -356,6 +373,29 @@ export function balanceReads (...reads) {
     if (read instanceof Response) return read.clone()
     return { balances: Object.entries(read).map(([tokenId, available]) => ({ tokenId, available, source: 'private' })) }
   }
+}
+
+/**
+ * Routes a fetch mock like routeFetch, with one NEAR Confidential Balance per owner: a sign-in
+ * checked like intents.near gets the access token 'dummy-session-<owner id>', and GET
+ * /v0/account/balances answers the private amounts of the owner whose token it carries (an owner
+ * not listed has an empty balance), e.g. { '0x724a...': { 'nep141:usdt.tether-token.near': '5' } }.
+ */
+export function routeOwnerBalances (fetchMock, balancesByOwner, handlers = {}) {
+  routeFetch(fetchMock, {
+    auth: (body) => {
+      const answer = contractAuth(body)
+      if (answer instanceof Response) return answer
+      return { ...answer, accessToken: `dummy-session-${JSON.parse(body.signedData.payload).signer_id}` }
+    },
+    ...handlers
+  })
+  const route = fetchMock.getMockImplementation()
+  fetchMock.mockImplementation(async (url, init = {}) => {
+    if (!new URL(url).pathname.endsWith('/v0/account/balances')) return route(url, init)
+    const owner = (init.headers?.Authorization ?? '').replace('Bearer dummy-session-', '')
+    return jsonResponse(balanceReads(balancesByOwner[owner] ?? {})())
+  })
 }
 
 /**

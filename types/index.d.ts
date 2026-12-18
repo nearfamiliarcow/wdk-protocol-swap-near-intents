@@ -151,9 +151,12 @@ export { isValidAddress } from './src/addresses.js'
 export { resolveConfidentialOwner } from './src/confidential-owner.js'
 
 export type {
+  ConfidentialOwnerBalance,
   ConfidentialOwnerChoice,
   ConfidentialOwnerFamily,
+  ConfidentialOwnerRecord,
   ConfidentialOwnerRef,
   ConfidentialOwnerWallet,
-  ResolveConfidentialOwnerOptions
+  ResolveConfidentialOwnerOptions,
+  ResolvedConfidentialOwner
 } from './src/confidential-owner.js'

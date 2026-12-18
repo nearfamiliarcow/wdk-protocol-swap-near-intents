@@ -21,33 +21,49 @@ import NearIntentsSwidgeProtocol, { resolveConfidentialOwner } from '@defuse-pro
 const CHAINS = ['ethereum', 'solana', 'tron']
 const SOL_USDT = 'Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB' // USDT on Solana
 
-// Experimental. One private balance for the whole wallet. The owner is chosen once (here EVM
-// account 0, the default rule) and every chain's protocol gets the same 'owner'. Store 'owner'
-// with your app settings and pass it back as 'savedOwner': it is public data, and a different
-// owner later would hide the funds of the old one.
-export async function createPrivateWallet (seedPhrase, savedOwner) {
+// Experimental. One private balance for the whole wallet, with an owner that never changes on its
+// own. 'savedRecord' is the ownerRecord your app stored on an earlier run, or undefined on the
+// first run, after a reinstall or on a new device: then each candidate owner signs in once (a
+// message signature, no gas) and the one that already holds funds is kept. Store the returned
+// ownerRecord (public data): the module cannot store anything itself.
+export async function createPrivateWallet (seedPhrase, savedRecord) {
   const wdk = new WDK(seedPhrase)
     .registerWallet('ethereum', WalletManagerEvm, { provider: 'https://ethereum-rpc.publicnode.com' })
     .registerWallet('solana', WalletManagerSolana, { rpcUrl: 'https://api.mainnet-beta.solana.com' })
     .registerWallet('tron', WalletManagerTron, { provider: 'https://api.trongrid.io' })
 
-  // Reads addresses only: nothing is signed or sent.
-  const owner = savedOwner ?? await resolveConfidentialOwner(wdk, { blockchains: CHAINS })
+  const config = { apiKey: process.env.NEAR_INTENTS_API_KEY }
+  const { owner, ownerRecord, otherBalances } = await resolveConfidentialOwner(wdk, { blockchains: CHAINS, stored: savedRecord, config })
 
-  const config = { apiKey: process.env.NEAR_INTENTS_API_KEY, confidentialBalance: { owner } }
-  for (const chain of CHAINS) wdk.registerProtocol(chain, 'near-intents', NearIntentsSwidgeProtocol, config)
+  for (const chain of CHAINS) wdk.registerProtocol(chain, 'near-intents', NearIntentsSwidgeProtocol, { ...config, confidentialBalance: { owner } })
 
-  return { wdk, owner }
+  // Save ownerRecord now. otherBalances lists other private balances of this wallet (offer a merge).
+  return { wdk, owner, ownerRecord, otherBalances }
+}
+
+// Experimental. Merges another private balance of the wallet (an entry of otherBalances) into the
+// owner's: one private send per token, signed by the account that owns that balance.
+export async function mergeIntoOwner (wdk, owner, other) {
+  const from = new NearIntentsSwidgeProtocol(await wdk.getAccount(other.blockchain, other.index), { apiKey: process.env.NEAR_INTENTS_API_KEY })
+  const ownerAccount = await wdk.getAccount(owner.blockchain, owner.index)
+  // The owner's checksummed address (EVM, Tron) or, for a Solana owner, its owner id.
+  const recipient = owner.family === 'solana' ? owner.accountId : await ownerAccount.getAddress()
+
+  const sends = []
+  for (const { token, amount } of other.balances.filter(({ amount }) => amount > 0n)) {
+    sends.push(await from.swidge({ fromConfidentialBalance: true, toConfidentialBalance: true, fromToken: token, toToken: token, recipient, fromTokenAmount: amount }))
+  }
+  return sends
 }
 
 // Experimental. The owner account signs in once; the Solana account then shows the same private
 // address and balance, and quotes a move of its USDT into that balance. Only the owner account
 // spends: a spend from the Solana protocol throws CONFIDENTIAL_NOT_OWNER.
-export async function moveToPrivateFromSolana (wdk, amount) {
-  const owner = (await wdk.getAccount('ethereum', 0)).getSwidgeProtocol('near-intents')
+export async function moveToPrivateFromSolana (wdk, owner, amount) {
+  const ownerProtocol = (await wdk.getAccount(owner.blockchain, owner.index)).getSwidgeProtocol('near-intents')
   const solana = (await wdk.getAccount('solana', 0)).getSwidgeProtocol('near-intents')
 
-  await owner.authenticateConfidentialBalance() // a wallet message signature, no transaction
+  await ownerProtocol.authenticateConfidentialBalance() // a wallet message signature, no transaction
 
   const privateAddress = await solana.getConfidentialAccountId() // the owner id, on every chain
   const balances = await solana.getConfidentialBalances() // read with the owner's session

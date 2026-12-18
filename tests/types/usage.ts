@@ -28,9 +28,12 @@ import NearIntentsSwidgeProtocol, {
   isValidAddress,
   resolveConfidentialOwner,
   verifyQuoteSignature,
+  type ConfidentialOwnerBalance,
   type ConfidentialOwnerFamily,
+  type ConfidentialOwnerRecord,
   type ConfidentialOwnerRef,
   type ResolveConfidentialOwnerOptions,
+  type ResolvedConfidentialOwner,
   type IntentErrorDetails,
   type IWalletAccount,
   type NearIntentsSwidgeOptions,
@@ -87,18 +90,29 @@ export async function confidentialBalance (): Promise<void> {
   void new UnsupportedOperationError('getConfidentialAccountId')
 }
 
-// One owner for every chain of the wallet: resolved once through WDK core, passed to each chain.
-export async function canonicalOwner (): Promise<void> {
-  const owner: ConfidentialOwnerRef = await resolveConfidentialOwner(wdk, { blockchains: ['ethereum', 'solana', 'bitcoin'] })
-  const pinned: ConfidentialOwnerRef = await resolveConfidentialOwner(wdk, { blockchains: ['ethereum', 'solana'], owner: { family: 'solana', index: 0, blockchain: 'solana' } })
-  const family: ConfidentialOwnerFamily = pinned.family
-  const options: ResolveConfidentialOwnerOptions = { blockchains: ['tron'] }
-  wdk.registerProtocol('solana', 'near-intents', NearIntentsSwidgeProtocol, { apiKey: 'x', confidentialBalance: { owner } })
+// One owner for every chain of the wallet, locked: resolved through WDK core, stored by the app,
+// passed back on every run, and passed to each chain.
+export async function canonicalOwner (saved: ConfidentialOwnerRecord | undefined): Promise<void> {
+  const config: NearIntentsSwidgeProtocolConfig = { apiKey: 'x' }
+  const resolved: ResolvedConfidentialOwner = await resolveConfidentialOwner(wdk, { blockchains: ['ethereum', 'solana', 'bitcoin'], stored: saved, config })
+  const owner: ConfidentialOwnerRef = resolved.owner
+  const record: ConfidentialOwnerRecord = resolved.ownerRecord
+  const others: ConfidentialOwnerBalance[] = resolved.otherBalances
+  const source: 'stored' | 'funds' | 'rule' = resolved.source
+  const pinned = await resolveConfidentialOwner(wdk, { blockchains: ['ethereum', 'solana'], owner: { family: 'solana', index: 0, blockchain: 'solana' }, discover: false })
+  const family: ConfidentialOwnerFamily = pinned.owner.family
+  const options: ResolveConfidentialOwnerOptions = { blockchains: ['tron'], stored: { version: 1, family: 'tron', index: 0, accountId: '0xf59f421e6bc5edc82a4d5e12efaba3ab92c3b326' } }
+  wdk.registerProtocol('solana', 'near-intents', NearIntentsSwidgeProtocol, { ...config, confidentialBalance: { owner } })
   void new NearIntentsSwidgeProtocol(undefined, { confidentialBalance: { owner: { accountId: '0x0000000000000000000000000000000000000001', family: 'evm', index: 0 } } })
   void ConfidentialSwapErrorReason.NOT_OWNER
+  void ConfidentialSwapErrorReason.OWNER_MISMATCH
   void NearIntentsErrorReason.OWNER_READ_FAILED
+  const merged: bigint = others[0].balances[0].amount
+  void record
+  void source
   void family
   void options
+  void merged
 }
 
 // Shields and spends: confirm them by the balance; the status needs the owner's session.

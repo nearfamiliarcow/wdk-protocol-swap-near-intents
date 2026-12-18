@@ -344,6 +344,8 @@ export const ConfidentialSwapErrorReason: {
   readonly OWNER_UNSUPPORTED: 'CONFIDENTIAL_OWNER_UNSUPPORTED'
   /** The bound account is not the owner set in 'confidentialBalance.owner': it can shield into the owner's balance and read it, but only the owner account signs in and spends. */
   readonly NOT_OWNER: 'CONFIDENTIAL_NOT_OWNER'
+  /** The stored owner record of resolveConfidentialOwner does not match the wallet: its account at the record's family and index derives another owner id (another seed or wallet). */
+  readonly OWNER_MISMATCH: 'CONFIDENTIAL_OWNER_MISMATCH'
   /** A NEAR Confidential Balance flow was requested with a 'quoteProvider', which cannot carry the session token. */
   readonly QUOTE_PROVIDER_UNSUPPORTED: 'CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED'
   /** The intent 1Click generated for a spend from a NEAR Confidential Balance is not exactly the expected transfer: the module refused to sign it. */
