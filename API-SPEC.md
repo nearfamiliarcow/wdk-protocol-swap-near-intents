@@ -736,6 +736,7 @@ No error message, field or `body` ever contains the API key, a NEAR Confidential
 | `AUTH_REJECTED` | `'CONFIDENTIAL_AUTH_REJECTED'` | 1Click refused the signed sign-in payload. |
 | `OWNER_UNSUPPORTED` | `'CONFIDENTIAL_OWNER_UNSUPPORTED'` | The account cannot own a NEAR Confidential Balance: its family has no signing standard, or its address is not the key it signs with (ERC-4337 or Safe, Tron gas-free, unknown gasless; 11.4), on the account itself or as the chosen account of `resolveConfidentialOwner`; or a wallet with no EVM, Solana or Tron wallet. |
 | `NOT_OWNER` | `'CONFIDENTIAL_NOT_OWNER'` | `confidentialBalance.owner` is set and the bound account is not that owner: sign-in, spends and a balance read with `cacheSession: false` are refused before any request (11.1.1). |
+| `OWNER_MISMATCH` | `'CONFIDENTIAL_OWNER_MISMATCH'` | `resolveConfidentialOwner` with `stored`: the wallet's account at the record's family and index derives another owner id (another seed or wallet). Nothing signed or sent; no fallback (11.1.2). |
 | `QUOTE_PROVIDER_UNSUPPORTED` | `'CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED'` | A shield or a spend was requested with a `quoteProvider`, which never receives the session token. |
 | `INTENT_REJECTED` | `'CONFIDENTIAL_INTENT_REJECTED'` | The intent 1Click generated for a spend is not exactly the expected transfer; the module refused to sign it (section 11.11). |
 | `SIGNATURE_REJECTED` | `'CONFIDENTIAL_SIGNATURE_REJECTED'` | 1Click refused the signed intent of a spend: a failed signature verification, an invalid nonce or a failed timestamp validation. Not executed. |
@@ -807,7 +808,7 @@ Methods with no base definition (module additions):
 | `getConfidentialAccountId` | `ReadOnlyAccountRequiredError`, `UnsupportedOperationError`. |
 | `authenticateConfidentialBalance` | `AccountRequiredError`, `DisposalError`, `UnsupportedOperationError`, `SwidgeError` (`POLICY_VIOLATION`), `ProviderError` (`INTENT_SIGN_FAILED`, `NONCE_SALT_READ_FAILED`), `ConfidentialSwapError` (`CONFIDENTIAL_AUTH_REJECTED`, `CONFIDENTIAL_NOT_OWNER`), `OneClickApiError`. |
 | `getConfidentialBalances` | `ConfidentialSwapError` (`CONFIDENTIAL_OWNER_UNSUPPORTED`, `CONFIDENTIAL_SESSION_REQUIRED`, `CONFIDENTIAL_SESSION_EXPIRED`, `CONFIDENTIAL_NOT_OWNER`), `DisposalError`, `OneClickApiError`; with `cacheSession: false` also the sign-in errors of `authenticateConfidentialBalance`. |
-| `resolveConfidentialOwner` (function) | `ValueError`, `ConfidentialSwapError` (`CONFIDENTIAL_OWNER_UNSUPPORTED`), `DisposalError` and other WDK errors of the wallet (unchanged), `ProviderError` (`OWNER_READ_FAILED`). |
+| `resolveConfidentialOwner` (function) | `ValueError`, `ConfidentialSwapError` (`CONFIDENTIAL_OWNER_UNSUPPORTED`, `CONFIDENTIAL_OWNER_MISMATCH`), `DisposalError` and other WDK errors of the wallet (unchanged), `ProviderError` (`OWNER_READ_FAILED`); with discovery, also the errors of `authenticateConfidentialBalance` and `getConfidentialBalances`, unchanged. |
 | `waitForConfidentialSettlement` | `ValueError`, `ReadOnlyAccountRequiredError`, `UnsupportedOperationError`, `WaitAbortedError`, and the errors of `getConfidentialBalances` (a transient `OneClickApiError` only if no read succeeded before `timeoutMs`). Never `TimeoutError`: a timeout is the `TIMEOUT` outcome. |
 | `createShieldDeposit` | `ReadOnlyAccountRequiredError`, `DisposalError`, `ValueError` (incl. `OneClickRequestError`), `InvalidTokenError`, `ConfidentialSwapError` (`CONFIDENTIAL_QUOTE_PROVIDER_UNSUPPORTED`, `CONFIDENTIAL_AUTHENTICATION_REQUIRED`, `CONFIDENTIAL_OWNER_UNSUPPORTED`, `CONFIDENTIAL_SESSION_REQUIRED`), `QuoteVerificationError`, `QuoteExpiredError`, `QuoteAlreadyUsedError`, `OneClickApiError`. |
 | `clearConfidentialSession` | none. |
@@ -887,22 +888,34 @@ Returns: `true` if the format is valid for the chain, `false` otherwise. Never t
 ### 8.4 `resolveConfidentialOwner`
 
 ```ts
-function resolveConfidentialOwner (wallet: ConfidentialOwnerWallet, options: ResolveConfidentialOwnerOptions): Promise<ConfidentialOwnerRef>
+function resolveConfidentialOwner (wallet: ConfidentialOwnerWallet, options: ResolveConfidentialOwnerOptions): Promise<ResolvedConfidentialOwner>
 ```
 
-Chooses the one owner of a wallet's NEAR Confidential Balance (section 11.1.1). Reads accounts through `wallet.getAccount` and the chosen account's address only.
+Chooses and locks the one owner of a wallet's NEAR Confidential Balance (sections 11.1.1 and 11.1.2). Reads accounts through `wallet.getAccount` and their addresses; reads no key. With `stored`, signs nothing and sends no request. Without it, discovery signs in each candidate and reads its balance, unless `discover` is false.
 
 | Parameter | Type | Description |
 |---|---|---|
 | `wallet` | `ConfidentialOwnerWallet` | The WDK instance, or any object with `getAccount(blockchain, index?)`. |
 | `options.blockchains` | `string[]` | The blockchain names the app registered, non-empty, no blank or repeated name. |
-| `options.owner` | `ConfidentialOwnerChoice` (optional) | `{ family: 'evm' \| 'solana' \| 'tron', index?: number, blockchain?: string }`; default: the rule of 11.1.1. |
+| `options.stored` | `ConfidentialOwnerRecord` (optional) | The `ownerRecord` of an earlier run. Its owner is returned after a check; neither the rule nor discovery runs. |
+| `options.discover` | `boolean` (optional) | `false` skips discovery and applies the rule without signing. Default: discovery runs when no record is stored. |
+| `options.config` | `NearIntentsSwidgeProtocolConfig` (optional) | The protocol config discovery signs in and reads with (`apiKey` or `baseUrl`; `confidentialBalance.owner` is ignored). Required for discovery. |
+| `options.owner` | `ConfidentialOwnerChoice` (optional) | `{ family: 'evm' \| 'solana' \| 'tron', index?: number, blockchain?: string }`; default: the rule of 11.1.1. With discovery, the first candidate; with `stored`, it must name the stored family and index. |
 
-Returns: `ConfidentialOwnerRef` `{ accountId: string, family: ConfidentialOwnerFamily, index: number, blockchain?: string }`.
+Returns: `ResolvedConfidentialOwner`:
+
+| Field | Type | Description |
+|---|---|---|
+| `owner` | `ConfidentialOwnerRef` | `{ accountId, family, index, blockchain? }`: pass it as `confidentialBalance.owner` to every chain. |
+| `ownerRecord` | `ConfidentialOwnerRecord` | `{ version: 1, family, index, accountId }`: public, JSON-safe; store it and pass it back as `stored`. |
+| `otherBalances` | `ConfidentialOwnerBalance[]` | Funded candidates discovery did not choose: `{ accountId, family, index, blockchain?, balances: ConfidentialBalanceEntry[] }`, in the order of the rule. Empty with `stored`, without discovery, or with at most one funded candidate. |
+| `source` | `'stored' \| 'funds' \| 'rule'` | How the owner was chosen. |
 
 | Error | When |
 |---|---|
-| `ValueError` | Invalid options; the WDK does not return a listed account (the WDK error is the `cause`); an override family the wallet lacks; two plain accounts of the family with different owner ids. |
+| `ValueError` | Invalid options or `stored` record; `stored` and `owner` naming different owners; discovery without `config`; the WDK does not return a listed account (the WDK error is the `cause`); an override or stored family the wallet lacks; two plain accounts of the family with different owner ids. |
+| `ConfidentialSwapError` `CONFIDENTIAL_OWNER_MISMATCH` | `stored`: the account at the record's family and index derives another owner id (another seed or wallet). No fallback. |
+| Discovery errors, unchanged | Those of `authenticateConfidentialBalance` and `getConfidentialBalances` (e.g. `ConfidentialSwapError` `CONFIDENTIAL_AUTH_REJECTED` or `CONFIDENTIAL_AUTHENTICATION_REQUIRED`, `SwidgeError` `POLICY_VIOLATION`, `ProviderError` `NONCE_SALT_READ_FAILED` or `INTENT_SIGN_FAILED`, `OneClickApiError`). Discovery stops at the first; no owner is chosen. |
 | `ConfidentialSwapError` `CONFIDENTIAL_OWNER_UNSUPPORTED` | The chosen account's address is not the key it signs with (ERC-4337 or Safe, Tron gas-free, unknown gasless; 11.4); or no listed wallet is EVM, Solana or Tron. |
 | WDK errors of the wallet (e.g. `DisposalError`) | Passed through unchanged from `getAddress`. |
 | `ProviderError` `OWNER_READ_FAILED` | `getAddress` failed with an error that is not a WDK error (`cause`). |
@@ -974,7 +987,7 @@ Options weighed:
 
 The choice:
 
-1. `resolveConfidentialOwner(wallet, { blockchains, owner? })` (exported function). The app calls it once, after it registers its wallets, with the WDK instance (any object with WDK's `getAccount(blockchain, index)`) and the blockchain names it registered. It reads each listed account and the chosen account's address. It signs nothing, reads no key and sends no request. It returns `ConfidentialOwnerRef`: `{ accountId, family, index, blockchain }`.
+1. `resolveConfidentialOwner(wallet, { blockchains, stored?, config?, discover?, owner? })` (exported function, 8.4). The app calls it after it registers its wallets, with the WDK instance (any object with WDK's `getAccount(blockchain, index)`) and the blockchain names it registered. It reads the listed accounts and their addresses, and reads no key. With the stored record of an earlier run it signs nothing and sends no request; without one it runs discovery (11.1.2). It returns `owner`, a `ConfidentialOwnerRef` `{ accountId, family, index, blockchain }`, and `ownerRecord` for the app to store.
    - Default rule, fixed: EVM account 0 if any listed blockchain is an EVM wallet, else Solana account 0, else Tron account 0.
    - Override `owner: { family: 'evm' | 'solana' | 'tron', index = 0, blockchain? }`. `blockchain` limits the read to one chain of the family.
    - Refused, `ConfidentialSwapError` `CONFIDENTIAL_OWNER_UNSUPPORTED`: a chosen account whose address is not the key it signs with (ERC-4337 and Safe, Tron gas-free, gasless of an unknown package; the rule of 11.4, the same as per instance; Solana gasless and EVM 7702 gasless are allowed), with a message naming the plain wallet of the same seed to register; and a wallet with no EVM, Solana or Tron wallet (Bitcoin only, TON only). The rule never falls back to another family when the first family's account is refused: that would move the owner silently when the wallet changes.
@@ -1001,7 +1014,17 @@ Why this is the cleanest WDK fit:
 - The rule runs once, in one place, so all instances agree. Same seed, same registered wallets, same owner id (seed recovery).
 - The session store keeps its scope rule: a token goes only to clients of the base url and API key that opened it. The only addition is an index from owner id to the account that last opened a session for it, cleared with that account's sessions.
 
-Limits: the default depends on the registered wallets, so an app that adds an EVM wallet to a Solana-only wallet gets a new default owner; apps should store the reference or pin `owner`. Changing the owner hides the old owner's balance until it is moved with a private send from the old owner (no helper: a private send already does it with every check). Confidential is not anonymous: the owner id is a public address, and shields and withdraws are public transfers.
+Limits: the default depends on the registered wallets (an app that adds an EVM wallet to a Solana-only wallet gets a new default owner); the lock of 11.1.2 keeps the owner from changing. Changing the owner hides the old owner's balance until it is moved with a private send from the old owner (no helper: a private send already does it with every check). Confidential is not anonymous: the owner id is a public address, and shields and withdraws are public transfers.
+
+#### 11.1.2 Locking the owner
+
+Goal: the owner never changes silently, across a reinstall, a restore on a new device, or a wallet that adds a chain. Full design: `DESIGN-OWNER.md`, "Locking the owner".
+
+- State is the app's: WDK protocols are stateless and the module stores nothing. `resolveConfidentialOwner` returns `ownerRecord` (`{ version: 1, family, index, accountId }`, public, JSON-safe) for the app to persist.
+- `stored`: validated, then the wallet's account at that family and index must derive the record's owner id; that owner is returned (`source: 'stored'`), no signature, no request, the rule never re-applied. Another id: `CONFIDENTIAL_OWNER_MISMATCH`; no wallet of the family: `ValueError`; the account can no longer own a balance: `CONFIDENTIAL_OWNER_UNSUPPORTED`. Never a fallback.
+- No `stored`: discovery. Candidates once per owner id, in this order: the `owner` choice, EVM account 0, Solana account 0, Tron account 0 (accounts that cannot own a balance are skipped). Each signs in through a protocol instance bound to its own account and its balance is read (one signature each). One funded candidate is the owner even if it is not the default (`source: 'funds'`); several: the first in the order, the others in `otherBalances`; none: the rule (`source: 'rule'`). No quote, no spend, no sign-in retry; the first failure is thrown and no owner is chosen. Sessions stay cached per the config.
+- `discover: false`: the rule, no signature. Risk: a restore without the record misses a balance under another candidate (shown as empty until the app passes the right record or `owner`; not lost).
+- Merging: the app offers a private send from each `otherBalances` entry to the owner, signed by that entry's account through an instance without `owner` (README example `mergeIntoOwner`).
 
 ### 11.2 Methods
 
@@ -1153,7 +1176,7 @@ Returns: `Promise<ShieldDeposit>`, the deposit to pay.
 
 `ConfidentialVerifyingContract`: `'intents.near' | 'intents.far'`.
 
-`ConfidentialOwnerRef`: `{ accountId: string, family: ConfidentialOwnerFamily, index: number, blockchain?: string }`. `ConfidentialOwnerFamily`: `'evm' | 'solana' | 'tron'`. `ConfidentialOwnerChoice`: `{ family, index?, blockchain? }`. `ResolveConfidentialOwnerOptions`: `{ blockchains: string[], owner?: ConfidentialOwnerChoice }`. `ConfidentialOwnerWallet`: `{ getAccount (blockchain: string, index?: number): Promise<IWalletAccountReadOnly> }`.
+`ConfidentialOwnerRef`: `{ accountId: string, family: ConfidentialOwnerFamily, index: number, blockchain?: string }`. `ConfidentialOwnerFamily`: `'evm' | 'solana' | 'tron'`. `ConfidentialOwnerChoice`: `{ family, index?, blockchain? }`. `ResolveConfidentialOwnerOptions`: `{ blockchains: string[], owner?: ConfidentialOwnerChoice, stored?: ConfidentialOwnerRecord, discover?: boolean, config?: NearIntentsSwidgeProtocolConfig }`. `ConfidentialOwnerWallet`: `{ getAccount (blockchain: string, index?: number): Promise<IWalletAccountReadOnly> }`. `ConfidentialOwnerRecord`: `{ version: 1, family: ConfidentialOwnerFamily, index: number, accountId: string }`. `ConfidentialOwnerBalance`: `{ accountId, family, index, blockchain?, balances: ConfidentialBalanceEntry[] }`. `ResolvedConfidentialOwner`: `{ owner: ConfidentialOwnerRef, ownerRecord: ConfidentialOwnerRecord, otherBalances: ConfidentialOwnerBalance[], source: 'stored' | 'funds' | 'rule' }`.
 
 `ConfidentialSession`:
 

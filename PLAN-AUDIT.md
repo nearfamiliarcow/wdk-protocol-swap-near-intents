@@ -625,6 +625,22 @@ Brief `../canonical-owner-brief.md`, approved by Tyler. Design: `DESIGN-OWNER.md
 
 Open for Tyler: the default owner depends on the wallets an app registers (adding an EVM wallet to a Solana-only wallet changes the default; the docs tell apps to store the reference). (Resolved 2026-12-18: the per-instance and canonical rules for gasless accounts were different; now one rule.) Not run: live tests (none needed for this change, and none approved).
 
+## Owner lock, status on non-owner instances, gasless owners (branch feat/canonical-owner, 2026-12-18)
+
+Brief: Tyler's message of 2026-12-17 (module change approved; lock approved; gasless left to us).
+
+| Item | Status | Evidence | Test |
+|---|---|---|---|
+| 0 Merge main (shielding-rc6, c41b7aa) | done | conflicts in AGENTS, REVIEW-WDK, `tests/types/usage.ts`; main's status rule kept, the branch rule "shields and spends have no 1Click status" dropped (it was only in AGENTS and the usage comment) | full CI on the merge commit |
+| 0 Status on a non-owner instance | done | `getSwidgeStatus` `_statusSession`: the owner's cached session through the owner-id index, same scope, none with `cacheSession: false`; never signs; a 401 drops the owner's session; the error names the owner account | confidential-owner > status from another account (6 tests, 4 failed before) |
+| 1a Owner record and stored check | done | `ownerRecordOf`, `storedOwner` (`CONFIDENTIAL_OWNER_MISMATCH`), record validation in `checkResolveOptions` | confidential-owner > owner lock > owner record (round trip, stored kept after an EVM wallet is added, other seed refused, missing family, now a smart account, 5 malformed records, conflicting and matching `owner`) |
+| 1b Discovery | done | `src/confidential-owner-lock.js`: candidates (choice, EVM 0, Solana 0, Tron 0, once per id, refused accounts skipped), one sign-in and balance read each, funded first, `otherBalances`, rule if none; `discover: false`; `config` required | owner lock > discovery (funded non-default, several funded, none funded, discover false, no config, one candidate per family, smart EVM skipped, smart EVM still refused with no funds, choice first, choice by blockchain, refused sign-in not retried, cacheSession false, owner left signed in) |
+| 1c Docs | done | README "Locking the owner" and example (`createPrivateWallet` with `savedRecord`, `mergeIntoOwner`); DESIGN-OWNER; API-SPEC 6.2, 6.4, 8.4, 11.1.1, 11.1.2, 11.3; CHANGELOG; AGENTS; REVIEW-WDK | readme-examples > choosing the owner (discovery, stored record, merge by private send from Tron, move from Solana) |
+| 2 Gasless and smart owners | done | one rule `ownerRefusal` for both paths; published tarballs read (DESIGN-OWNER table with file:line); EVM 7702 gasless told apart by `delegationAddress` | gasless and smart accounts: one owner rule on both paths (18 failed before) |
+| 3 Tests fail before | done | status 4, gasless 18 (run against the previous `src/` exported to an ignored scratch copy), lock 32 (run before the code existed) | `npm run test:coverage`, lint, check:types, test:bare, test:bare-packed |
+
+Open for Tyler: no gasless owner has signed in on mainnet; discovery looks at account index 0 only (plus the `owner` choice); discovery prompts once per candidate on a hardware wallet (hence `discover: false`).
+
 ## Intent deadline fix (branch fix/nonce-salt, 2026-12-17)
 
 Live bug from the mainnet run T4 (`../triage-T4-intent-deadline.md`, brief `../intent-deadline-fix-brief.md`): every NEAR Confidential Balance spend failed before signing with `CONFIDENTIAL_INTENT_REJECTED`, because 1Click dates the spend intent at the quote deadline, which for a CONFIDENTIAL_INTENTS deposit is the requested deadline plus 72 hours, and the 10-minute `maxIntentLifetimeMs` cap (max 1 hour) refused it. Nothing was signed. Decisions by Tyler, items 1 to 6 of the brief.

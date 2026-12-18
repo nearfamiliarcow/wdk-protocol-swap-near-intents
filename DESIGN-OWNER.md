@@ -17,7 +17,7 @@ So a protocol bound to the Solana account cannot ask core for the EVM account, a
 
 Two parts:
 
-1. **`resolveConfidentialOwner(wdk, { blockchains, owner })`**, a module function the app calls once, after it registers its wallets. It uses WDK's public `getAccount(blockchain, index)` and `getAddress()`. It signs nothing and reads no key. It applies the fixed rule and returns a public, JSON-safe owner reference: `{ accountId, family, index, blockchain }`.
+1. **`resolveConfidentialOwner(wdk, { blockchains, stored, config, discover, owner })`**, a module function the app calls after it registers its wallets (see "Locking the owner" for `stored`, `config` and `discover`). It uses WDK's public `getAccount(blockchain, index)` and `getAddress()`, and reads no key. It returns a public, JSON-safe owner reference `owner`: `{ accountId, family, index, blockchain }`, plus the `ownerRecord` to store.
    - Default rule: EVM account 0 if the wallet has an EVM wallet, else Solana account 0, else Tron account 0.
    - Override `owner: { family, index = 0, blockchain }`.
    - Refused as owner, with no silent fallback to another family: accounts whose reported address is not the key they sign with (ERC-4337 or Safe smart accounts, Tron gas-free accounts, gasless accounts of unknown packages; see "Gasless and smart accounts"), and wallets with no signing standard (Bitcoin, TON including TON gasless, Aptos, unknown). If the EVM wallet of a wallet is a smart account, the rule throws and asks for the plain EVM wallet of the same seed as `owner`. It does not fall back to Solana, which would change the owner silently when the EVM wallet changes.
@@ -30,9 +30,23 @@ Two parts:
 ## Why
 
 - It is the only option that keeps M8: the owner account signs, and only through its own protocol instance. No instance holds a second signer.
-- The owner reference is public data (the owner id is a public address). Putting it in config is safe and survives restarts. With the same seed and the same rule, the same owner id comes back (seed recovery).
+- The owner reference is public data (the owner id is a public address). Putting it in config is safe. The record the app stores brings the same owner back on every run; without it, discovery finds the funded owner of the same seed (seed recovery).
 - The rule is in one function, run once. The protocol does not guess from its own account, so all instances agree.
 - Sessions: the owner's session is found by owner id and session scope (base url plus API key fingerprint). The token still goes only to clients of the scope that opened it. A disposed owner account drops it.
+
+## Locking the owner (approved by Tyler, 2026-12-18)
+
+Goal: the owner never changes silently, even across a reinstall, a restore on a new device, or a wallet that adds a chain. The default rule alone does not guarantee it: it depends on the registered wallets.
+
+- **State lives with the app.** WDK protocols are stateless (core builds a new instance per `getSwidgeProtocol` call, and a protocol gets only its account and config), and this module stores nothing between runs. So `resolveConfidentialOwner` returns `ownerRecord`, `{ version: 1, family, index, accountId }`: public data only (no token, no key, no signature), JSON-safe, small. The app persists it and passes it back.
+- **With `stored`.** The record is validated (version, family, index, owner id format, no burn id), then the wallet's account at that family and index (all listed blockchains of the family, or `owner.blockchain`) must derive the record's owner id. Then that owner is returned (`source: 'stored'`) and the rule is never applied again. Otherwise `ConfidentialSwapError` `CONFIDENTIAL_OWNER_MISMATCH` (another seed or wallet), `ValueError` (the family's wallet is not registered), or `CONFIDENTIAL_OWNER_UNSUPPORTED` (that account became a smart or gas-free account). Never a fallback. Nothing is signed or requested. An `owner` choice that names another family or index than the record is a `ValueError`.
+- **Without `stored` (first run, reinstall, restore): discovery.** Candidates, once per owner id: the `owner` choice if set, then EVM account 0, Solana account 0, Tron account 0; accounts that cannot own a balance are no candidates. Each candidate signs in through a protocol instance bound to its own account (M8 holds: no instance signs for another account) and its balance is read. Funds (any amount above 0) under exactly one candidate lock it, even if it is not the default (`source: 'funds'`). Funds under several pick the first in that order; the others come back in `otherBalances` (owner id, family, index, blockchain, balances) for the app to offer a merge by private send. No funds apply the rule (`source: 'rule'`), which for a refused EVM account still throws. Discovery never quotes, never spends and never retries a sign-in; any sign-in or balance read failure stops it, so no owner is chosen on partial data. One signature per candidate (with `cacheSession: false`, the balance read signs in). The sessions stay cached as the config says, so a merge needs no new sign-in. It needs `config` (the protocol config with `apiKey` or `baseUrl`), else `ValueError`.
+- **`discover: false`** applies the rule with no signature (hardware wallets that do not want several prompts). Risk, documented: a restore without the record does not find a balance under another candidate; the app shows an empty balance until it passes the right record or `owner`. The funds are not lost.
+- **Order with an `owner` choice.** The choice comes first: it wins when nothing is funded or when it is funded, but a funded default candidate beats an unfunded choice. That is the point of the lock: never hide an existing balance.
+
+Why this shape: the record is the only thing that must survive, it is public, and its check is cheap and offline (an address read). Discovery runs only when the record is missing, which is exactly when the rule could pick the wrong owner. Merging is left to the app (a private send already has every check), so the module never moves funds on its own.
+
+Not covered: discovery looks at account index 0 of each family and the `owner` choice only; a balance under another index needs the record or `owner`.
 
 ## Gasless and smart accounts (decided 2026-12-18, left to us by Tyler)
 
@@ -57,6 +71,6 @@ Behaviour change: before, a Tron gas-free account could own a balance per instan
 
 ## Limits
 
-- The owner never changes on its own, but the default rule depends on the wallets the app registers. An app that adds an EVM wallet to a Solana-only wallet gets a new default owner. Apps should store the reference after the first run, or pin `owner`. The old balance stays with the old owner; move it with a private send.
+- The default rule depends on the wallets the app registers (adding an EVM wallet to a Solana-only wallet changes the default). The stored record and discovery ("Locking the owner") keep the owner from changing; an app that stores nothing and sets `discover: false` is back to the rule alone.
 - The constructor checks the owner id's format and refuses burn ids, but cannot know whether the app controls it. Pass only what `resolveConfidentialOwner` returned.
 - Confidential is not anonymous: the owner id is the public address of the owner account, and the legs in (shields) and out (withdraws) are public chain transfers.
