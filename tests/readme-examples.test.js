@@ -1003,7 +1003,7 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
             { token: ETH_USDT_ASSET, amount: 5_000_000n }
           ]
         })
-        // 1Click has no status for a shield: the example never asks for one.
+        // The example confirms the shield by the balance: it never asks for the status.
         expect(fetchMock.mock.calls.some(([url]) => url.includes('/v0/status'))).toBe(false)
         const request = quoteBody({
           dry: false,
@@ -1113,16 +1113,21 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
         expectAccountCalls({ getAddress: [[], [], [], []] })
       })
 
-      test("should read the balance when the submission's outcome is unknown, and sign nothing more", async () => {
+      test("should confirm from the balance when the submission's outcome is unknown, and sign nothing more", async () => {
         mockSpend({ submitIntent: () => jsonResponse({ message: 'dummy-internal-error' }, 500) })
         const nearIntents = await createNearIntents(SEED)
 
         const outcome = await withdrawUsdt(nearIntents, RECIPIENT, 2_000_000n)
 
         expect(outcome).toEqual({
-          status: 'UNKNOWN',
-          intentDeadline: JSON.parse(JSON.stringify(spendPayload(liveQuote, OWNER_ID))).deadline,
-          balances: [{ token: NEAR_USDT_ASSET, amount: 3_000_000n }, { token: ARB_USDC_ASSET, amount: 1_250_000n }]
+          status: 'SETTLED',
+          operation: 'withdraw',
+          id: liveQuote.quote.depositAddress,
+          debit: { token: NEAR_USDT_ASSET, expected: 2_000_000n, observed: 2_000_000n },
+          credit: undefined,
+          balances: [{ token: NEAR_USDT_ASSET, amount: 3_000_000n }, { token: ARB_USDC_ASSET, amount: 1_250_000n }],
+          reads: 1,
+          intentDeadline: JSON.parse(JSON.stringify(spendPayload(liveQuote, OWNER_ID))).deadline
         })
         // After the failed submission: one balance read, no status request and no second intent.
         expect(fetchMock.mock.calls.slice(-2).map(([url]) => url)).toEqual([`${DEFAULT_BASE_URL}/v0/submit-intent`, `${DEFAULT_BASE_URL}/v0/account/balances`])

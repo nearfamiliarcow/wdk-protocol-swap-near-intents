@@ -24,7 +24,7 @@ export async function shieldUsdt (nearIntents, amount) {
 
   const result = await nearIntents.swidge({ fromToken: USDT, toToken: USDT, fromTokenAmount: amount, toConfidentialBalance: true })
 
-  // 1Click has no status for a shield: the balance confirms it. Only reads, never resends.
+  // The balance confirms the shield. Only reads, never resends.
   const { status, balances } = await nearIntents.waitForConfidentialSettlement(result, { before })
   return { status, balances } // 'SETTLED' once credited, else 'TIMEOUT'
 }

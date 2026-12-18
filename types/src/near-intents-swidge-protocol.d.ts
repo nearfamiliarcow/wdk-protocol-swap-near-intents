@@ -15,6 +15,7 @@
 import { SwidgeProtocol, ProviderError, ValueError } from '@tetherto/wdk-wallet/protocols'
 
 import type { IWalletAccount, IWalletAccountReadOnly } from '@tetherto/wdk-wallet'
+import type { IntentErrorDetails } from './errors.js'
 import type {
   SwidgeCommonOptions,
   SwidgeExactInOptions,
@@ -300,7 +301,7 @@ export type ShieldDepositOptions = {
 
 /** A shield deposit: a live 1Click quote into the bound account's NEAR Confidential Balance, for another account or wallet to pay. */
 export type ShieldDeposit = {
-  /** The swidge id: the deposit address, or '<address>#<memo>'. 1Click has no status for a shield; confirm it with waitForConfidentialSettlement. */
+  /** The swidge id: the deposit address, or '<address>#<memo>'. 1Click shows the status of a shield only to the signed-in owner (getSwidgeStatus); waitForConfidentialSettlement confirms it from the balance. */
   id: string
   /** The one-time 1Click deposit address to pay. */
   depositAddress: string
@@ -375,7 +376,7 @@ export type WaitForCompletionOptions = {
 
 /** The NEAR Intents specific options of {@link NearIntentsSwidgeProtocol#getSwidgeStatus}. */
 export type NearIntentsSwidgeStatusExtraOptions = {
-  /** True if the id is a shield or a spend of a NEAR Confidential Balance, for ids this process did not quote; a 1Click 404 then throws ConfidentialStatusUnavailableError (default: false; ids this process quoted are known). */
+  /** True if the id is a shield or a spend of a NEAR Confidential Balance, for ids this process did not quote: the account's session goes with the request, and a 1Click 404 throws ConfidentialStatusUnavailableError (default: false; ids this process quoted are known). */
   confidential?: boolean
 }
 
@@ -425,8 +426,8 @@ export type ConfidentialSettlementOptions = {
   signal?: AbortSignal
 }
 
-/** A shield or spend of a NEAR Confidential Balance to confirm: the result of swidge with 'toConfidentialBalance' or 'fromConfidentialBalance', or a shield deposit of createShieldDeposit. */
-export type ConfidentialSettlementTarget = NearIntentsSwidgeResult | ShieldDeposit
+/** A shield or spend of a NEAR Confidential Balance to confirm: the result of swidge with 'toConfidentialBalance' or 'fromConfidentialBalance', a shield deposit of createShieldDeposit, or the error of a spend whose signed intent was submitted ('CONFIDENTIAL_SIGNATURE_REJECTED' or 'INTENT_OUTCOME_UNKNOWN', which carry the spend's quote and the balance read before it). */
+export type ConfidentialSettlementTarget = NearIntentsSwidgeResult | ShieldDeposit | IntentErrorDetails
 
 /** A network fee estimate that is included in the quote's 'fees'. */
 export type NetworkFeeEstimateAvailable = {
@@ -793,9 +794,10 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * With 'toConfidentialBalance', the swidge is a shield: the output goes into the bound
    * account's NEAR Confidential Balance (recipient type CONFIDENTIAL_INTENTS, recipient the owner
    * id, swap type EXACT_INPUT), and the deposit is sent from the account's chain with the same
-   * checks. The account's session token, if it has a valid one, is sent with the quote. 1Click
-   * has no status for a shield: read {@link getConfidentialBalances} before it, then confirm it
-   * with {@link waitForConfidentialSettlement} and that read as 'before'.
+   * checks. The account's session token, if it has a valid one, is sent with the quote. Read
+   * {@link getConfidentialBalances} before it, then confirm it with
+   * {@link waitForConfidentialSettlement} and that read as 'before'; with the owner signed in,
+   * {@link getSwidgeStatus} also shows its 1Click status.
    *
    * With 'fromConfidentialBalance', the swidge spends from the bound account's NEAR
    * Confidential Balance: a withdraw to 'recipient' on 'toChain', or with 'toConfidentialBalance'
@@ -810,8 +812,9 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * the account signs the exact payload string with `account.sign`, and the signed intent is
    * submitted (POST /v0/submit-intent). No chain transaction is sent and nothing is retried. The
    * result has the deposit address as 'id', no 'hash', no 'transactions', 'hashType' 'intent',
-   * the 'intentHash' and 'confidentialBalanceBefore'; 1Click has no status for a spend, so confirm
-   * it with {@link waitForConfidentialSettlement}.
+   * the 'intentHash' and 'confidentialBalanceBefore'; confirm it with
+   * {@link waitForConfidentialSettlement} (with the owner signed in, {@link getSwidgeStatus} also
+   * shows its 1Click status).
    *
    * @param options - The tokens, chains and amount (exact-in, exact-out or max. send) to swidge, and the optional recipient, refund address, slippage, min. output, swap type, confidentiality, shield and spend flags.
    * @param config - Optional fee caps for this call (maxNetworkFeeBps, maxProtocolFeeBps).
@@ -851,10 +854,10 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ConfidentialSwapError} If 'toConfidentialBalance' is set and 1Click requires a NEAR Confidential Balance session for the quote (reason CONFIDENTIAL_SESSION_REQUIRED); call authenticateConfidentialBalance first.
    * @throws {ConfidentialSwapError} If 'fromConfidentialBalance' is set and the balance cannot be read: the account has no session for this 'baseUrl' and 'apiKey' (reason CONFIDENTIAL_SESSION_REQUIRED; call authenticateConfidentialBalance first), the session has expired or 1Click no longer accepts it (CONFIDENTIAL_SESSION_EXPIRED), or, with 'cacheSession' false, 1Click refuses the sign-in (CONFIDENTIAL_AUTH_REJECTED); nothing is quoted.
    * @throws {ConfidentialSwapError} If 'fromConfidentialBalance' is set and the intent 1Click generated is not exactly a transfer of the quoted input from the balance to the quote's deposit address, signed by the owner, for an allowed verifying contract ('confidentialBalance.verifyingContracts'), with a strict RFC 3339 UTC deadline after now, not after the quote deadline and at most 'confidentialBalance.maxIntentLifetimeMs' from now, a versioned nonce whose deadline is not after the payload deadline, and no memo (or an empty one), as exactly one JSON object with no repeated key and no '\u' escape (reason CONFIDENTIAL_INTENT_REJECTED); nothing is signed.
-   * @throws {ConfidentialSwapError} If 'fromConfidentialBalance' is set and 1Click refuses the signed intent with HTTP 400 or 401 and exactly one of its documented messages, 'signature verification failed', 'Signature verification failed', 'invalid nonce' or 'timestamp validation failed' (reason CONFIDENTIAL_SIGNATURE_REJECTED); 1Click reports the intent as not executed. The error has the IntentErrorDetails ('id', 'depositAddress' and 'intentDeadline'); the signed intent stays valid until 'intentDeadline', so check the balance first (getConfidentialBalances; 1Click has no status for a spend) and never sign a second intent for the same quote.
+   * @throws {ConfidentialSwapError} If 'fromConfidentialBalance' is set and 1Click refuses the signed intent with HTTP 400 or 401 and exactly one of its documented messages, 'signature verification failed', 'Signature verification failed', 'invalid nonce' or 'timestamp validation failed' (reason CONFIDENTIAL_SIGNATURE_REJECTED); 1Click reports the intent as not executed. The error has the IntentErrorDetails ('id', 'depositAddress', 'intentDeadline', 'quoteResponse' and 'confidentialBalanceBefore'); the signed intent stays valid until 'intentDeadline', so confirm from the balance first (waitForConfidentialSettlement(error); with the owner signed in, getSwidgeStatus is a second check) and never sign a second intent for the same quote.
    * @throws {QuoteExpiredError} If the quote is past its deadline or older than 'maxQuoteAgeMs'; request a new quote.
    * @throws {QuoteAlreadyUsedError} If a deposit was already sent to the quote's deposit address in this process.
-   * @throws {ProviderError} If 'fromConfidentialBalance' is set and the submission of the signed intent fails in a way that does not tell whether 1Click executed it: a timeout, a network error, any other HTTP status or message, or a malformed answer (reason INTENT_OUTCOME_UNKNOWN); the error has the IntentErrorDetails ('id', 'depositAddress', 'intentDeadline' and 'correlationId'); 1Click may still execute the intent until 'intentDeadline', so check the balance (getConfidentialBalances; 1Click has no status for a spend) before a new quote.
+   * @throws {ProviderError} If 'fromConfidentialBalance' is set and the submission of the signed intent fails in a way that does not tell whether 1Click executed it: a timeout, a network error, any other HTTP status or message (an HTTP 400 or 422 refusal such as 'Signed intent simulation failed' included: its message says 1Click refused it), or a malformed answer (reason INTENT_OUTCOME_UNKNOWN); the error has the IntentErrorDetails ('id', 'depositAddress', 'intentDeadline', 'correlationId', 'quoteResponse' and 'confidentialBalanceBefore'); 1Click may still execute the intent until 'intentDeadline', so confirm from the balance (waitForConfidentialSettlement(error); with the owner signed in, getSwidgeStatus is a second check) before a new quote.
    * @throws {ProviderError} If 'fromConfidentialBalance' is set and the wallet fails to sign the intent, or returns a signature in an unexpected format (reason INTENT_SIGN_FAILED); nothing was submitted.
    * @throws {ProviderError} If 'fromConfidentialBalance' is set with 'cacheSession' false and without 'nonceSalt', and the current salt of intents.near cannot be read from the NEAR RPC for the sign-in (reason NONCE_SALT_READ_FAILED); nothing is signed or quoted.
    * @throws {ProviderError} If the 1Click API (or the quote provider) fails.
@@ -930,7 +933,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * @throws {ValueError} If 'intervalMs', 'timeoutMs' or 'notFoundGraceMs' is not a non-negative integer.
    * @throws {TimeoutError} If the swidge is not final after 'timeoutMs'.
    * @throws {NoSuchElementError} If 1Click still does not know the id after 'notFoundGraceMs'.
-   * @throws {NoSuchElementError} At the first 404 if the id is a shield or spend of a NEAR Confidential Balance (a ConfidentialStatusUnavailableError): 1Click has no status for them; use waitForConfidentialSettlement.
+   * @throws {NoSuchElementError} At once if 1Click gives no status for a shield or spend of a NEAR Confidential Balance (a ConfidentialStatusUnavailableError, as getSwidgeStatus throws it): sign the owner in, or use waitForConfidentialSettlement.
    * @throws {ProviderError} If the 1Click API fails with a non-transient error.
    * @throws {WaitAbortedError} If the 'signal' option aborts the wait; the signal's reason is the 'cause'.
    */
@@ -945,17 +948,22 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * maps to 'action-required' with the shortfall and deadline; SUCCESS to 'completed'; REFUNDED
    * to 'refunded'; FAILED to 'failed'; unknown statuses to 'pending'.
    *
-   * @param id - The swidge id returned by swidge: the deposit address, or '<address>#<memo>' when the quote had a memo.
-   * 1Click answers 404 for the shields and spends of a NEAR Confidential Balance. For an id this
-   * process quoted as one, or with 'confidential: true', the 404 is a
-   * ConfidentialStatusUnavailableError that names {@link waitForConfidentialSettlement}.
+   * For the shields and spends of a NEAR Confidential Balance (an id this process quoted as one,
+   * or with 'confidential: true'), the account's valid session from
+   * {@link authenticateConfidentialBalance} goes with the request as 'Authorization: Bearer',
+   * next to the API key: 1Click shows their status only to the owner (observed live, mainnet,
+   * 2026-12-17; not in the 1Click OpenAPI). The status then maps like a public swap. Without a
+   * session, 1Click answers 404, which is a ConfidentialStatusUnavailableError that says to sign
+   * the owner in or use {@link waitForConfidentialSettlement}; a 404 or 403 with the session, or a
+   * 401 (the session is dropped), is one too. No new session is signed for a status read.
    *
+   * @param id - The swidge id returned by swidge: the deposit address, or '<address>#<memo>' when the quote had a memo.
    * @param options - The source and destination chains to label the transactions with (default: the chains of the quoted assets), and whether the id is a confidential operation.
    * @returns The current swidge status: the WDK status, the raw 1Click status, the source and destination transactions and, for 'action-required', the shortfall to send.
    * @throws {ValueError} If the id is empty or blank.
    * @throws {ValueError} If the id has a memo separator with an empty address or memo.
    * @throws {NoSuchElementError} If 1Click knows no swidge with the given id.
-   * @throws {NoSuchElementError} If 1Click answers 404 for a shield or spend of a NEAR Confidential Balance (a ConfidentialStatusUnavailableError with the 'id'): confirm it with waitForConfidentialSettlement.
+   * @throws {NoSuchElementError} If 1Click gives no status for a shield or spend of a NEAR Confidential Balance (a ConfidentialStatusUnavailableError with the 'id' and 'sessionSent'): a 404 without the owner's session (sign the owner in, or use waitForConfidentialSettlement), or a 404, 403 or 401 with it (use waitForConfidentialSettlement; after a 401, the session is dropped).
    * @throws {ProviderError} If the 1Click API fails to return the status.
    */
   getSwidgeStatus (id: string, options?: NearIntentsSwidgeStatusOptions): Promise<NearIntentsSwidgeStatusResult>
@@ -1060,10 +1068,12 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
 
   /**
    * Waits until the bound account's NEAR Confidential Balance shows that a shield or spend
-   * settled. 1Click has no status for these operations (GET /v0/status answers 404 for their
-   * deposit addresses), so the balance is the confirmation: it is read like
-   * {@link getConfidentialBalances} every 'intervalMs' and compared with the read from before the
-   * operation ('before', or the 'confidentialBalanceBefore' of a spend result).
+   * settled: it reads the balance like {@link getConfidentialBalances} every 'intervalMs' and
+   * compares it with the read from before the operation ('before', or the
+   * 'confidentialBalanceBefore' of a spend result). This is independent of the 1Click status,
+   * which {@link getSwidgeStatus} shows only to the signed-in owner and which the 1Click OpenAPI
+   * does not document for these operations: the two are separate checks, and the balance is the
+   * one the module relies on.
    *
    * What settles, from the verified quote of the result: a shield, a credit of at least the
    * quoted min. output of the destination token; a private swap, a debit of the quoted input of
@@ -1078,7 +1088,7 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * const before = await protocol.getConfidentialBalances()
    * const shield = await protocol.swidge({ fromToken, toToken, toChain: 'near', fromTokenAmount, toConfidentialBalance: true })
    * const outcome = await protocol.waitForConfidentialSettlement(shield, { before })
-   * @param result - The result of the shield or spend: a swidge result, or a shield deposit of createShieldDeposit.
+   * @param result - The result of the shield or spend: a swidge result, a shield deposit of createShieldDeposit, or the error of a spend whose signed intent was submitted (CONFIDENTIAL_SIGNATURE_REJECTED or INTENT_OUTCOME_UNKNOWN).
    * @param options - The read from before the operation, the polling interval, the timeout and the abort signal (default: the default of each option).
    * @returns 'SETTLED' with the observed changes once the balance shows them, else 'TIMEOUT' with the last read after 'timeoutMs'.
    * @throws {ValueError} If 'intervalMs' or 'timeoutMs' is not a non-negative integer.
@@ -1102,8 +1112,9 @@ export default class NearIntentsSwidgeProtocol extends SwidgeProtocol {
    * account or wallet to pay: a different account of the host app (e.g. its Tron or Bitcoin
    * account) or an external wallet sends 'amountIn' of 'fromToken' to 'depositAddress' on
    * 'fromChain'. The bound account is the owner; it signs nothing and sends nothing. Works with
-   * read-only accounts. 1Click has no status for a shield: read {@link getConfidentialBalances}
-   * before the payment, then confirm it with {@link waitForConfidentialSettlement}.
+   * read-only accounts. Read {@link getConfidentialBalances} before the payment, then confirm it
+   * with {@link waitForConfidentialSettlement}; with the owner signed in, {@link getSwidgeStatus}
+   * also shows its 1Click status.
    *
    * The quote is EXACT_INPUT, with recipient type CONFIDENTIAL_INTENTS and the owner id as
    * recipient, and is verified like a swidge quote (signature, echoed request, amounts, deposit

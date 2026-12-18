@@ -101,7 +101,7 @@ export async function canonicalOwner (): Promise<void> {
   void options
 }
 
-// 1Click has no status for shields and spends: confirm them by the balance.
+// Shields and spends: confirm them by the balance; the status needs the owner's session.
 export async function confidentialSettlement (shield: NearIntentsSwidgeResult, deposit: ShieldDeposit): Promise<void> {
   const protocol = new NearIntentsSwidgeProtocol(account, { apiKey: 'x' })
   const before: ConfidentialBalanceEntry[] = await protocol.getConfidentialBalances()
@@ -116,9 +116,10 @@ export async function confidentialSettlement (shield: NearIntentsSwidgeResult, d
   try {
     await protocol.getSwidgeStatus(shield.id, statusOptions)
   } catch (error) {
-    if (error instanceof ConfidentialStatusUnavailableError) void error.id
+    if (error instanceof ConfidentialStatusUnavailableError) void (error.id + String(error.sessionSent satisfies boolean))
   }
   void new ConfidentialStatusUnavailableError('x', { id: 'x' })
+  void new ConfidentialStatusUnavailableError('x', { id: 'x', sessionSent: true })
   void (outcome.status === 'SETTLED' || outcome.status === 'TIMEOUT')
   void settled
   void operation
@@ -192,7 +193,9 @@ export async function spend (): Promise<void> {
       const details = error as ProviderError & IntentErrorDetails
       const intentDeadline: string = details.intentDeadline
       void intentDeadline
-      void (await protocol.getSwidgeStatus(details.id)).status
+      const spendTarget: ConfidentialSettlementTarget = details
+      void (await protocol.waitForConfidentialSettlement(spendTarget)).status
+      void details.confidentialBalanceBefore
     }
   }
   void ConfidentialSwapErrorReason.SIGNATURE_REJECTED

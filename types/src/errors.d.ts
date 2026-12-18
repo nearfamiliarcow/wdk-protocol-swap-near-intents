@@ -15,6 +15,7 @@
 import { NoSuchElementError, ProviderError, ValueError, WdkError } from '@tetherto/wdk-wallet/protocols'
 
 import type { ProviderErrorReason } from '@tetherto/wdk-wallet'
+import type { ConfidentialBalanceEntry, OneClickQuoteResponse } from './near-intents-swidge-protocol.js'
 
 /**
  * The reasons this module sets on the errors it throws or returns, besides the reasons of the
@@ -94,7 +95,7 @@ export type DepositErrorDetails = {
  * throws once the signed intent was submitted.
  */
 export type IntentErrorDetails = {
-  /** The swidge id of the spend (its deposit address); 1Click has no status for it, so check the balance. */
+  /** The swidge id of the spend (its deposit address); check the balance (with the owner signed in, getSwidgeStatus is a second check). */
   id: string
   /** The 1Click deposit address the signed intent transfers to. */
   depositAddress: string
@@ -102,6 +103,10 @@ export type IntentErrorDetails = {
   intentDeadline: string
   /** The 1Click correlation id of the failed submission, else of the generated intent, if known. */
   correlationId?: string
+  /** The verified quote of the spend, as on a spend result: pass the error to waitForConfidentialSettlement to see from the balance whether the spend settled. */
+  quoteResponse: OneClickQuoteResponse
+  /** The amounts of the origin and destination tokens in the balance read before the live quote, as on a spend result; waitForConfidentialSettlement compares with them. */
+  confidentialBalanceBefore: ConfidentialBalanceEntry[]
 }
 
 /** The details of a failed 1Click request. */
@@ -200,7 +205,9 @@ export type WaitAbortedErrorOptions = {
 export type ConfidentialStatusUnavailableErrorOptions = {
   /** The swidge id of the shield or spend. */
   id: string
-  /** The 1Click 404, if any. */
+  /** True if the owner's session went with the status request (default: false). */
+  sessionSent?: boolean
+  /** The 1Click error (404, or 401 or 403 with the session), if any. */
   cause?: unknown
 }
 
@@ -392,20 +399,29 @@ export class WaitAbortedError extends WdkError {
 }
 
 /**
- * An error that tells the caller that 1Click has no status for a NEAR Confidential Balance
- * operation (a shield or a spend): GET /v0/status answers HTTP 404 for their deposit addresses
- * (live, mainnet, 2026-12-17). Confirm the operation with waitForConfidentialSettlement instead.
- * A {@link NoSuchElementError}, as the base status contract declares.
+ * An error that tells the caller that 1Click gave no status for a NEAR Confidential Balance
+ * operation (a shield or a spend). GET /v0/status answers HTTP 404 for their deposit addresses
+ * unless the owner's User-Session goes with the partner API key (observed live, mainnet,
+ * 2026-12-17; not in the 1Click OpenAPI). Without 'sessionSent', sign the owner in with
+ * authenticateConfidentialBalance and ask again; either way, waitForConfidentialSettlement
+ * confirms the operation from the balance. A {@link NoSuchElementError}, as the base status
+ * contract declares.
  */
 export class ConfidentialStatusUnavailableError extends NoSuchElementError {
   /**
    * Creates a new confidential status unavailable error.
    *
    * @param message - The human-readable description of the failure.
-   * @param options - The swidge id and the 1Click 404 as 'cause'.
+   * @param options - The swidge id, whether the owner's session was sent, and the 1Click error as 'cause'.
    */
   constructor (message: string, options: ConfidentialStatusUnavailableErrorOptions)
 
-  /** The swidge id of the shield or spend 1Click has no status for. */
+  /** The swidge id of the shield or spend 1Click gave no status for. */
   id: string
+
+  /**
+   * True if the owner's session went with the status request: signing in again does not help
+   * unless 1Click refused the session (HTTP 401); confirm from the balance.
+   */
+  sessionSent: boolean
 }

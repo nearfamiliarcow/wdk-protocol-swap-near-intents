@@ -30,6 +30,6 @@ export async function sendPrivately (nearIntents, recipientId, amount) {
     recipient: recipientId
   })
 
-  // 1Click has no status for a spend: settled once your balance is debited.
+  // The balance confirms the spend: settled once your balance is debited.
   return nearIntents.waitForConfidentialSettlement(result)
 }
