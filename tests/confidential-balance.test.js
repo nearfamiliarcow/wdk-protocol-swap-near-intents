@@ -1027,7 +1027,17 @@ describe('NearIntentsSwidgeProtocol', () => {
       const session = await protocol.authenticateConfidentialBalance()
 
       expect(session).toEqual({ accountId: EVM.accountId, standard: 'erc191', expiresAt: EXPIRES_AT })
-      await expectSessionRequired(createProtocol(account).getConfidentialBalances())
+    })
+
+    test("should leave no session for the other protocol instances after a sign-in with 'cacheSession' false", async () => {
+      const account = evmAccount()
+      await createProtocol(account, { confidentialBalance: { cacheSession: false } }).authenticateConfidentialBalance()
+      fetchMock.mockClear()
+
+      const promise = createProtocol(account).getConfidentialBalances()
+
+      await expectSessionRequired(promise)
+      expect(fetchMock).not.toHaveBeenCalled()
     })
   })
 
@@ -1196,7 +1206,21 @@ describe('NearIntentsSwidgeProtocol', () => {
         message: 'The NEAR Confidential Balance session has expired and its refresh token too. Call ensureConfidentialSession() on the protocol of this account (one wallet signature, at a moment the app chooses) and try again. Nothing was sent.',
         reauth: { ownerId: EVM.accountId, family: 'evm' }
       })
-      await expectSessionRequired(protocol.getConfidentialBalances())
+      expect(fetchMock).not.toHaveBeenCalled()
+      expect(signMock).not.toHaveBeenCalled()
+    })
+
+    test('should have dropped the session once its access and refresh tokens expired', async () => {
+      const protocol = createProtocol(evmAccount())
+      await protocol.authenticateConfidentialBalance()
+      jest.setSystemTime(NOW + REFRESH_LIFETIME_MS - 30_000)
+      await protocol.getConfidentialBalances().catch(() => {})
+      fetchMock.mockClear()
+      signMock.mockClear()
+
+      const promise = protocol.getConfidentialBalances()
+
+      await expectSessionRequired(promise)
       expect(fetchMock).not.toHaveBeenCalled()
       expect(signMock).not.toHaveBeenCalled()
     })
@@ -1238,8 +1262,22 @@ describe('NearIntentsSwidgeProtocol', () => {
         status: 401,
         cause: { reason: 'UNAUTHORIZED', status: 401 }
       })
-      await expectSessionRequired(protocol.getConfidentialBalances())
-      expect(postedBodies(fetchMock, '/v0/auth/refresh')).toHaveLength(1)
+      expect(postedBodies(fetchMock, '/v0/auth/refresh')).toEqual([{ refreshToken: DUMMY_REFRESH_TOKEN }])
+      expect(signMock).not.toHaveBeenCalled()
+    })
+
+    test('should have dropped the session after 1Click refused the renewed token too', async () => {
+      routeFetch(fetchMock, { balances: () => jsonResponse({ message: 'Unauthorized' }, 401) })
+      const protocol = createProtocol(evmAccount())
+      await protocol.authenticateConfidentialBalance()
+      await protocol.getConfidentialBalances().catch(() => {})
+      fetchMock.mockClear()
+      signMock.mockClear()
+
+      const promise = protocol.getConfidentialBalances()
+
+      await expectSessionRequired(promise)
+      expect(fetchMock).not.toHaveBeenCalled()
       expect(signMock).not.toHaveBeenCalled()
     })
 
@@ -1307,8 +1345,21 @@ describe('NearIntentsSwidgeProtocol', () => {
       await expect(promise).rejects.toMatchObject({
         message: 'The account has been disposed; its NEAR Confidential Balance session was dropped. Nothing was sent.'
       })
+      expect(fetchMock).not.toHaveBeenCalled()
+    })
+
+    test('should have dropped the session of an account read while it was disposed', async () => {
+      const account = evmAccount()
+      const protocol = createProtocol(account)
+      await protocol.authenticateConfidentialBalance()
+      account.disposed = true
+      await protocol.getConfidentialBalances().catch(() => {})
       account.disposed = false
-      await expectSessionRequired(protocol.getConfidentialBalances())
+      fetchMock.mockClear()
+
+      const promise = protocol.getConfidentialBalances()
+
+      await expectSessionRequired(promise)
       expect(fetchMock).not.toHaveBeenCalled()
     })
 
@@ -1341,7 +1392,44 @@ describe('NearIntentsSwidgeProtocol', () => {
         expect(fetchMock).toHaveBeenNthCalledWith(1, NEAR_RPC_URL, saltRpcInit())
         expect(fetchMock).toHaveBeenNthCalledWith(4, AUTH_URL, fetchInit('POST', { body: { signedData: EVM_SIGNED_DATA } }))
         expect(fetchMock).toHaveBeenNthCalledWith(5, BALANCES_URL, fetchInit('GET', { bearer: DUMMY_ACCESS_TOKEN }))
-        await expectSessionRequired(createProtocol(account).getConfidentialBalances())
+      })
+
+      test('should keep no session of its reads for the other protocol instances of the account', async () => {
+        const account = evmAccount()
+        await createProtocol(account, { confidentialBalance: { cacheSession: false } }).getConfidentialBalances()
+        fetchMock.mockClear()
+        signMock.mockClear()
+
+        const promise = createProtocol(account).getConfidentialBalances()
+
+        await expectSessionRequired(promise)
+        expect(fetchMock).not.toHaveBeenCalled()
+        expect(signMock).not.toHaveBeenCalled()
+      })
+
+      test('should throw a ConfidentialSwapError CONFIDENTIAL_SESSION_EXPIRED if 1Click refuses the session of the read, and renew nothing', async () => {
+        routeFetch(fetchMock, { balances: () => jsonResponse({ message: 'Unauthorized' }, 401) })
+        const protocol = createProtocol(evmAccount(), { confidentialBalance: { cacheSession: false } })
+
+        const promise = protocol.getConfidentialBalances()
+
+        await expect(promise).rejects.toBeInstanceOf(ConfidentialSwapError)
+        await expect(promise).rejects.toMatchObject({
+          reason: 'CONFIDENTIAL_SESSION_EXPIRED',
+          message: "1Click no longer accepts the NEAR Confidential Balance session of this read ('cacheSession' false keeps no session to renew).",
+          reauth: undefined,
+          method: 'GET',
+          path: '/v0/account/balances',
+          status: 401,
+          cause: { reason: 'UNAUTHORIZED', status: 401 }
+        })
+        expect(fetchMock.mock.calls).toEqual([
+          [NEAR_RPC_URL, saltRpcInit()],
+          [AUTH_URL, fetchInit('POST', { body: { signedData: EVM_SIGNED_DATA } })],
+          [BALANCES_URL, fetchInit('GET', { bearer: DUMMY_ACCESS_TOKEN })]
+        ])
+        expect(signMock).toHaveBeenCalledTimes(1)
+        expect(signMock).toHaveBeenCalledWith(EVM.payload)
       })
 
       test('should throw an AccountRequiredError for a read-only account', async () => {
@@ -1396,7 +1484,7 @@ describe('NearIntentsSwidgeProtocol', () => {
           reason: 'CONFIDENTIAL_AUTH_REJECTED',
           message: `1Click refused the signed NEAR Confidential Balance authentication (Signature verification failed). No session was opened.${SALT_HINT}`
         })
-        expect(oneClickCalls()).toHaveLength(1)
+        expect(oneClickCalls()).toEqual([[AUTH_URL, fetchInit('POST', { body: { signedData: EVM_SIGNED_DATA } })]])
       })
     })
   })

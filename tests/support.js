@@ -482,6 +482,9 @@ export function quoteRequestBody (overrides = {}) {
 
 // --- NEAR Confidential Balance sessions ---------------------------------------------------
 
+/** The sentence a session error adds to tell the app how to sign in again. */
+export const ENSURE_HINT = ' Call ensureConfidentialSession() on the protocol of this account (one wallet signature, at a moment the app chooses) and try again.'
+
 /** A second proxy base url, for the session scope tests. */
 export const OTHER_PROXY_URL = 'https://dummy-other-proxy.example.com'
 

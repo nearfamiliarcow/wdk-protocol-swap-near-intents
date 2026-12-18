@@ -914,6 +914,15 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
     })
 
     describe('keeping the user signed in', () => {
+      const DUMMY_ACCESS_TOKEN = loadFixture('confidential/auth-response.json').accessToken
+      const DUMMY_REFRESH_TOKEN = loadFixture('confidential/auth-response.json').refreshToken
+
+      /**
+       * 1 ms after the access token of the sign-in fixture (3600 s) has less than 10 minutes left:
+       * NOW + 3600 s - 600 s + 1 ms.
+       */
+      const INSIDE_RENEWAL_MARGIN = NOW + 3_000_001
+
       const BALANCES = [
         { token: 'nep141:usdt.tether-token.near', amount: 5_000_000n },
         { token: 'nep141:arb-0xaf88d065e77c8cc2239327c5edb3a432268e5831.omft.near', amount: 1_250_000n }
@@ -928,7 +937,7 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
         await expect(openPrivateBalance(nearIntents)).resolves.toEqual(BALANCES)
         await expect(openPrivateBalance(nearIntents)).resolves.toEqual(BALANCES)
         // Less than 10 minutes of the access token left: renewed with the refresh token.
-        jest.setSystemTime(NOW + 3_000_001)
+        jest.setSystemTime(INSIDE_RENEWAL_MARGIN)
         await expect(openPrivateBalance(nearIntents)).resolves.toEqual(BALANCES)
 
         expect(logMock.mock.calls).toEqual([
@@ -936,8 +945,10 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
           ['NEAR Confidential Balance session:', 'cached'],
           ['NEAR Confidential Balance session:', 'refreshed']
         ])
+        const [{ signedData }] = postedBodies(fetchMock, '/v0/auth/authenticate')
         expect(signMock).toHaveBeenCalledTimes(1)
-        expect(postedBodies(fetchMock, '/v0/auth/refresh')).toHaveLength(1)
+        expect(signMock).toHaveBeenCalledWith(signedData.payload)
+        expect(postedBodies(fetchMock, '/v0/auth/refresh')).toEqual([{ refreshToken: DUMMY_REFRESH_TOKEN }])
       })
 
       test('should sign in on the reauth account and try once more when a call needs a new sign-in', async () => {
@@ -949,8 +960,12 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
         const balances = await withSignIn(nearIntents, () => nearIntents.getConfidentialBalances())
 
         expect(balances).toEqual(BALANCES)
+        const [{ signedData }] = postedBodies(fetchMock, '/v0/auth/authenticate')
         expect(signMock).toHaveBeenCalledTimes(1)
-        expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('/v0/account/balances'))).toHaveLength(1)
+        expect(signMock).toHaveBeenCalledWith(signedData.payload)
+        expect(fetchMock.mock.calls.filter(([url]) => url.endsWith('/v0/account/balances'))).toEqual([
+          [`${DEFAULT_BASE_URL}/v0/account/balances`, fetchInit('GET', { apiKey: DUMMY_API_KEY, bearer: DUMMY_ACCESS_TOKEN })]
+        ])
       })
 
       test('should pass through an error that a sign-in does not fix, without signing', async () => {
@@ -962,7 +977,11 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
 
         const promise = withSignIn(nearIntents, () => nearIntents.getConfidentialBalances())
 
-        await expect(promise).rejects.toMatchObject({ reason: 'NOT_FOUND' })
+        await expect(promise).rejects.toBeInstanceOf(OneClickApiError)
+        await expect(promise).rejects.toMatchObject({
+          reason: 'NOT_FOUND',
+          message: '1Click API GET /v0/account/balances failed with HTTP 404: dummy-unavailable.'
+        })
         expect(signMock).not.toHaveBeenCalled()
       })
     })
@@ -1272,8 +1291,10 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
         })
         // After the failed submission: one balance read, no status request and no second intent.
         expect(fetchMock.mock.calls.slice(-2).map(([url]) => url)).toEqual([`${DEFAULT_BASE_URL}/v0/submit-intent`, `${DEFAULT_BASE_URL}/v0/account/balances`])
-        expect(postedBodies(fetchMock, '/v0/submit-intent')).toHaveLength(1)
+        const payload = JSON.stringify(spendPayload(liveQuote, OWNER_ID))
+        expect(postedBodies(fetchMock, '/v0/submit-intent')).toEqual([{ type: 'swap_transfer', signedData: { standard: 'erc191', payload, signature: ownerSignature(payload) } }])
         expect(signMock).toHaveBeenCalledTimes(2) // the sign-in, then the intent
+        expect(signMock).toHaveBeenLastCalledWith(payload)
       })
 
       test('should hand over the support ticket when the outcome is still unknown after the wait', async () => {
@@ -1284,9 +1305,60 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
 
         const outcome = await withdrawUsdt(nearIntents, RECIPIENT, 2_000_000n)
 
-        expect(outcome).toMatchObject({ status: 'TIMEOUT', ticket: { url: 'https://near.com/support' } })
-        expect(outcome.ticket.text).toContain(`Swidge id: ${liveQuote.quote.depositAddress}`)
-        expect(outcome.ticket.text).toContain(`NEAR Confidential Balance owner id: ${OWNER_ID}`)
+        const id = liveQuote.quote.depositAddress
+        const deadline = liveQuote.quote.deadline
+        // The spend's balance read moved the clock once (the error), the wait's read once more (the outcome).
+        const errorReportedAt = new Date(NOW + 600_000).toISOString()
+        const errorSummary = `The submission of the signed intent of the NEAR Confidential Balance spend '${id}' failed (1Click API POST /v0/submit-intent failed with HTTP 500: dummy-internal-error.): 1Click may have executed it, or may still execute it until its deadline ${deadline}.`
+        const correlationIds = [liveQuote.correlationId, 'dummy-generate-correlation-id']
+        expect(outcome).toEqual({
+          status: 'TIMEOUT',
+          operation: 'withdraw',
+          id,
+          debit: { token: NEAR_USDT_ASSET, expected: 2_000_000n, observed: 0n },
+          credit: undefined,
+          balances: [{ token: NEAR_USDT_ASSET, amount: 5_000_000n }, { token: ARB_USDC_ASSET, amount: 1_250_000n }],
+          reads: 1,
+          support: {
+            url: 'https://near.com/support',
+            summary: `The NEAR Confidential Balance did not show the expected change of the withdraw '${id}' within the wait (1 reads): it may be pending, refunded or failed.`,
+            ids: {
+              swidgeId: id,
+              depositAddress: id,
+              depositMemo: undefined,
+              correlationIds,
+              quoteCorrelationId: liveQuote.correlationId,
+              ownerId: OWNER_ID,
+              intentHashes: [],
+              txHashes: [],
+              rawStatus: undefined,
+              quoteTimestamp: liveQuote.timestamp,
+              quoteDeadline: deadline,
+              intentDeadline: deadline,
+              statusUpdatedAt: undefined,
+              reportedAt: new Date(NOW + 1_200_000).toISOString()
+            }
+          },
+          ticket: {
+            url: 'https://near.com/support',
+            text: [
+              'NEAR Intents support request (from @defuse-protocol/wdk-protocol-swidge-near-intents)',
+              'Support page: https://near.com/support',
+              '',
+              errorSummary,
+              '',
+              `Swidge id: ${id}`,
+              `Deposit address: ${id}`,
+              `Quote correlation id: ${liveQuote.correlationId}`,
+              `Correlation ids: ${correlationIds.join(', ')}`,
+              `NEAR Confidential Balance owner id: ${OWNER_ID}`,
+              `Quote issued at: ${liveQuote.timestamp}`,
+              `Quote deadline: ${deadline}`,
+              `Intent deadline: ${deadline}`,
+              `Reported at: ${errorReportedAt}`
+            ].join('\n')
+          }
+        })
       })
 
       test("should report a spend 1Click rejected as 'NOT_EXECUTED' after one balance read", async () => {
@@ -1295,8 +1367,17 @@ describe('@defuse-protocol/wdk-protocol-swidge-near-intents', () => {
 
         const outcome = await withdrawUsdt(nearIntents, RECIPIENT, 2_000_000n)
 
-        expect(outcome).toMatchObject({ status: 'NOT_EXECUTED', operation: 'withdraw', reads: 1, debit: { observed: 0n } })
-        expect(postedBodies(fetchMock, '/v0/submit-intent')).toHaveLength(1)
+        expect(outcome).toEqual({
+          status: 'NOT_EXECUTED',
+          operation: 'withdraw',
+          id: liveQuote.quote.depositAddress,
+          debit: { token: NEAR_USDT_ASSET, expected: 2_000_000n, observed: 0n },
+          credit: undefined,
+          balances: [{ token: NEAR_USDT_ASSET, amount: 5_000_000n }, { token: ARB_USDC_ASSET, amount: 1_250_000n }],
+          reads: 1
+        })
+        const payload = JSON.stringify(spendPayload(liveQuote, OWNER_ID))
+        expect(postedBodies(fetchMock, '/v0/submit-intent')).toEqual([{ type: 'swap_transfer', signedData: { standard: 'erc191', payload, signature: ownerSignature(payload) } }])
       })
 
       test('should rethrow any other error of the withdraw', async () => {
